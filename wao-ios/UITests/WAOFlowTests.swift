@@ -1905,5 +1905,77 @@ final class WAOFlowTests: XCTestCase {
         }
         app.terminate()
     }
+
+    func testChatPolish3ItemsSpotcheck() {
+        let spotcheckDir = ProcessInfo.processInfo.environment["WAO_CHAT_POLISH_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !spotcheckDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: spotcheckDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch()
+
+        // 1. InboxView top "我" self-chat entry
+        let selfEntry = app.buttons["selfChatEntry"]
+        XCTAssertTrue(selfEntry.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["room-chat"].waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.4)
+        saveShot("01-inbox-self-chat-entry.png")
+
+        // Open direct chat for conversion toggle & dynamic top-3 quick reactions
+        tap(app.buttons["room-chat"])
+        let own = app.staticTexts["好呀，下午两点在河边见吧。"]
+        XCTAssertTrue(own.waitForExistence(timeout: 6))
+
+        // Convert message to todo
+        own.press(forDuration: 1.0)
+        let collectBtn = app.buttons["messageAction-collect"]
+        XCTAssertTrue(collectBtn.waitForExistence(timeout: 5))
+        tap(collectBtn)
+        XCTAssertTrue(collectBtn.waitForNonExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.4)
+
+        // Convert message to note
+        own.press(forDuration: 1.0)
+        let noteBtn = app.buttons["messageAction-note"]
+        XCTAssertTrue(noteBtn.waitForExistence(timeout: 5))
+        tap(noteBtn)
+        XCTAssertTrue(noteBtn.waitForNonExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.5)
+
+        // 2. Re-open MessageActionSheet -> shows 「取消转待办」 & 「取消转小记」
+        own.press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["取消转待办"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["取消转小记"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.35)
+        saveShot("02-message-sheet-toggle-cancel.png")
+
+        // Verify tapping 「取消转待办」 cancels conversion cleanly
+        tap(app.buttons["取消转待办"])
+        XCTAssertTrue(app.buttons["取消转待办"].waitForNonExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.4)
+
+        // 3. Pick a non-default reaction via 「更多表情」 so dynamic top-3 updates
+        own.press(forDuration: 1.0)
+        let moreEmojiBtn = app.buttons["messageAction-moreEmoji"]
+        XCTAssertTrue(moreEmojiBtn.waitForExistence(timeout: 5))
+        tap(moreEmojiBtn)
+        let lolBtn = app.buttons["emoji-LOL"]
+        XCTAssertTrue(lolBtn.waitForExistence(timeout: 5))
+        tap(lolBtn)
+        Thread.sleep(forTimeInterval: 0.5)
+
+        // Re-open MessageActionSheet -> dynamic top-3 now includes LOL first
+        own.press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["quickEmoji-LOL"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.35)
+        saveShot("03-quick-reactions-top3.png")
+
+        app.terminate()
+    }
 }
 #endif

@@ -190,9 +190,8 @@ struct ConversationView: View {
         conversation
         .sheet(item: $actionTarget, onDismiss: runPendingMenuFollowUp) { target in
             let serverConversions = timeline.conversions[target.seq] ?? []
-            let effectiveConvs = space.effectiveConversions(in: chat.id, seq: target.seq, server: serverConversions)
             let ownTodo = space.hasOwnTodo(in: chat.id, seq: target.seq, server: serverConversions)
-            let ownNote = effectiveConvs.contains(where: { $0.mine && $0.kind == .note && $0.status != "revoked" })
+            let ownNote = space.hasOwnNote(in: chat.id, seq: target.seq, server: serverConversions)
             let files = ChatConversionPayload.attachments(for: target, in: timeline.files)
             MessageActionSheet(
                 message: target,
@@ -200,11 +199,11 @@ struct ConversationView: View {
                 files: files,
                 reactions: timeline.reactions[target.seq] ?? [],
                 me: space.me,
-                recentEmoji: space.recentEmoji,
+                quickReactions: space.quickReactions,
                 hasOwnTodo: ownTodo,
                 hasOwnNote: ownNote,
                 onQuickReact: { emoji in
-                    space.rememberEmoji(emoji)
+                    space.rememberQuickReaction(emoji)
                     actionTarget = nil
                     Task { await react(to: target, emoji: emoji.reaction) }
                 },
@@ -347,10 +346,6 @@ struct ConversationView: View {
             Button("好", role: .cancel) {}
         }
         .task(id: "\(chat.id)-\(status.isSelfChat)") {
-            guard !status.isSelfChat else {
-                bots = []
-                return
-            }
             if let fetched = try? await space.api.groupBots(chat.id) {
                 let effective = OrcaTwinPresentation.visibleBots(
                     fetched,
@@ -441,7 +436,7 @@ struct ConversationView: View {
                         }
                         .accessibilityLabel("群数字分身")
                         .accessibilityIdentifier("groupTwinsButton")
-                    } else if !status.isSelfChat {
+                    } else {
                         Button {
                             focused = false
                             emojis = false
@@ -449,13 +444,31 @@ struct ConversationView: View {
                         } label: {
                             Image(systemName: "sparkles")
                         }
-                        .accessibilityLabel("数字分身")
+                        .accessibilityLabel(status.isSelfChat ? "我的分身" : "数字分身")
                         .accessibilityIdentifier("directTwinsButton")
                     }
                     Button { focused = false; searching = true } label: { Image(systemName: "magnifyingglass") }
                         .accessibilityLabel("查找聊天记录").disabled(requesting)
                 }
-                if chat.direct, status.peer != nil {
+                if status.isSelfChat {
+                    ToolbarItem(placement: .principal) {
+                        HStack(spacing: 6) {
+                            Text(chat.name)
+                                .font(.headline)
+                                .foregroundStyle(FeishuSheetPalette.ink)
+                                .lineLimit(1)
+                            Text("我")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color.wao)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Color.wao.opacity(0.10), in: Capsule())
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(chat.name)，我")
+                        .accessibilityIdentifier("selfChatHeaderTitle")
+                    }
+                } else if chat.direct, status.peer != nil {
                     ToolbarItem(placement: .principal) {
                         DirectPresenceHeaderTitle(
                             title: chat.name,
@@ -1316,13 +1329,30 @@ struct ConversationView: View {
         }
     }
 
-    /// 单条转小记：与多选转小记、转任务一致，直接创建并以轻量 toast 反馈，不再弹出 NoteEditor。
-    /// 失败时给出可重试的提示；重试沿用同一 noteId（见 Workspace.collectMessagesToNote），不会重复建。
+    /// 单条转小记 / 二次点击取消转小记：
+    /// 已转小记时调用 cancelMessageConversion(deleteTarget=true) 同步取消并删除目标小记，失败回滚并轻提示；
+    /// 未转小记时直接创建并以轻量 toast 反馈。
     private func saveMessageToNote(_ message: Message) async {
         guard processing.insert(message.seq).inserted else { return }
         defer { processing.remove(message.seq) }
         guard let current = timeline.messages.first(where: { $0.seq == message.seq }),
               !current.recalled else { return }
+        let serverConversions = timeline.conversions[message.seq] ?? []
+        if space.hasOwnNote(in: chat.id, seq: message.seq, server: serverConversions) {
+            do {
+                let msg = try await space.cancelMessageConversion(
+                    room: chat.id,
+                    seq: message.seq,
+                    kind: .note,
+                    serverConversions: serverConversions
+                )
+                latestPageEtag = nil
+                showToast(msg)
+            } catch {
+                showToast("取消转小记失败：" + error.localizedDescription)
+            }
+            return
+        }
         let files = ChatConversionPayload.attachments(for: current, in: timeline.files)
         guard !current.body.trimmed.isEmpty || !files.isEmpty else { return }
         do {
@@ -1354,14 +1384,30 @@ struct ConversationView: View {
         defer { processing.remove(message.seq) }
         do {
             if action == .collect {
-                guard !space.hasOwnTodo(in: chat.id, seq: message.seq, server: timeline.conversions[message.seq] ?? []) else { return }
+                let serverConversions = timeline.conversions[message.seq] ?? []
+                if space.hasOwnTodo(in: chat.id, seq: message.seq, server: serverConversions) {
+                    do {
+                        let msg = try await space.cancelMessageConversion(
+                            room: chat.id,
+                            seq: message.seq,
+                            kind: .todo,
+                            serverConversions: serverConversions
+                        )
+                        latestPageEtag = nil
+                        showToast(msg)
+                    } catch {
+                        showToast("取消转待办失败：" + error.localizedDescription)
+                    }
+                    return
+                }
                 let files = ChatConversionPayload.attachments(for: message, in: timeline.files)
-                notice = try await space.collectMessageToTodo(
+                let msg = try await space.collectMessageToTodo(
                     message,
                     in: chat.id,
                     roomTitle: chat.name,
                     attachments: files
                 )
+                showToast(msg)
             } else if action == .recall {
                 try await space.api.change(chat.id, message: message, edit: nil)
                 if !message.body.isEmpty { recovered[message.seq] = message.draftText }

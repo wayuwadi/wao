@@ -301,13 +301,15 @@ struct OrcaHandoffFormatterTests {
         #expect(ownLayout.sections[1].items.last?.isDestructive == true)
         #expect(Set(ownLayout.allItems.map(\.kind)).count == ownLayout.allItems.count)
 
-        // Own non-editable (task mention / snapshot card): no edit
+        // Own non-editable (task mention / snapshot card): no edit; already converted -> toggle cancel
         let mention = makeMessage(seq: 2, body: "评论", taskCommentMention: true)
         let mentionItems = ChatMessageMenuModel.items(for: mention, mine: true, files: [], hasOwnTodo: true, hasOwnNote: true, selecting: false)
         #expect(mentionItems.map(\.kind) == [.reply, .orca, .collect, .note, .branchReply, .select, .aiExplain, .copy, .copyLink, .recall, .delete])
-        #expect(mentionItems.first { $0.kind == .collect }?.title == "已转待办")
-        #expect(mentionItems.first { $0.kind == .collect }?.isDisabled == true)
-        #expect(mentionItems.first { $0.kind == .note }?.title == "再次转小记")
+        #expect(mentionItems.first { $0.kind == .collect }?.title == "取消转待办")
+        #expect(mentionItems.first { $0.kind == .collect }?.isDisabled == false)
+        #expect(mentionItems.first { $0.kind == .collect }?.isActive == true)
+        #expect(mentionItems.first { $0.kind == .note }?.title == "取消转小记")
+        #expect(mentionItems.first { $0.kind == .note }?.isActive == true)
 
         // Peer text: no edit, no recall, delete available
         let peerText = makeMessage(seq: 3, senderId: "peer", author: "小雨", body: "收到")

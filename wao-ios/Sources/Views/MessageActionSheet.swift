@@ -16,7 +16,7 @@ struct MessageActionSheet: View {
     let files: [Attachment]
     let reactions: [Reaction]
     let me: String
-    let recentEmoji: [ChatEmoji]
+    let quickReactions: [ChatEmoji]
     let hasOwnTodo: Bool
     let hasOwnNote: Bool
     var allowBranchReply: Bool = true
@@ -26,8 +26,10 @@ struct MessageActionSheet: View {
     let onDismiss: () -> Void
 
     private var quickEmojis: [ChatEmoji] {
-        let source = recentEmoji.isEmpty ? ChatEmoji.recent([]) : recentEmoji
-        return Array(source.prefix(6))
+        let source = quickReactions.isEmpty
+            ? QuickReactionEngine.resolve(state: .empty)
+            : quickReactions
+        return Array(source.prefix(QuickReactionEngine.maxQuickReactions))
     }
 
     private var myReactionValues: Set<String> {
@@ -89,10 +91,18 @@ struct MessageActionSheet: View {
     }
 
     private var quickReactionRow: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 8) {
+            Text("常用")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(FeishuSheetPalette.mutedInk)
+                .padding(.leading, 4)
+
             ForEach(quickEmojis) { emoji in
                 let active = myReactionValues.contains(emoji.reaction)
                 Button {
+                    #if os(iOS)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
                     onQuickReact(emoji)
                 } label: {
                     Group {
@@ -103,19 +113,19 @@ struct MessageActionSheet: View {
                                 .frame(width: 30, height: 30)
                         } else {
                             Text(emoji.label)
-                                .font(.caption2)
+                                .font(.caption)
                                 .foregroundStyle(FeishuSheetPalette.ink)
                                 .lineLimit(1)
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .frame(maxWidth: .infinity, minHeight: 46)
                     .background(
-                        active ? Color.wao.opacity(0.14) : Color.clear,
-                        in: Circle()
+                        active ? Color.wao.opacity(0.14) : FeishuSheetPalette.background.opacity(0.65),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                     )
                     .overlay {
                         if active {
-                            Circle()
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .stroke(Color.wao.opacity(0.45), lineWidth: 1)
                         }
                     }
@@ -130,14 +140,18 @@ struct MessageActionSheet: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(FeishuSheetPalette.ink)
-                    .frame(width: 34, height: 34)
-                    .background(FeishuSheetPalette.pillFill, in: Circle())
+                    .frame(width: 44, height: 46)
+                    .background(FeishuSheetPalette.pillFill.opacity(0.8), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
-            .frame(width: 40, height: 42)
             .accessibilityLabel("更多表情")
             .accessibilityIdentifier("messageAction-moreEmoji")
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(FeishuSheetPalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("quickReactionRow")
     }
 
     private var quickCardGrid: some View {
@@ -151,24 +165,36 @@ struct MessageActionSheet: View {
     private func quickCardTile(_ item: ChatMessageMenuItem) -> some View {
         let fg: Color = item.isDestructive
             ? FeishuSheetPalette.destructive
-            : (item.isDisabled ? FeishuSheetPalette.mutedInk : FeishuSheetPalette.ink)
+            : (item.isDisabled ? FeishuSheetPalette.mutedInk : (item.isActive ? Color.wao : FeishuSheetPalette.ink))
+        let fill: Color = item.isActive ? Color.wao.opacity(0.08) : FeishuSheetPalette.card
         return Button {
+            #if os(iOS)
+            if item.isActive {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            #endif
             onSelectAction(item)
         } label: {
             VStack(spacing: 7) {
                 Image(systemName: item.systemImage)
-                    .font(.system(size: 20, weight: .regular))
+                    .font(.system(size: 20, weight: item.isActive ? .medium : .regular))
                     .foregroundStyle(fg)
                     .frame(height: 24)
                 Text(item.shortTitle)
-                    .font(.system(size: 12.5, weight: .regular))
+                    .font(.system(size: 12.5, weight: item.isActive ? .medium : .regular))
                     .foregroundStyle(fg)
                     .lineLimit(1)
                     .minimumScaleFactor(0.84)
             }
             .frame(maxWidth: .infinity, minHeight: 74)
             .padding(.horizontal, 4)
-            .background(FeishuSheetPalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                if item.isActive {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Color.wao.opacity(0.28), lineWidth: 1)
+                }
+            }
             .opacity(item.isDisabled ? 0.55 : 1)
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }

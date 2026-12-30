@@ -707,7 +707,7 @@ enum OrcaTwinPresentation {
         isDirect: Bool,
         isSelfChat: Bool
     ) -> [ChatBotProfile] {
-        guard !isSelfChat else { return [] }
+        // Both 1:1 direct chats and self-chat support Orca digital twins, but never generic webhooks.
         return isDirect ? bots.filter(\.isOrcaTwin) : bots
     }
 
@@ -738,7 +738,7 @@ enum OrcaTwinPresentation {
         isSelfChat: Bool = false,
         viewerId: String? = nil
     ) -> (id: String, name: String)? {
-        guard !isSelfChat, (isGroup || isDirect), let msg = target, !msg.recalled else { return nil }
+        guard (isGroup || isDirect), let msg = target, !msg.recalled else { return nil }
         let twins = groupBots.filter(\.isOrcaTwin)
         if let meta = msg.meta, meta.kind == "orca_twin", let botId = meta.groupBotId, !botId.isEmpty {
             let live = twins.first { $0.id == botId }
@@ -847,7 +847,7 @@ enum ChatMentionEngine {
         isSelfChat: Bool,
         bots: [ChatBotProfile]
     ) -> Bool {
-        isDirect && !isSelfChat && bots.filter(\.isOrcaTwin).isEmpty
+        isDirect && bots.filter(\.isOrcaTwin).isEmpty
     }
 
     static func candidates(
@@ -860,7 +860,7 @@ enum ChatMentionEngine {
         me: String
     ) -> [ChatMentionCandidate] {
         let q = query.trimmed.lowercased()
-        let includeTwins = isGroup || (isDirect && !isSelfChat)
+        let includeTwins = isGroup || isDirect
         let twinItems: [ChatMentionCandidate]
         if includeTwins {
             twinItems = bots

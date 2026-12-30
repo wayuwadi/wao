@@ -8,6 +8,8 @@ struct InboxView: View {
     @State private var showingAiLookup = false
     @State private var showCompleted = false
     @State private var search = ""
+    @State private var openingSelfChat = false
+    @State private var selfChatError: String?
     private struct HistoryRequest: Identifiable {
         let id: String
         let rooms: [Room]
@@ -31,13 +33,110 @@ struct InboxView: View {
         }.padding(.horizontal, 12).padding(.vertical, 5).background(.background)
     }
 
+    private var showsSelfChatEntry: Bool {
+        search.trimmed.isEmpty && (filter == .all || filter == .direct)
+    }
+
     private var partitionedRooms: (active: [Room], completed: [Room]) {
-        InboxFilter.partition(
+        let base = InboxFilter.partition(
             rooms: space.inbox.rooms,
             filter: filter,
             query: search,
             titleProvider: { space.roomTitle(for: $0) }
         )
+        guard showsSelfChatEntry, let selfRoom = space.selfChatRoom else {
+            return base
+        }
+        return (
+            active: base.active.filter { $0.id != selfRoom.id },
+            completed: base.completed.filter { $0.id != selfRoom.id }
+        )
+    }
+
+    private func openSelfChatSpace() {
+        guard !openingSelfChat else { return }
+        openingSelfChat = true
+        Task {
+            defer { openingSelfChat = false }
+            do {
+                let target = try await space.openSelfChat()
+                path.append(target)
+            } catch {
+                selfChatError = error.localizedDescription
+            }
+        }
+    }
+
+    private var selfChatEntryRow: some View {
+        let selfRoom = space.selfChatRoom
+        let subtitle: String = {
+            if let selfRoom, let raw = selfRoom.preview?.trimmed, !raw.isEmpty {
+                return showPreview ? selfRoom.previewText : (selfRoom.unread > 0 ? "有新消息" : "已隐藏消息内容")
+            }
+            return "自我对话 · 记录灵感或 @我的分身"
+        }()
+        return Button(action: openSelfChatSpace) {
+            HStack(spacing: 12) {
+                Avatar(
+                    name: space.selfDisplayName,
+                    group: false,
+                    size: 42,
+                    source: space.me,
+                    version: space.myAvatarVersion
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(space.selfDisplayName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(FeishuSheetPalette.ink)
+                            .lineLimit(1)
+                        Text("我")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.wao)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.wao.opacity(0.10), in: Capsule())
+                        Spacer(minLength: 4)
+                        if openingSelfChat {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(Color.wao)
+                        } else if let updatedAt = selfRoom?.updatedAt, !updatedAt.isEmpty {
+                            Text(updatedAt.shortTime)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let unread = selfRoom?.unread, unread > 0 {
+                            Text(unread > 99 ? "99+" : "\(unread)")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .frame(minWidth: 18, minHeight: 18)
+                                .background(Color.wao, in: Capsule())
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(openingSelfChat)
+        .listRowBackground(Color.wao.opacity(0.035))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(space.selfDisplayName)，我，自我对话空间")
+        .accessibilityIdentifier("selfChatEntry")
     }
 
     @ViewBuilder
@@ -120,7 +219,7 @@ struct InboxView: View {
 
     var body: some View {
         let grouped = partitionedRooms
-        let hasAnyVisible = !grouped.active.isEmpty || !grouped.completed.isEmpty
+        let hasAnyVisible = showsSelfChatEntry || !grouped.active.isEmpty || !grouped.completed.isEmpty
         NavigationStack(path: $path) {
             List {
                 if let error = space.inboxError, (space.network.isOnline || space.inbox.rooms.isEmpty) {
@@ -133,6 +232,9 @@ struct InboxView: View {
                         Label(filter == .all ? "搜索全部聊天记录" : "搜索当前筛选下的聊天记录", systemImage: "text.magnifyingglass")
                             .frame(minHeight: 36)
                     }.accessibilityIdentifier("searchHistory")
+                }
+                if showsSelfChatEntry {
+                    selfChatEntryRow
                 }
                 ForEach(grouped.active) { room in
                     roomRow(room)
@@ -241,6 +343,11 @@ struct InboxView: View {
                     Task { await space.refreshInbox() }
                 }
                 .preferredColorScheme(.light)
+            }
+            .alert("无法打开自我对话", isPresented: Binding(get: { selfChatError != nil }, set: { if !$0 { selfChatError = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(selfChatError ?? "")
             }
         }
     }

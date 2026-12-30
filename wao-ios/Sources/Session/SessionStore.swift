@@ -150,6 +150,7 @@ final class SessionStore: ObservableObject {
 final class Workspace: ObservableObject {
     let api: APIClient
     let me: String
+    let meName: String
     let account: String
     let drafts: DraftStore
     let network: NetworkMonitor
@@ -163,11 +164,65 @@ final class Workspace: ObservableObject {
     let thumbnails: ChatPictures
     #endif
     @Published private(set) var recentEmoji: [ChatEmoji]
+    @Published private(set) var quickReactions: [ChatEmoji]
+    private var quickReactionState: QuickReactionState
 
     func rememberEmoji(_ emoji: ChatEmoji) {
         guard emoji.daily != true, recentEmoji.first?.id != emoji.id else { return }
         recentEmoji = ChatEmoji.recent([emoji.key] + recentEmoji.map(\.key))
         try? drafts.storeRecentEmoji(recentEmoji.map(\.key))
+    }
+
+    func rememberQuickReaction(_ emoji: ChatEmoji, now: Date = .now) {
+        guard emoji.daily != true else { return }
+        quickReactionState = QuickReactionEngine.record(
+            state: quickReactionState,
+            emojiKey: emoji.key,
+            now: now.timeIntervalSince1970
+        )
+        quickReactions = QuickReactionEngine.resolve(state: quickReactionState)
+        try? drafts.storeQuickReactionState(quickReactionState)
+        rememberEmoji(emoji)
+    }
+
+    var selfDisplayName: String {
+        let trimmed = meName.trimmed
+        return trimmed.isEmpty ? "我" : trimmed
+    }
+
+    var myAvatarVersion: Int? {
+        inbox.people.first(where: { $0.memberId == me })?.avatarVersion
+    }
+
+    func isSelfChatRoom(_ room: Room) -> Bool {
+        if room.isSelfChat == true { return true }
+        guard room.direct, !room.isLegacyTopic else { return false }
+        if let roomPeople = peopleByRoom[room.id], !roomPeople.isEmpty {
+            return roomPeople.keys.allSatisfy { $0 == me }
+        }
+        return false
+    }
+
+    var selfChatRoom: Room? {
+        inbox.rooms.first(where: { isSelfChatRoom($0) })
+    }
+
+    func openSelfChat() async throws -> Conversation {
+        if let cached = selfChatRoom {
+            if network.isOnline {
+                Task { await refreshInbox() }
+            }
+            return Conversation(id: cached.id, name: selfDisplayName, direct: true)
+        }
+        guard network.isOnline else {
+            throw APIError.server("当前离线，联网后即可开启自我对话空间")
+        }
+        let roomId = try await api.ensureSelfChat().trimmed
+        guard !roomId.isEmpty else {
+            throw APIError.invalidResponse
+        }
+        Task { await refreshInbox() }
+        return Conversation(id: roomId, name: selfDisplayName, direct: true)
     }
 
     struct ChatJumpTarget: Equatable {
@@ -275,6 +330,7 @@ final class Workspace: ObservableObject {
     init(profile: AuthSession, api: APIClient, root: URL = .applicationSupportDirectory, network: NetworkMonitor? = nil) {
         self.api = api
         me = profile.member.id
+        meName = profile.member.name
         account = profile.accountId
         drafts = DraftStore(profile: profile, root: root)
         let resolvedNetwork = network ?? NetworkMonitor()
@@ -286,7 +342,12 @@ final class Workspace: ObservableObject {
         avatars = ChatPictures(megabytes: 6, disk: disk, namespace: "avatar")
         thumbnails = ChatPictures(megabytes: 32, disk: disk, namespace: "thumb")
         #endif
-        recentEmoji = ChatEmoji.recent(drafts.recentEmojiKeys())
+        let legacyEmojiKeys = drafts.recentEmojiKeys()
+        recentEmoji = ChatEmoji.recent(legacyEmojiKeys)
+        let initialQuickState = drafts.quickReactionState()
+            ?? QuickReactionEngine.seed(fromLegacyKeys: legacyEmojiKeys, now: Date.now.timeIntervalSince1970)
+        quickReactionState = initialQuickState
+        quickReactions = QuickReactionEngine.resolve(state: initialQuickState)
 
         // Restore persisted local sync queue and reset any interrupted .syncing markers.
         var ops = drafts.pendingSyncOps()
@@ -402,6 +463,7 @@ final class Workspace: ObservableObject {
     }
 
     func roomTitle(for room: Room) -> String {
+        if isSelfChatRoom(room) { return selfDisplayName }
         if room.direct, let peer = peerByRoom[room.id] { return peer.name }
         return room.title.trimmed.isEmpty ? (room.direct ? "私聊" : "群聊") : room.title
     }
@@ -1642,6 +1704,192 @@ final class Workspace: ObservableObject {
             return true
         }
         return messageConversions[room]?[seq]?.hasTodo == true
+    }
+
+    func hasOwnNote(in room: String, seq: Int, server: [MessageConversionItem]) -> Bool {
+        if server.contains(where: { $0.mine && $0.kind == .note && $0.status != "revoked" }) {
+            return true
+        }
+        if pendingSyncOps.contains(where: { op in
+            guard op.isOverlayActive, case .saveNote(let draft) = op.kind else { return false }
+            return draft.sourceRoom == room && draft.resolvedSourceSeqs.contains(seq)
+        }) {
+            return true
+        }
+        return messageConversions[room]?[seq]?.hasNote == true
+    }
+
+    private func matchesConversionKind(_ itemKind: ConversionKind, target: ConversionKind) -> Bool {
+        switch target {
+        case .todo, .task:
+            return itemKind == .todo || itemKind == .task
+        default:
+            return itemKind == target
+        }
+    }
+
+    /// 二次点击取消消息转待办/转小记：
+    /// 乐观移除本地转化记录、气泡徽标与目标待办/小记，调用 DELETE ...?deleteTarget=true；
+    /// 失败时完整回滚本地状态并抛出错误供界面轻提示。
+    func cancelMessageConversion(
+        room: String,
+        seq: Int,
+        kind: ConversionKind,
+        serverConversions: [MessageConversionItem] = []
+    ) async throws -> String {
+        guard !room.isEmpty, seq > 0 else {
+            throw APIError.invalidConfiguration
+        }
+        let isTodo = (kind == .todo || kind == .task)
+        let successNotice = isTodo ? "已取消转待办" : "已取消转小记"
+
+        // 1. Handle local-only unsynced pending creation (offline conversion before sync).
+        if let pendingIndex = pendingSyncOps.firstIndex(where: { op in
+            guard op.isOverlayActive else { return false }
+            if isTodo, case .saveTodo(let draft) = op.kind {
+                return draft.sourceRoom == room && draft.resolvedSourceSeqs.contains(seq)
+            }
+            if !isTodo, case .saveNote(let draft) = op.kind {
+                return draft.sourceRoom == room && draft.resolvedSourceSeqs.contains(seq)
+            }
+            return false
+        }) {
+            let op = pendingSyncOps.remove(at: pendingIndex)
+            try? drafts.storePendingSyncOps(pendingSyncOps)
+            if isTodo {
+                if case .saveTodo(let draft) = op.kind {
+                    todos.removeAll { $0.id == draft.id }
+                }
+                if var entry = messageConversions[room]?[seq] {
+                    entry.todoId = nil
+                    if entry.isEmpty {
+                        messageConversions[room]?.removeValue(forKey: seq)
+                        if messageConversions[room]?.isEmpty == true { messageConversions.removeValue(forKey: room) }
+                    } else {
+                        messageConversions[room]?[seq] = entry
+                    }
+                    persistMessageConversions()
+                }
+            } else {
+                if case .saveNote(let draft) = op.kind {
+                    notes.removeAll { $0.id == draft.id }
+                }
+                if var entry = messageConversions[room]?[seq] {
+                    entry.noteId = nil
+                    if entry.isEmpty {
+                        messageConversions[room]?.removeValue(forKey: seq)
+                        if messageConversions[room]?.isEmpty == true { messageConversions.removeValue(forKey: room) }
+                    } else {
+                        messageConversions[room]?[seq] = entry
+                    }
+                    persistMessageConversions()
+                }
+            }
+            let remaining = (timelines[room]?.conversions[seq] ?? serverConversions)
+                .filter { !($0.mine && matchesConversionKind($0.kind, target: kind)) }
+            applyServerConversions(remaining, in: room, for: [seq])
+            return successNotice
+        }
+
+        // 2. Locate the server conversion record (prefer passed list, then cached timeline, then fetch).
+        let baseItems: [MessageConversionItem] = {
+            if !serverConversions.isEmpty { return serverConversions }
+            return timelines[room]?.conversions[seq] ?? []
+        }()
+        var targetItem = baseItems.first {
+            $0.mine && $0.status != "revoked" && matchesConversionKind($0.kind, target: kind) && !$0.id.hasPrefix("local-")
+        }
+        var workingItems = baseItems
+        if targetItem == nil, network.isOnline,
+           let fetched = try? await api.conversions(in: room, seqs: [seq]) {
+            workingItems = fetched
+            targetItem = fetched.first {
+                $0.mine && $0.status != "revoked" && matchesConversionKind($0.kind, target: kind)
+            }
+        }
+
+        guard let target = targetItem else {
+            // Stale local cache only: clear local badge cleanly.
+            if var entry = messageConversions[room]?[seq] {
+                if isTodo { entry.todoId = nil } else { entry.noteId = nil }
+                if entry.isEmpty {
+                    messageConversions[room]?.removeValue(forKey: seq)
+                    if messageConversions[room]?.isEmpty == true { messageConversions.removeValue(forKey: room) }
+                } else {
+                    messageConversions[room]?[seq] = entry
+                }
+                persistMessageConversions()
+            }
+            let remaining = workingItems.filter { !($0.mine && matchesConversionKind($0.kind, target: kind)) }
+            applyServerConversions(remaining, in: room, for: [seq])
+            return successNotice
+        }
+
+        guard network.isOnline else {
+            throw APIError.server("当前离线，联网后才能取消转化")
+        }
+
+        // 3. Snapshot for rollback.
+        let prevTimelineItems = timelines[room]?.conversions[seq] ?? workingItems
+        let prevLocalEntry = messageConversions[room]?[seq]
+        let prevTodos = todos
+        let prevServerTodos = serverTodos
+        let prevNotes = notes
+        let prevServerNotes = serverNotes
+
+        // 4. Optimistically remove conversion & target item locally.
+        let nextItems = workingItems.filter { $0.id != target.id }
+        if var entry = messageConversions[room]?[seq] {
+            if isTodo { entry.todoId = nil } else { entry.noteId = nil }
+            if entry.isEmpty {
+                messageConversions[room]?.removeValue(forKey: seq)
+                if messageConversions[room]?.isEmpty == true { messageConversions.removeValue(forKey: room) }
+            } else {
+                messageConversions[room]?[seq] = entry
+            }
+        }
+        if let targetId = target.targetId, !targetId.isEmpty {
+            if isTodo {
+                todos.removeAll { $0.id == targetId }
+                serverTodos.removeAll { $0.id == targetId }
+            } else {
+                notes.removeAll { $0.id == targetId }
+                serverNotes.removeAll { $0.id == targetId }
+            }
+        }
+        applyServerConversions(nextItems, in: room, for: [seq])
+
+        // 5. Commit on server; rollback on failure.
+        do {
+            try await api.deleteConversion(
+                roomId: room,
+                seq: seq,
+                conversionId: target.id,
+                deleteTarget: true
+            )
+            persistMessageConversions()
+            if isTodo {
+                try? drafts.storeCachedTodos(serverTodos)
+            } else {
+                try? drafts.storeCachedNotes(serverNotes)
+            }
+            return successNotice
+        } catch {
+            // Rollback all local state cleanly.
+            if let prevLocalEntry {
+                messageConversions[room, default: [:]][seq] = prevLocalEntry
+            } else {
+                messageConversions[room]?.removeValue(forKey: seq)
+                if messageConversions[room]?.isEmpty == true { messageConversions.removeValue(forKey: room) }
+            }
+            persistMessageConversions()
+            todos = prevTodos
+            serverTodos = prevServerTodos
+            notes = prevNotes
+            serverNotes = prevServerNotes
+            applyServerConversions(prevTimelineItems, in: room, for: [seq])
+            throw error
+        }
     }
 
     func migrateLegacyConversionsIfNeeded() async {
