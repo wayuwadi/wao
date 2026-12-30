@@ -911,6 +911,46 @@ struct Timeline: Codable, Equatable {
     }
 }
 
+enum ConversationTimelineLayout {
+    /// Keep the latest server page (<= 60 messages) eagerly laid out in a single stable VStack
+    /// so ScrollView + defaultScrollAnchor(.bottom) always has exact row geometry on room open,
+    /// avoiding iOS SwiftUI LazyVStack bottom-anchor blanking and structural VStack<->LazyVStack swaps.
+    /// Older pages loaded via "加载更早的消息" stay virtualized in a nested LazyVStack above.
+    static let eagerTailLimit = 60
+    static let nearBottomTolerance: Double = 24
+
+    static func partition(
+        _ messages: [Message],
+        tailLimit: Int = eagerTailLimit
+    ) -> (older: [Message], recent: [Message]) {
+        let safeLimit = max(1, tailLimit)
+        guard messages.count > safeLimit else {
+            return (older: [], recent: messages)
+        }
+        let splitIndex = messages.count - safeLimit
+        return (
+            older: Array(messages.prefix(splitIndex)),
+            recent: Array(messages.suffix(from: splitIndex))
+        )
+    }
+
+    static func isNearBottom(
+        viewportMaxY: Double,
+        contentHeight: Double,
+        tolerance: Double = nearBottomTolerance
+    ) -> Bool {
+        viewportMaxY >= contentHeight - tolerance
+    }
+
+    static func shouldShowJumpToBottom(
+        atEnd: Bool,
+        ready: Bool,
+        hasMessages: Bool
+    ) -> Bool {
+        !atEnd && ready && hasMessages
+    }
+}
+
 struct DraftMedia: Codable, Equatable, Identifiable {
     static let maxBytes = 20 * 1024 * 1024
     let id: UUID
