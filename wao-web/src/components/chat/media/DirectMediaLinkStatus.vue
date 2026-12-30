@@ -241,7 +241,7 @@ function toggleDiag() {
   z-index: 30;
   display: none;
   align-items: center;
-  padding: 4px 8px;
+  padding: 3px 8px;
   border-radius: var(--wao-radius-control-inner);
   background: var(--wao-media-overlay-hover);
   color: var(--wao-media-overlay-fg);
@@ -255,7 +255,7 @@ function toggleDiag() {
 }
 
 .dm-diag-tip.is-above {
-  bottom: calc(100% + 7px);
+  bottom: calc(100% + 4px);
   top: auto;
 }
 
