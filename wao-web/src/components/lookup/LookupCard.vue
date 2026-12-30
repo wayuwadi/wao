@@ -43,6 +43,7 @@ const props = defineProps<{
   confirm?: boolean
   pinned: boolean
   embedded?: boolean
+  inline?: boolean
   backLabel?: string
 }>()
 const emit = defineEmits<{ close: []; pin: []; accept: []; back: []; openPanel: [term: string] }>()
@@ -374,9 +375,9 @@ async function copy() {
 <template>
   <section
     class="lookup-card"
-    :class="{ embedded }"
-    role="dialog"
-    aria-label="查词与翻译"
+    :class="{ embedded, inline }"
+    :role="inline ? 'region' : 'dialog'"
+    :aria-label="inline ? '查词结果' : '查词与翻译'"
     @keydown="onCardKeydown"
   >
     <header class="card-header">
@@ -433,6 +434,7 @@ async function copy() {
           <i class="ri-arrow-down-s-line" aria-hidden="true" />
         </label>
         <button
+          v-if="!inline"
           type="button"
           class="icon-btn"
           aria-label="在主窗口打开查词面板"
@@ -442,6 +444,7 @@ async function copy() {
           <i class="ri-external-link-line" aria-hidden="true" />
         </button>
         <button
+          v-if="!inline"
           type="button"
           class="icon-btn"
           :aria-pressed="pinned"
@@ -451,7 +454,18 @@ async function copy() {
           <i :class="pinned ? 'ri-pushpin-fill' : 'ri-pushpin-line'" aria-hidden="true" />
         </button>
         <button
-          v-if="!embedded"
+          v-if="inline"
+          type="button"
+          class="inline-close-btn"
+          aria-label="收起查词结果"
+          title="收起查词结果"
+          @click="emit('close')"
+        >
+          <i class="ri-arrow-up-s-line" aria-hidden="true" />
+          <span>收起</span>
+        </button>
+        <button
+          v-else-if="!embedded"
           type="button"
           class="icon-btn"
           aria-label="关闭"
@@ -531,7 +545,7 @@ async function copy() {
             v-if="result.word"
             type="button"
             class="saved"
-            title="在主窗口查词面板中查看"
+            :title="inline ? '定位到下方单词本' : '在主窗口查词面板中查看'"
             @click="emitOpenPanel"
           >
             <i class="ri-check-line" aria-hidden="true" /> 已收录 · 查过 {{ result.word.hits }} 次
@@ -648,6 +662,26 @@ async function copy() {
   height: 100%;
   max-height: none;
   border-radius: 0;
+}
+.lookup-card.inline {
+  max-height: none;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-modal);
+}
+.lookup-card.inline .card-header {
+  min-height: 44px;
+  padding: 8px 14px 8px 20px;
+}
+.lookup-card.inline .body {
+  overflow: visible;
+  padding: 16px 20px;
+  gap: 12px;
+}
+.lookup-card.inline .source-quote {
+  max-height: 7.5em;
+}
+.lookup-card.inline .card-footer {
+  padding: 10px 20px;
 }
 .card-header,
 .header-lead,
@@ -803,6 +837,25 @@ select:disabled {
 .icon-btn[aria-pressed='true'] {
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
+}
+.inline-close-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 10px 0 7px;
+  font-size: var(--wao-font-help);
+  font-weight: 500;
+  color: var(--wao-text-2);
+  background: var(--wao-bg-sub-2);
+  border-radius: var(--wao-radius-control);
+}
+.inline-close-btn i {
+  font-size: var(--wao-font-section);
+}
+.inline-close-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .body {
   flex: 1;

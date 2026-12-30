@@ -65,7 +65,7 @@ function close() {
 }
 watch(() => route.fullPath, close)
 function open(value: LookupInput, query: boolean) {
-  if (route.path.startsWith('/vault') || !value?.text.trim()) return
+  if (route.path === '/lookup' || route.path.startsWith('/vault') || !value?.text.trim()) return
   generation.value++
   active.value = query
   input.value = { ...value, owner: session.readOwner }
