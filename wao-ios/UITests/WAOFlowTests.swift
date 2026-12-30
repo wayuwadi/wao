@@ -2051,5 +2051,80 @@ final class WAOFlowTests: XCTestCase {
 
         chatApp.terminate()
     }
+
+    func testTodoTickTickBatch2L2Review() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_TODO_BATCH2_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        // 01: Quadrant view + target quadrant P0 drag highlight state (#4358D6 border + 松手移入)
+        let qApp = launch(
+            "-todoBatch2Fixture",
+            "-openTabTodos",
+            "-todoPreviewQuadrantDrag",
+            account: fixtureAccount + "-b2-quadrant"
+        )
+        XCTAssertTrue(qApp.descendants(matching: .any)["quadrantCard-P0"].waitForExistence(timeout: 8))
+        XCTAssertTrue(qApp.descendants(matching: .any)["quadrantDropHint-P0"].waitForExistence(timeout: 5))
+        XCTAssertEqual(qApp.tabBars.buttons.count, 5)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("01-quadrant-drag-priority.png")
+        qApp.terminate()
+
+        // 02: Multi-select batch organize mode + light bottom action bar + 5 Tab bar intact
+        let bApp = launch(
+            "-todoBatch2Fixture",
+            "-openTabTodos",
+            "-todoPreviewBatchMode",
+            account: fixtureAccount + "-b2-batch"
+        )
+        XCTAssertTrue(bApp.descendants(matching: .any)["todoBatchActionBar"].waitForExistence(timeout: 8))
+        XCTAssertTrue(bApp.buttons["batchExitButton"].waitForExistence(timeout: 5))
+        XCTAssertTrue(bApp.buttons["batchSelectAllButton"].exists)
+        XCTAssertTrue(bApp.buttons["batchActionReschedule"].exists)
+        XCTAssertTrue(bApp.buttons["batchActionMove"].exists)
+        XCTAssertTrue(bApp.buttons["batchActionComplete"].exists)
+        XCTAssertTrue(bApp.buttons["batchActionDelete"].exists)
+        XCTAssertEqual(bApp.tabBars.buttons.count, 5)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("02-batch-multiselect-bar.png")
+        bApp.terminate()
+
+        // 03: Overdue section header "顺延到今天" + Manual sort mode handles & status strip
+        let mApp = launch(
+            "-todoBatch2Fixture",
+            "-openTabTodos",
+            "-todoPreviewManualSort",
+            account: fixtureAccount + "-b2-manual"
+        )
+        XCTAssertTrue(mApp.buttons["postponeOverdue"].waitForExistence(timeout: 8))
+        XCTAssertTrue(mApp.descendants(matching: .any)["manualSortStatusStrip"].waitForExistence(timeout: 5))
+        XCTAssertTrue(mApp.descendants(matching: .any)["manualSortHandle-b2-p0-1"].waitForExistence(timeout: 5))
+        XCTAssertEqual(mApp.tabBars.buttons.count, 5)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("03-manual-sort-and-overdue-defer.png")
+        mApp.terminate()
+
+        // 04: Keyboard-hugging quick-add bar with real-time NLP highlight + auto-fill capsules
+        let nApp = launch(
+            "-todoBatch2Fixture",
+            "-openTabTodos",
+            "-todoPreviewQuickAddNLP",
+            account: fixtureAccount + "-b2-nlp"
+        )
+        XCTAssertTrue(nApp.descendants(matching: .any)["todoQuickAddBar"].waitForExistence(timeout: 8))
+        XCTAssertTrue(nApp.descendants(matching: .any)["quickAddNLPBar"].waitForExistence(timeout: 6))
+        XCTAssertTrue(nApp.buttons["quickAddNLPDateChip"].exists)
+        XCTAssertTrue(nApp.buttons["quickAddNLPPriorityChip"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("04-quick-add-nlp-highlight.png")
+        nApp.terminate()
+    }
 }
 #endif

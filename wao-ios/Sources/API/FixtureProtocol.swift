@@ -1040,6 +1040,98 @@ final class FixtureProtocol: URLProtocol {
         }
     }()
     private static var todos: [Object] = {
+        if ProcessInfo.processInfo.arguments.contains("-todoBatch2Fixture") {
+            let today = WorkDate.day()
+            let yesterday = WorkDate.day(.now, offset: -1)
+            let twoDaysAgo = WorkDate.day(.now, offset: -2)
+            let tomorrow = WorkDate.day(.now, offset: 1)
+            return [
+                [
+                    "id": "b2-overdue-1",
+                    "title": "补齐 Q4 线上接口回归验收单",
+                    "owner": "demo",
+                    "project": "p-read",
+                    "status": "待办",
+                    "pr": "P0",
+                    "due": twoDaysAgo,
+                    "editVersion": "v-b2-ov1"
+                ],
+                [
+                    "id": "b2-overdue-2",
+                    "title": "同步设计经理确认 393pt 浅色规范",
+                    "owner": "demo",
+                    "project": "",
+                    "status": "待办",
+                    "pr": "P1",
+                    "due": yesterday,
+                    "editVersion": "v-b2-ov2"
+                ],
+                [
+                    "id": "b2-p0-1",
+                    "title": "验收 iOS 待办 Batch 2 四象限拖拽",
+                    "owner": "demo",
+                    "project": "p-read",
+                    "status": "待办",
+                    "pr": "P0",
+                    "due": today,
+                    "start": today,
+                    "startAt": "\(today)T14:00",
+                    "endAt": "\(today)T15:00",
+                    "editVersion": "v-b2-p01"
+                ],
+                [
+                    "id": "b2-p1-1",
+                    "title": "梳理下周版本发布清单与人天基线",
+                    "owner": "demo",
+                    "project": "p-read",
+                    "status": "待办",
+                    "pr": "P1",
+                    "due": today,
+                    "editVersion": "v-b2-p11"
+                ],
+                [
+                    "id": "b2-p1-2",
+                    "title": "准备产品评审演示脚本",
+                    "owner": "demo",
+                    "project": "",
+                    "status": "待办",
+                    "pr": "P1",
+                    "due": tomorrow,
+                    "editVersion": "v-b2-p12"
+                ],
+                [
+                    "id": "b2-p2-1",
+                    "title": "回复客户群关于离线同步的咨询",
+                    "owner": "demo",
+                    "project": "",
+                    "status": "待办",
+                    "pr": "P2",
+                    "due": today,
+                    "editVersion": "v-b2-p21"
+                ],
+                [
+                    "id": "b2-p3-1",
+                    "title": "整理本周读书摘录与灵感卡片",
+                    "owner": "demo",
+                    "project": "p-read",
+                    "status": "待办",
+                    "pr": "P3",
+                    "due": today,
+                    "editVersion": "v-b2-p31"
+                ],
+                [
+                    "id": "b2-done-1",
+                    "title": "确认 PR #418 视觉走查清零",
+                    "owner": "demo",
+                    "project": "p-read",
+                    "status": "已完成",
+                    "pr": "P2",
+                    "due": today,
+                    "completedAt": "\(today)T09:30:00",
+                    "editVersion": "v-b2-done1"
+                ]
+            ]
+        }
         if ProcessInfo.processInfo.arguments.contains("-todoTickTickFixture") {
             let today = WorkDate.day()
             return [

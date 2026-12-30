@@ -7,11 +7,24 @@ struct PhoneTodosView: View {
 
     @State private var destination: TodoListDestination = .smart(.today)
     @State private var displayMode: TodoDisplayMode = .list
-    @State private var sortOrder: TodoSortOrder = .defaultOrder
+    @State private var sortOrder: TodoSortOrder = TodoManualOrderStore().savedSortOrder()
+    @State private var manualOrderRevision = 0
     @State private var showCompleted = true
     @State private var showCompletedInQuadrant = false
     @State private var collapsedOverrides: [String: Bool] = [:]
     @State private var expandedTaskIds: Set<String> = []
+    @State private var optimisticPriorities: [String: TodoPriority] = [:]
+
+    @State private var isBatchMode = false
+    @State private var selectedTaskIds: Set<String> = []
+    @State private var showBatchRescheduleSheet = false
+    @State private var batchRescheduleDate = Date.now
+    @State private var showBatchMoveProjectDialog = false
+    @State private var showBatchDeleteConfirm = false
+    @State private var batchOperating = false
+
+    @State private var previewQuadrantDragTarget: TodoPriority?
+    @State private var previewQuadrantDraggedId: String?
 
     @State private var showDrawer = false
     @State private var showSearchBar = false
@@ -40,6 +53,8 @@ struct PhoneTodosView: View {
     @State private var postponing = false
     @State private var request = UUID()
 
+    private let manualOrderStore = TodoManualOrderStore()
+
     private struct QuickAddTarget: Identifiable {
         let id = UUID()
         let initial: TodoQuickAddDraft
@@ -51,7 +66,35 @@ struct PhoneTodosView: View {
         let task: PhoneTodo?
     }
 
-    private var tasks: [PhoneTodo] { space.todos }
+    private var tasks: [PhoneTodo] {
+        guard !optimisticPriorities.isEmpty else { return space.todos }
+        return space.todos.map { row in
+            guard let overridePriority = optimisticPriorities[row.id] else { return row }
+            return PhoneTodo(
+                id: row.id,
+                title: row.title,
+                status: row.status,
+                owner: row.owner,
+                project: row.project,
+                due: row.due,
+                start: row.start,
+                startAt: row.startAt,
+                endAt: row.endAt,
+                desc: row.desc,
+                completedAt: row.completedAt,
+                workItemType: row.workItemType,
+                editVersion: row.editVersion,
+                pr: overridePriority.rawValue,
+                subs: row.subs,
+                comments: row.comments,
+                schedulePeriod: row.schedulePeriod,
+                createdAt: row.createdAt,
+                updatedAt: row.updatedAt,
+                parentTaskId: row.parentTaskId,
+                sharedMembers: row.sharedMembers
+            )
+        }
+    }
     private var loaded: Bool { space.loadedTodos }
 
     private var resolvedProjects: [TodoProject] {
@@ -81,14 +124,44 @@ struct PhoneTodosView: View {
     }
 
     private var sections: [TodoSection] {
-        TodoPresentation.sections(
+        _ = manualOrderRevision
+        let viewKey = destination.manualOrderKey
+        return TodoPresentation.sections(
             tasks: tasks,
             destination: destination,
             sortOrder: sortOrder,
             showCompleted: showCompleted,
             query: query,
-            now: now
+            now: now,
+            manualOrderLookup: { sectionId in
+                manualOrderStore.orderedIds(viewKey: viewKey, sectionId: sectionId)
+            }
         )
+    }
+
+    private var selectableTopLevelTasks: [PhoneTodo] {
+        var result: [PhoneTodo] = []
+        var seen: Set<String> = []
+        for section in sections {
+            let sectionIds = Set(section.tasks.map(\.id))
+            for row in section.tasks {
+                let isNestedChild = row.parentTaskId.map { !$0.trimmed.isEmpty && sectionIds.contains($0) } ?? false
+                if !isNestedChild && seen.insert(row.id).inserted {
+                    result.append(row)
+                }
+            }
+        }
+        return result
+    }
+
+    private var selectedTasks: [PhoneTodo] {
+        let byId = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
+        return selectedTaskIds.compactMap { byId[$0] }
+    }
+
+    private var allVisibleSelected: Bool {
+        let selectable = selectableTopLevelTasks
+        return !selectable.isEmpty && selectable.allSatisfy { selectedTaskIds.contains($0.id) }
     }
 
     private var quadrantBuckets: [TodoQuadrantBucket] {
@@ -132,7 +205,11 @@ struct PhoneTodosView: View {
 
                 quickSwitchStrip
 
-                if showSearchBar {
+                if sortOrder == .manual && effectiveDisplayMode == .list && !isBatchMode && !destination.isCompletedList {
+                    manualSortStatusStrip
+                }
+
+                if showSearchBar && !isBatchMode {
                     searchBar
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
@@ -143,10 +220,15 @@ struct PhoneTodosView: View {
                         pendingIds: pendingIds,
                         draftIds: draftIds,
                         now: now,
+                        previewDragTarget: previewQuadrantDragTarget,
+                        previewDraggedTaskId: previewQuadrantDraggedId,
                         onToggle: { row in Task { await toggle(row) } },
                         onOpen: openDetail,
                         onQuickAdd: { priority in
                             presentQuickAdd(TodoQuickAddDraft.make(for: destination, priority: priority, now: now))
+                        },
+                        onMovePriority: { row, targetPriority in
+                            Task { await moveQuadrantPriorityOptimistic(row, to: targetPriority) }
                         }
                     )
                 } else {
@@ -156,7 +238,7 @@ struct PhoneTodosView: View {
             .background(TodoTheme.pageBackground)
 
             // Left-edge swipe right gesture to open project drawer smoothly.
-            if !showDrawer && quickAddTarget == nil {
+            if !showDrawer && quickAddTarget == nil && !isBatchMode {
                 HStack {
                     Color.clear
                         .frame(width: 22)
@@ -176,11 +258,17 @@ struct PhoneTodosView: View {
                 }
             }
 
-            if !showDrawer && quickAddTarget == nil {
+            if !showDrawer && quickAddTarget == nil && !isBatchMode {
                 floatingAddButton
             }
 
-            if let banner = undoBanner, !showDrawer && quickAddTarget == nil {
+            if isBatchMode && !showDrawer && quickAddTarget == nil {
+                batchActionBarOverlay
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(14)
+            }
+
+            if let banner = undoBanner, !showDrawer && quickAddTarget == nil && !isBatchMode {
                 undoCapsuleOverlay(banner)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(12)
@@ -249,63 +337,109 @@ struct PhoneTodosView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    TodoHaptics.lightTap()
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        showDrawer.toggle()
+                if isBatchMode {
+                    Button {
+                        TodoHaptics.lightTap()
+                        exitBatchMode()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12.5, weight: .bold))
+                            if !selectedTaskIds.isEmpty {
+                                Text("\(selectedTaskIds.count)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                        }
+                        .foregroundStyle(Color.wao)
+                        .fixedSize()
                     }
-                } label: {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("退出多选整理")
+                    .accessibilityIdentifier("batchExitButton")
+                } else {
+                    Button {
+                        TodoHaptics.lightTap()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            showDrawer.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("切换待办清单")
+                    .accessibilityIdentifier("todoDrawerToggle")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("切换待办清单")
-                .accessibilityIdentifier("todoDrawerToggle")
             }
 
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 6) {
-                    Text(destination.title)
+                if isBatchMode {
+                    Text(selectedTaskIds.isEmpty ? "多选整理" : "已选 \(selectedTaskIds.count) 项")
                         .font(.headline.weight(.bold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if openCount > 0 {
-                        Text("\(openCount)")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(TodoTheme.chipBackground, in: Capsule())
+                        .monospacedDigit()
+                } else {
+                    HStack(spacing: 6) {
+                        Text(destination.title)
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if openCount > 0 {
+                            Text("\(openCount)")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(TodoTheme.chipBackground, in: Capsule())
+                        }
                     }
                 }
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    TodoHaptics.lightTap()
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        if showSearchBar {
-                            query = ""
-                            searchFocused = false
-                            showSearchBar = false
+                if isBatchMode {
+                    Button {
+                        TodoHaptics.selection()
+                        if allVisibleSelected {
+                            selectedTaskIds.removeAll()
                         } else {
-                            showSearchBar = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                                searchFocused = true
+                            selectedTaskIds = Set(selectableTopLevelTasks.map(\.id))
+                        }
+                    } label: {
+                        Text(allVisibleSelected ? "取消全选" : "全选")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.wao)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("batchSelectAllButton")
+                } else {
+                    Button {
+                        TodoHaptics.lightTap()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if showSearchBar {
+                                query = ""
+                                searchFocused = false
+                                showSearchBar = false
+                            } else {
+                                showSearchBar = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                                    searchFocused = true
+                                }
                             }
                         }
+                    } label: {
+                        Image(systemName: showSearchBar || !query.isEmpty ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(showSearchBar || !query.isEmpty ? Color.wao : .primary)
                     }
-                } label: {
-                    Image(systemName: showSearchBar || !query.isEmpty ? "magnifyingglass.circle.fill" : "magnifyingglass")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(showSearchBar || !query.isEmpty ? Color.wao : .primary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("搜索待办")
-                .accessibilityIdentifier("todoSearchToggle")
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("搜索待办")
+                    .accessibilityIdentifier("todoSearchToggle")
 
-                moreMenu
+                    moreMenu
+                }
             }
         }
         .sheet(item: $detailTarget, onDismiss: { Task { await load() } }) { target in
@@ -329,6 +463,33 @@ struct PhoneTodosView: View {
         .sheet(item: $rescheduleTask) { target in
             reschedulePickerSheet(for: target)
                 .preferredColorScheme(.light)
+        }
+        .sheet(isPresented: $showBatchRescheduleSheet) {
+            batchReschedulePickerSheet
+                .preferredColorScheme(.light)
+        }
+        .confirmationDialog(
+            "批量移动到清单",
+            isPresented: $showBatchMoveProjectDialog,
+            titleVisibility: .visible
+        ) {
+            Button("收集箱") {
+                Task { await batchMoveProject(to: "") }
+            }
+            ForEach(resolvedProjects) { project in
+                Button(project.name) {
+                    Task { await batchMoveProject(to: project.id) }
+                }
+            }
+        }
+        .confirmationDialog(
+            "删除已选的 \(selectedTaskIds.count) 条待办？",
+            isPresented: $showBatchDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("删除 \(selectedTaskIds.count) 条待办", role: .destructive) {
+                Task { await batchDeleteSelected() }
+            }
         }
         .confirmationDialog(
             "移动到清单",
@@ -504,6 +665,10 @@ struct PhoneTodosView: View {
 
     private func selectDestination(_ next: TodoListDestination) {
         withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+            if isBatchMode {
+                isBatchMode = false
+                selectedTaskIds.removeAll()
+            }
             destination = next
             if next.isQuadrantSmartList {
                 displayMode = .quadrant
@@ -519,6 +684,249 @@ struct PhoneTodosView: View {
         }
     }
 
+    // MARK: - Manual Sort Status Strip
+
+    private var manualSortStatusStrip: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "hand.draw")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.wao)
+            Text("手动排序 · 长按主任务拖拽调整同组顺序")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(TodoTheme.l2TitleInk)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Menu {
+                ForEach(TodoSortOrder.allCases) { option in
+                    Button {
+                        applySortOrder(option)
+                    } label: {
+                        HStack {
+                            Label(option.rawValue, systemImage: option.symbol)
+                            if sortOrder == option { Image(systemName: "checkmark") }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text("排序")
+                        .font(.caption2.weight(.semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                .foregroundStyle(Color.wao)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.wao.opacity(0.11), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("manualSortSwitcher")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.white)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(Color.wao.opacity(0.22), lineWidth: 0.75)
+                )
+        )
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("manualSortStatusStrip")
+    }
+
+    private func applySortOrder(_ next: TodoSortOrder) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            sortOrder = next
+        }
+        manualOrderStore.setSortOrder(next)
+        TodoHaptics.selection()
+    }
+
+    // MARK: - Multi-Select Batch Organize Bar (Light Mode, above 5-Tab Bar)
+
+    private var batchActionBarOverlay: some View {
+        let hasSelection = !selectedTaskIds.isEmpty && !batchOperating
+        let hasOpenSelected = selectedTasks.contains { !$0.done }
+
+        return VStack {
+            Spacer()
+            HStack(spacing: 6) {
+                batchBarButton(
+                    title: "批量改期",
+                    symbol: "calendar",
+                    tint: Color.wao,
+                    enabled: hasSelection,
+                    id: "batchActionReschedule"
+                ) {
+                    batchRescheduleDate = now
+                    showBatchRescheduleSheet = true
+                }
+
+                batchBarButton(
+                    title: "移清单",
+                    symbol: "folder",
+                    tint: Color.wao,
+                    enabled: hasSelection,
+                    id: "batchActionMove"
+                ) {
+                    showBatchMoveProjectDialog = true
+                }
+
+                batchBarButton(
+                    title: "批量完成",
+                    symbol: "checkmark.circle",
+                    tint: Color(red: 0.13, green: 0.59, blue: 0.33),
+                    enabled: hasSelection && hasOpenSelected,
+                    id: "batchActionComplete"
+                ) {
+                    Task { await batchCompleteSelected() }
+                }
+
+                batchBarButton(
+                    title: "删除",
+                    symbol: "trash",
+                    tint: Color.red,
+                    enabled: hasSelection,
+                    id: "batchActionDelete"
+                ) {
+                    showBatchDeleteConfirm = true
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white)
+                    .shadow(color: Color.black.opacity(0.11), radius: 12, y: 3)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color(.separator).opacity(0.32), lineWidth: 0.7)
+            )
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("todoBatchActionBar")
+        }
+        .preferredColorScheme(.light)
+    }
+
+    private func batchBarButton(
+        title: String,
+        symbol: String,
+        tint: Color,
+        enabled: Bool,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            TodoHaptics.lightTap()
+            action()
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(enabled ? tint : TodoTheme.hintInk)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(enabled ? tint.opacity(0.08) : TodoTheme.chipBackground.opacity(0.7))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1.0 : 0.55)
+        .accessibilityIdentifier(id)
+    }
+
+    private var batchReschedulePickerSheet: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                HStack(spacing: 10) {
+                    batchReschedulePresetButton("今天", day: WorkDate.day(now))
+                    batchReschedulePresetButton("明天", day: WorkDate.day(now, offset: 1))
+                    batchReschedulePresetButton("下周", day: WorkDate.day(now, offset: 7))
+                }
+                .padding(.horizontal, 16)
+
+                DatePicker(
+                    "选择批量截止日期",
+                    selection: $batchRescheduleDate,
+                    displayedComponents: .date
+                )
+                .datePickerStyle(.graphical)
+                .environment(\.timeZone, WorkDate.zone)
+                .tint(Color.wao)
+                .padding(.horizontal, 12)
+
+                Spacer()
+            }
+            .padding(.top, 12)
+            .background(TodoTheme.pageBackground)
+            .navigationTitle("批量改期（\(selectedTaskIds.count) 项）")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showBatchRescheduleSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确定") {
+                        let chosen = WorkDate.day(batchRescheduleDate)
+                        showBatchRescheduleSheet = false
+                        Task { await batchReschedule(to: chosen) }
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func batchReschedulePresetButton(_ label: String, day: String) -> some View {
+        Button {
+            showBatchRescheduleSheet = false
+            Task { await batchReschedule(to: day) }
+        } label: {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.wao)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(Color.wao.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func enterBatchMode(initialId: String? = nil) {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            if effectiveDisplayMode == .quadrant {
+                displayMode = .list
+            }
+            showSearchBar = false
+            searchFocused = false
+            isBatchMode = true
+            selectedTaskIds = initialId.map { [$0] } ?? []
+        }
+        TodoHaptics.selection()
+    }
+
+    private func exitBatchMode() {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            isBatchMode = false
+            selectedTaskIds.removeAll()
+        }
+    }
+
     // MARK: - 4-Second Undo Capsule
 
     private func undoCapsuleOverlay(_ banner: TodoUndoBanner) -> some View {
@@ -531,7 +939,7 @@ struct PhoneTodosView: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(Color(red: 0.36, green: 0.84, blue: 0.56))
 
-                        Text("已完成《\(banner.title)》")
+                        Text(banner.message)
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(.white)
                             .lineLimit(1)
@@ -586,8 +994,18 @@ struct PhoneTodosView: View {
     }
 
     private func triggerUndoBanner(for task: PhoneTodo, previousStatus: String) {
-        undoTask?.cancel()
         let banner = TodoUndoBanner(taskId: task.id, title: task.title, previousStatus: previousStatus)
+        presentUndoBanner(banner)
+    }
+
+    private func triggerUndoBanner(message: String, snapshots: [TodoUndoSnapshot]) {
+        guard !snapshots.isEmpty else { return }
+        let banner = TodoUndoBanner(message: message, snapshots: snapshots)
+        presentUndoBanner(banner)
+    }
+
+    private func presentUndoBanner(_ banner: TodoUndoBanner) {
+        undoTask?.cancel()
         withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
             undoBanner = banner
             undoProgress = 1.0
@@ -610,17 +1028,26 @@ struct PhoneTodosView: View {
         withAnimation(.easeOut(duration: 0.18)) {
             undoBanner = nil
         }
-        guard let current = space.todos.first(where: { $0.id == banner.taskId }) else { return }
-        let restoreDraft = TodoPresentation.undoRestoreDraft(
-            for: current,
-            pendingLookup: { space.pendingTodoDraft(id: $0) },
-            previousStatus: banner.previousStatus
-        )
-        do {
-            _ = try await space.saveTodoLocalFirst(restoreDraft)
+        var restored = 0
+        for snap in banner.snapshots {
+            guard let current = space.todos.first(where: { $0.id == snap.taskId }) else { continue }
+            let restoreDraft = TodoPresentation.restoreDraft(
+                for: current,
+                snapshot: snap,
+                pendingLookup: { space.pendingTodoDraft(id: $0) }
+            )
+            do {
+                _ = try await space.saveTodoLocalFirst(restoreDraft)
+                restored += 1
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+        if restored > 0 {
             TodoHaptics.lightTap()
-        } catch {
-            problem = error.localizedDescription
+            if banner.snapshots.count > 1 {
+                showToast("已撤回 \(restored) 条待办")
+            }
         }
     }
 
@@ -688,14 +1115,24 @@ struct PhoneTodosView: View {
 
     private var moreMenu: some View {
         Menu {
+            if effectiveDisplayMode == .list && !sections.isEmpty {
+                Section {
+                    Button {
+                        enterBatchMode()
+                    } label: {
+                        Label("多选整理", systemImage: "checklist")
+                    }
+                    .accessibilityIdentifier("todoEnterBatchMode")
+                }
+            }
+
             Section("排序方式") {
                 ForEach(TodoSortOrder.allCases) { option in
                     Button {
-                        sortOrder = option
-                        TodoHaptics.selection()
+                        applySortOrder(option)
                     } label: {
                         HStack {
-                            Text(option.rawValue)
+                            Label(option.rawValue, systemImage: option.symbol)
                             if sortOrder == option { Image(systemName: "checkmark") }
                         }
                     }
@@ -950,8 +1387,10 @@ struct PhoneTodosView: View {
                         let canEdit = row.editVersion != nil || pending
                         let canToggle = canEdit && !draftIds.contains(row.id)
                         let projectLabel = row.projectId.isEmpty ? nil : (projectNamesById[row.projectId] ?? row.projectId)
+                        let isManualDraggable = (sortOrder == .manual && depth == 0 && !isBatchMode && section.kind != .completed)
+                        let isRowSelected = isBatchMode && depth == 0 && selectedTaskIds.contains(row.id)
 
-                        TodoRowView(
+                        let rowView = TodoRowView(
                             task: row,
                             projectName: projectLabel,
                             showProjectBadge: showProjectBadgeOnRows,
@@ -966,6 +1405,9 @@ struct PhoneTodosView: View {
                             isExpanded: isExpanded,
                             isLastSibling: isLastSibling,
                             ancestorLines: ancestorLines,
+                            isBatchMode: isBatchMode,
+                            isSelected: isRowSelected,
+                            showManualDragHandle: isManualDraggable,
                             onToggle: { Task { await toggle(row) } },
                             onOpen: { openDetail(row) },
                             onToggleExpand: {
@@ -976,41 +1418,112 @@ struct PhoneTodosView: View {
                                         expandedTaskIds.insert(row.id)
                                     }
                                 }
+                            },
+                            onToggleSelect: {
+                                if selectedTaskIds.contains(row.id) {
+                                    selectedTaskIds.remove(row.id)
+                                } else {
+                                    selectedTaskIds.insert(row.id)
+                                }
                             }
                         )
+
+                        Group {
+                            if isManualDraggable {
+                                rowView
+                                    .draggable(row.id) {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "line.3.horizontal")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(Color.wao)
+                                            Text(row.title)
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(Color.wao.opacity(0.45), lineWidth: 1)
+                                        )
+                                        .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
+                                        .preferredColorScheme(.light)
+                                    }
+                                    .dropDestination(for: String.self) { items, _ in
+                                        guard let movingId = items.first else { return false }
+                                        return reorderTopLevelTask(movingId: movingId, targetId: row.id, in: section)
+                                    }
+                            } else {
+                                rowView
+                            }
+                        }
                         .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 14))
-                        .listRowBackground(TodoTheme.cardBackground)
+                        .listRowBackground(
+                            isRowSelected
+                                ? Color.wao.opacity(0.07)
+                                : TodoTheme.cardBackground
+                        )
                         .listRowSeparator(depth == 0 ? .visible : .hidden, edges: .top)
                         .listRowSeparator(
                             (depth == 0 && !isExpanded) || (depth > 0 && followedByRootTask) ? .visible : .hidden,
                             edges: .bottom
                         )
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                deleteCandidate = row
-                            } label: {
-                                Label("删除", systemImage: "trash")
+                        .contextMenu {
+                            if !isBatchMode && depth == 0 {
+                                Button {
+                                    enterBatchMode(initialId: row.id)
+                                } label: {
+                                    Label("多选整理", systemImage: "checklist")
+                                }
+                                if canEdit {
+                                    Button {
+                                        prioritySheetTask = row
+                                    } label: {
+                                        Label("调整优先级", systemImage: "flag")
+                                    }
+                                    Button {
+                                        moveProjectTask = row
+                                    } label: {
+                                        Label("移清单", systemImage: "folder")
+                                    }
+                                    Button(role: .destructive) {
+                                        deleteCandidate = row
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
+                                }
                             }
-                            .tint(.red)
-
-                            if canEdit {
-                                Button {
-                                    prioritySheetTask = row
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if !isBatchMode {
+                                Button(role: .destructive) {
+                                    deleteCandidate = row
                                 } label: {
-                                    Label("优先级", systemImage: "flag.fill")
+                                    Label("删除", systemImage: "trash")
                                 }
-                                .tint(TodoTheme.swipePriorityAmber)
+                                .tint(.red)
 
-                                Button {
-                                    moveProjectTask = row
-                                } label: {
-                                    Label("移清单", systemImage: "folder")
+                                if canEdit {
+                                    Button {
+                                        prioritySheetTask = row
+                                    } label: {
+                                        Label("优先级", systemImage: "flag.fill")
+                                    }
+                                    .tint(TodoTheme.swipePriorityAmber)
+
+                                    Button {
+                                        moveProjectTask = row
+                                    } label: {
+                                        Label("移清单", systemImage: "folder")
+                                    }
+                                    .tint(Color.wao)
                                 }
-                                .tint(Color.wao)
                             }
                         }
                         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                            if canEdit && !row.done {
+                            if !isBatchMode && canEdit && !row.done {
                                 let todayStr = WorkDate.day(now)
                                 let tomorrowStr = WorkDate.day(now, offset: 1)
 
@@ -1264,21 +1777,180 @@ struct PhoneTodosView: View {
         }
     }
 
+    private func moveQuadrantPriorityOptimistic(_ row: PhoneTodo, to priority: TodoPriority) async {
+        guard row.priority != priority else { return }
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            optimisticPriorities[row.id] = priority
+        }
+        let draft = TodoPresentation.priorityChangeDraft(
+            for: row,
+            to: priority,
+            pendingLookup: { space.pendingTodoDraft(id: $0) }
+        )
+        do {
+            _ = try await space.saveTodoLocalFirst(draft)
+            optimisticPriorities.removeValue(forKey: row.id)
+            TodoHaptics.success()
+            showToast("已移入\(priority.quadrantTitle)（\(priority.rawValue)）")
+        } catch {
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                optimisticPriorities.removeValue(forKey: row.id)
+            }
+            showToast("优先级更新失败，已恢复原象限")
+            problem = error.localizedDescription
+        }
+    }
+
+    private func reorderTopLevelTask(movingId: String, targetId: String, in section: TodoSection) -> Bool {
+        let sectionIds = Set(section.tasks.map(\.id))
+        let topLevelIds = section.tasks.compactMap { row -> String? in
+            if let pid = row.parentTaskId?.trimmed, !pid.isEmpty, sectionIds.contains(pid) {
+                return nil
+            }
+            return row.id
+        }
+        guard manualOrderStore.reorder(
+            movingId: movingId,
+            targetId: targetId,
+            currentIds: topLevelIds,
+            viewKey: destination.manualOrderKey,
+            sectionId: section.id
+        ) != nil else {
+            return false
+        }
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            manualOrderRevision += 1
+        }
+        TodoHaptics.selection()
+        return true
+    }
+
+    private func batchReschedule(to day: String) async {
+        let targets = selectedTasks
+        guard !targets.isEmpty, !batchOperating else { return }
+        batchOperating = true
+        defer { batchOperating = false }
+        var succeeded = 0
+        for row in targets {
+            var draft = space.pendingTodoDraft(id: row.id) ?? TodoDraft(row)
+            draft.due = day
+            draft.operation = UUID().uuidString.lowercased()
+            do {
+                _ = try await space.saveTodoLocalFirst(draft)
+                succeeded += 1
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+        if succeeded > 0 {
+            TodoHaptics.success()
+            let label = day == WorkDate.day(now) ? "今天" : (day == WorkDate.day(now, offset: 1) ? "明天" : WorkDate.monthDay(day))
+            exitBatchMode()
+            showToast("已将 \(succeeded) 项待办改期到\(label)")
+        }
+    }
+
+    private func batchMoveProject(to projectId: String) async {
+        let targets = selectedTasks
+        guard !targets.isEmpty, !batchOperating else { return }
+        batchOperating = true
+        defer { batchOperating = false }
+        var succeeded = 0
+        for row in targets {
+            var draft = space.pendingTodoDraft(id: row.id) ?? TodoDraft(row)
+            draft.project = projectId
+            draft.operation = UUID().uuidString.lowercased()
+            do {
+                _ = try await space.saveTodoLocalFirst(draft)
+                succeeded += 1
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+        if succeeded > 0 {
+            TodoHaptics.success()
+            exitBatchMode()
+            showToast("已将 \(succeeded) 项待办移至\(projectDisplayName(projectId))")
+        }
+    }
+
+    private func batchCompleteSelected() async {
+        let targets = selectedTasks
+        guard !targets.isEmpty, !batchOperating else { return }
+        batchOperating = true
+        defer { batchOperating = false }
+        let plan = TodoPresentation.batchCompletePlan(
+            targets,
+            pendingLookup: { space.pendingTodoDraft(id: $0) }
+        )
+        var succeededSnapshots: [TodoUndoSnapshot] = []
+        for (draft, snap) in zip(plan.drafts, plan.snapshots) {
+            do {
+                _ = try await space.saveTodoLocalFirst(draft)
+                succeededSnapshots.append(snap)
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+        if !succeededSnapshots.isEmpty {
+            TodoHaptics.success()
+            exitBatchMode()
+            triggerUndoBanner(
+                message: "已完成 \(succeededSnapshots.count) 项待办",
+                snapshots: succeededSnapshots
+            )
+        }
+    }
+
+    private func batchDeleteSelected() async {
+        let targets = selectedTasks
+        guard !targets.isEmpty, !batchOperating else { return }
+        batchOperating = true
+        defer { batchOperating = false }
+        var deleted = 0
+        for row in targets {
+            let isPendingOnly = space.pendingTodoDraft(id: row.id)?.version == nil && space.hasPendingSync(id: row.id)
+            if isPendingOnly {
+                space.discardPendingSyncOp(id: "todo:" + row.id)
+                deleted += 1
+                continue
+            }
+            guard space.network.isOnline else {
+                problem = "离线状态下暂不支持删除已同步的待办，请联网后重试"
+                continue
+            }
+            do {
+                try await space.api.deleteTodo(row.id)
+                space.discardPendingSyncOp(id: "todo:" + row.id)
+                space.todos.removeAll { $0.id == row.id }
+                deleted += 1
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+        if deleted > 0 {
+            _ = await space.refreshTodos()
+            TodoHaptics.success()
+            exitBatchMode()
+            showToast("已删除 \(deleted) 项待办")
+        }
+    }
+
     private func postponeAllOverdue(_ overdueItems: [PhoneTodo]) async {
         guard !postponing, !overdueItems.isEmpty else { return }
         postponing = true
         defer { postponing = false }
-        let draftsToSave = TodoPresentation.postponeDraftsToToday(
+        let plan = TodoPresentation.postponeMainOverduePlan(
             overdueItems,
             pendingLookup: { space.pendingTodoDraft(id: $0) },
             now: now
         )
-        var succeeded = 0
+        var succeededSnapshots: [TodoUndoSnapshot] = []
         var lastError: String?
-        for draft in draftsToSave {
+        for (draft, snap) in zip(plan.drafts, plan.snapshots) {
             do {
                 _ = try await space.saveTodoLocalFirst(draft)
-                succeeded += 1
+                succeededSnapshots.append(snap)
             } catch {
                 lastError = error.localizedDescription
             }
@@ -1286,9 +1958,12 @@ struct PhoneTodosView: View {
         if let lastError {
             problem = lastError
         }
-        if succeeded > 0 {
+        if !succeededSnapshots.isEmpty {
             TodoHaptics.success()
-            showToast("已将 \(succeeded) 项逾期待办顺延到今天")
+            triggerUndoBanner(
+                message: "已将 \(succeededSnapshots.count) 项逾期待办顺延到今天",
+                snapshots: succeededSnapshots
+            )
         }
     }
 
@@ -1340,6 +2015,27 @@ struct PhoneTodosView: View {
         }
         if args.contains("-todoOpenDetail"), detailTarget == nil, let first = tasks.first(where: { !$0.activeSubs.isEmpty }) ?? tasks.first {
             openDetail(first)
+        }
+        if args.contains("-todoPreviewQuadrantDrag") {
+            destination = .smart(.quadrant)
+            displayMode = .quadrant
+            previewQuadrantDragTarget = .p0
+            previewQuadrantDraggedId = tasks.first(where: { !$0.done && $0.priority == .p1 })?.id
+        }
+        if args.contains("-todoPreviewBatchMode"), !isBatchMode {
+            isBatchMode = true
+            let picks = selectableTopLevelTasks.prefix(2).map(\.id)
+            selectedTaskIds = Set(picks)
+        }
+        if args.contains("-todoPreviewManualSort") {
+            sortOrder = .manual
+            destination = .smart(.today)
+            displayMode = .list
+        }
+        if args.contains("-todoPreviewQuickAddNLP"), quickAddTarget == nil {
+            var initial = TodoQuickAddDraft.make(for: destination, now: now)
+            initial.title = "明天 下午找设计评审待办交互稿 高优"
+            quickAddTarget = QuickAddTarget(initial: initial)
         }
         #endif
     }

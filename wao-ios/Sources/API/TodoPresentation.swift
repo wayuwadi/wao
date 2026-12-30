@@ -144,11 +144,21 @@ enum TodoListDestination: Equatable, Hashable {
 }
 
 enum TodoSortOrder: String, CaseIterable, Identifiable {
+    case manual = "手动排序"
+    case priority = "优先级"
+    case dueDate = "截止时间"
     case defaultOrder = "默认排序"
-    case dueDate = "按截止日期"
-    case priority = "按优先级"
 
     var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .manual: return "hand.draw"
+        case .priority: return "flag"
+        case .dueDate: return "calendar"
+        case .defaultOrder: return "arrow.up.arrow.down"
+        }
+    }
 }
 
 enum TodoDisplayMode: String, Equatable {
@@ -415,8 +425,15 @@ enum TodoPresentation {
         }
     }
 
-    static func sort(_ tasks: [PhoneTodo], by order: TodoSortOrder, now: Date) -> [PhoneTodo] {
+    static func sort(
+        _ tasks: [PhoneTodo],
+        by order: TodoSortOrder,
+        now: Date,
+        manualIds: [String] = []
+    ) -> [PhoneTodo] {
         switch order {
+        case .manual:
+            return TodoManualOrderStore.sortManually(tasks, savedIds: manualIds, now: now)
         case .defaultOrder:
             return tasks.sorted { lhs, rhs in
                 let lOver = isOverdue(lhs, now: now)
@@ -464,12 +481,18 @@ enum TodoPresentation {
         sortOrder: TodoSortOrder = .defaultOrder,
         showCompleted: Bool = true,
         query: String = "",
-        now: Date = .now
+        now: Date = .now,
+        manualOrderLookup: ((String) -> [String])? = nil
     ) -> [TodoSection] {
         let matched = tasks.filter { matches($0, destination: destination, query: query, now: now) }
         let today = WorkDate.day(now)
         let tomorrow = WorkDate.day(now, offset: 1)
         let seventhDay = WorkDate.day(now, offset: 6)
+
+        func sortSection(_ list: [PhoneTodo], sectionId: String) -> [PhoneTodo] {
+            let saved = sortOrder == .manual ? (manualOrderLookup?(sectionId) ?? []) : []
+            return sort(list, by: sortOrder, now: now, manualIds: saved)
+        }
 
         if destination.isCompletedList {
             let doneSorted = matched.filter(\.done).sorted {
@@ -487,8 +510,8 @@ enum TodoPresentation {
 
         switch destination {
         case .smart(.today):
-            let overdue = sort(open.filter { isOverdue($0, now: now) }, by: sortOrder, now: now)
-            let todayOpen = sort(open.filter { !isOverdue($0, now: now) }, by: sortOrder, now: now)
+            let overdue = sortSection(open.filter { isOverdue($0, now: now) }, sectionId: "overdue")
+            let todayOpen = sortSection(open.filter { !isOverdue($0, now: now) }, sectionId: "today")
             if !overdue.isEmpty {
                 result.append(TodoSection(
                     id: "overdue",
@@ -511,7 +534,7 @@ enum TodoPresentation {
             }
 
         case .smart(.tomorrow):
-            let sortedOpen = sort(open, by: sortOrder, now: now)
+            let sortedOpen = sortSection(open, sectionId: "tomorrow")
             if !sortedOpen.isEmpty {
                 result.append(TodoSection(
                     id: "tomorrow",
@@ -524,7 +547,7 @@ enum TodoPresentation {
             }
 
         case .smart(.next7Days):
-            let overdue = sort(open.filter { isOverdue($0, now: now) }, by: sortOrder, now: now)
+            let overdue = sortSection(open.filter { isOverdue($0, now: now) }, sectionId: "overdue")
             if !overdue.isEmpty {
                 result.append(TodoSection(
                     id: "overdue",
@@ -537,10 +560,11 @@ enum TodoPresentation {
             }
             let byDay = Dictionary(grouping: open.filter { !isOverdue($0, now: now) }) { effectiveDay($0) }
             for day in byDay.keys.sorted() where !day.isEmpty {
-                let items = sort(byDay[day] ?? [], by: sortOrder, now: now)
+                let secId = "day-\(day)"
+                let items = sortSection(byDay[day] ?? [], sectionId: secId)
                 if !items.isEmpty {
                     result.append(TodoSection(
-                        id: "day-\(day)",
+                        id: secId,
                         kind: .date(day),
                         title: dateGroupTitle(day, now: now),
                         tasks: items,
@@ -551,19 +575,19 @@ enum TodoPresentation {
             }
 
         case .smart(.all), .smart(.quadrant):
-            let overdue = sort(open.filter { isOverdue($0, now: now) }, by: sortOrder, now: now)
+            let overdue = sortSection(open.filter { isOverdue($0, now: now) }, sectionId: "overdue")
             let remaining = open.filter { !isOverdue($0, now: now) }
-            let todayGroup = sort(remaining.filter { effectiveDay($0) == today }, by: sortOrder, now: now)
-            let tomorrowGroup = sort(remaining.filter { effectiveDay($0) == tomorrow }, by: sortOrder, now: now)
-            let next7Group = sort(remaining.filter {
+            let todayGroup = sortSection(remaining.filter { effectiveDay($0) == today }, sectionId: "today")
+            let tomorrowGroup = sortSection(remaining.filter { effectiveDay($0) == tomorrow }, sectionId: "tomorrow")
+            let next7Group = sortSection(remaining.filter {
                 let d = effectiveDay($0)
                 return !d.isEmpty && d > tomorrow && d <= seventhDay
-            }, by: sortOrder, now: now)
-            let laterGroup = sort(remaining.filter {
+            }, sectionId: "next7")
+            let laterGroup = sortSection(remaining.filter {
                 let d = effectiveDay($0)
                 return !d.isEmpty && d > seventhDay
-            }, by: sortOrder, now: now)
-            let noDateGroup = sort(remaining.filter { effectiveDay($0).isEmpty }, by: sortOrder, now: now)
+            }, sectionId: "later")
+            let noDateGroup = sortSection(remaining.filter { effectiveDay($0).isEmpty }, sectionId: "nodate")
 
             if !overdue.isEmpty {
                 result.append(TodoSection(id: "overdue", kind: .overdue, title: "已过期", tasks: overdue, defaultCollapsed: false, allowsPostponeToToday: true))
@@ -585,8 +609,8 @@ enum TodoPresentation {
             }
 
         case .smart(.inbox), .project:
-            let overdue = sort(open.filter { isOverdue($0, now: now) }, by: sortOrder, now: now)
-            let regular = sort(open.filter { !isOverdue($0, now: now) }, by: sortOrder, now: now)
+            let overdue = sortSection(open.filter { isOverdue($0, now: now) }, sectionId: "overdue")
+            let regular = sortSection(open.filter { !isOverdue($0, now: now) }, sectionId: "open")
             if !overdue.isEmpty {
                 result.append(TodoSection(id: "overdue", kind: .overdue, title: "已过期", tasks: overdue, defaultCollapsed: false, allowsPostponeToToday: true))
             }
@@ -866,7 +890,9 @@ struct TodoUndoBanner: Identifiable, Equatable {
     let id: UUID
     let taskId: String
     let title: String
+    let message: String
     let previousStatus: String
+    let snapshots: [TodoUndoSnapshot]
     let createdAt: Date
     let duration: TimeInterval
 
@@ -881,7 +907,26 @@ struct TodoUndoBanner: Identifiable, Equatable {
         self.id = id
         self.taskId = taskId
         self.title = title
+        self.message = "已完成《\(title)》"
         self.previousStatus = previousStatus
+        self.snapshots = [TodoUndoSnapshot(taskId: taskId, previousStatus: previousStatus)]
+        self.createdAt = createdAt
+        self.duration = duration
+    }
+
+    init(
+        id: UUID = UUID(),
+        message: String,
+        snapshots: [TodoUndoSnapshot],
+        createdAt: Date = .now,
+        duration: TimeInterval = 4.0
+    ) {
+        self.id = id
+        self.taskId = snapshots.first?.taskId ?? ""
+        self.title = message
+        self.message = message
+        self.previousStatus = snapshots.first?.previousStatus ?? "待办"
+        self.snapshots = snapshots
         self.createdAt = createdAt
         self.duration = duration
     }
