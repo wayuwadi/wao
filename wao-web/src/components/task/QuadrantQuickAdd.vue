@@ -5,7 +5,9 @@ import { useDataStore } from '@/stores/data'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import TaskHashLabels from './TaskHashLabels.vue'
 import TaskCaptureFields from './TaskCaptureFields.vue'
+import TodoQuickNlpChips from '@/components/todo/TodoQuickNlpChips.vue'
 import { emptyCapture, capturePayload } from '@/utils/taskCapture'
+import { parseTodoQuickNlp, type TodoQuickNlpDismissed } from '@/utils/todoQuickNlp'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
 import type { Priority } from '@/types'
 import { useInputComposition } from '@/composables/inputComposition'
@@ -22,6 +24,22 @@ function collapseOptions() {
   input.value?.focus({ preventScroll: true })
 }
 const title = ref(''), id = ref(''), error = ref(''), saving = ref(false)
+const nlpDismissed = ref<TodoQuickNlpDismissed>({})
+const nlpPreview = computed(() => parseTodoQuickNlp(title.value, data.today, nlpDismissed.value))
+watch(title, value => {
+  if (nlpDismissed.value.dateRaw && !value.includes(nlpDismissed.value.dateRaw)) {
+    nlpDismissed.value = { ...nlpDismissed.value, dateRaw: null }
+  }
+  if (nlpDismissed.value.priorityRaw && !value.toLowerCase().includes(nlpDismissed.value.priorityRaw.toLowerCase())) {
+    nlpDismissed.value = { ...nlpDismissed.value, priorityRaw: null }
+  }
+})
+function dismissNlpDate() {
+  if (nlpPreview.value.date) nlpDismissed.value = { ...nlpDismissed.value, dateRaw: nlpPreview.value.date.raw }
+}
+function dismissNlpPriority() {
+  if (nlpPreview.value.priority) nlpDismissed.value = { ...nlpDismissed.value, priorityRaw: nlpPreview.value.priority.raw }
+}
 const composition = useInputComposition()
 watch(saving, value => emit('saving-change', value), { flush: 'sync' })
 const projects = computed(() => props.navigation ? data.projects.filter(p => p.status !== '已完成') : undefined)
@@ -45,7 +63,7 @@ onBeforeUnmount(() => { generation++ })
 watch(key, () => {
   generation++
   expanded.value = false
-  confirmed.value=false;title.value = ''; id.value = ''; error.value = ''; saving.value = false
+  confirmed.value=false;title.value = ''; id.value = ''; error.value = ''; saving.value = false; nlpDismissed.value = {}
   composition.end()
   try {
     const draft = JSON.parse(storage().getItem(key.value) || '{}')
@@ -72,13 +90,20 @@ async function submit() {
   const retryingLabels = confirmed.value
   const attempt = generation
   const active = () => attempt === generation && key.value === draftKey
-  const draftKey = key.value, taskId = id.value, taskTitle = title.value.trim()
+  const draftKey = key.value, taskId = id.value
+  const nlp = nlpPreview.value
+  const taskTitle = nlp.cleanedTitle || title.value.trim()
   const form = input.value?.form, restoreInput = !!form?.contains(document.activeElement)
   try {
     if (!confirmed.value && fields.value.project && !isValidProject(fields.value.project)) {
       throw new Error('所选清单暂不可用，请重新选择或存入收集箱')
     }
-    const payload={...capturePayload(fields.value),title:taskTitle,desc:'',owner:session.userId}
+    const effectiveFields = {
+      ...fields.value,
+      due: fields.value.due || nlp.date?.due || '',
+      pr: nlp.priority?.priority ?? fields.value.pr,
+    }
+    const payload={...capturePayload(effectiveFields),title:taskTitle,desc:'',owner:session.userId}
     const existing = data.taskById(taskId)
     if (confirmed.value) { /* Retry only unsaved labels after acknowledged creation. */
     } else if (existing) {
@@ -94,7 +119,7 @@ async function submit() {
     const tags=[...new Set(fields.value.tags.split(/[,，]/).map(t=>t.trim()).filter(Boolean))]
     if(tags.length || retryingLabels){if(!labels.ready)await labels.load();if(!active())return;if(!labels.ready)throw new Error('任务已保存，标签读取失败');await labels.save({...labels.get(taskId),tags});if(!active())return}
     storage().removeItem(draftKey)
-    if (active()) { title.value = ''; id.value = ''; confirmed.value=false; expanded.value = false; emit('saved') }
+    if (active()) { title.value = ''; id.value = ''; confirmed.value=false; expanded.value = false; nlpDismissed.value = {}; emit('saved') }
   } catch (e) {
     if (active()) error.value = e instanceof Error ? e.message : '任务未保存，请重试'
   } finally {
@@ -153,8 +178,16 @@ onBeforeUnmount(() => document.removeEventListener('click', outsideClick, true))
         </button>
       </template>
     </div>
+    <TodoQuickNlpChips
+      v-if="!confirmed"
+      :parsed="nlpPreview"
+      :disabled="saving"
+      :compact="!navigation"
+      @dismiss-date="dismissNlpDate"
+      @dismiss-priority="dismissNlpPriority"
+    />
     <TaskHashLabels :anchor="input" v-model:tags="fields.tags" :disabled="saving || confirmed" />
-    <TaskCaptureFields :compact="!navigation" :expanded="expanded" :projects="projects" v-model="fields" :title="title" :saved="confirmed" :disabled="saving" @title="title=$event;protect()" />
+    <TaskCaptureFields :compact="!navigation" :expanded="expanded" :projects="projects" v-model="fields" :title="nlpPreview.date ? '' : title" :saved="confirmed" :disabled="saving" @title="title=$event;protect()" />
     <p v-if="error" role="alert">{{ error }}</p>
   </form>
 </template>

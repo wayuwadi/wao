@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
+import { useTodoUndoStore, type UndoBatchItem } from '@/stores/todoUndo'
 import { useUiStore } from '@/stores/ui'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -10,7 +11,7 @@ import type { ProjectItemRefs } from '@/utils/projectWorkItems'
 import { deadlineInfo } from '@/utils/taskDeadline'
 const props = defineProps<{ items: Task[]; itemRefs: ProjectItemRefs }>()
 const emit = defineEmits<{ close: []; saved: [count: number] }>()
-const data = useDataStore(), session = useSessionStore(), ui = useUiStore()
+const data = useDataStore(), session = useSessionStore(), ui = useUiStore(), todoUndo = useTodoUndoStore()
 const member = session.userId, targetDay = data.today
 // Freeze the confirmation scope; later search/filter/sync changes must not add tasks.
 const targets = props.items.filter(t => deadlineInfo(t.due, targetDay, t.status === '已完成').overdue > 0)
@@ -18,6 +19,7 @@ const targets = props.items.filter(t => deadlineInfo(t.due, targetDay, t.status 
 const groups = [...new Set(targets.map(t => t.taskId))]
 const completed = ref(new Set<string>()), attempted = new Set<string>()
 const changed = new Set<string>()
+const undoItems = new Map<string, UndoBatchItem>()
 const failures = ref<{ taskId: string; message: string }[]>([]), saving = ref(false)
 const remaining = computed(() => targets.filter(t => !completed.value.has(t.id)).length)
 let alive = true
@@ -43,6 +45,7 @@ async function apply() {
           if (target.subId) data.updateSub(taskId, target.subId, { due: targetDay })
           else data.patchTask(taskId, { due: targetDay })
           changed.add(target.id)
+          undoItems.set(target.id, { taskId, subId: target.subId, title: target.title, prevDue: target.due ?? '' })
         }
         attempted.add(taskId)
         await data.flushTask(taskId)
@@ -55,7 +58,16 @@ async function apply() {
     }
   }
   saving.value = false
-  if (alive && member === session.userId && !failures.value.length) emit('saved', changed.size)
+  if (alive && member === session.userId && !failures.value.length) {
+    if (undoItems.size) {
+      todoUndo.recordBatch({
+        batchAction: 'reschedule',
+        title: `已将 ${undoItems.size} 项逾期任务顺延到今天`,
+        items: [...undoItems.values()],
+      })
+    }
+    emit('saved', changed.size)
+  }
 }
 </script>
 <template>

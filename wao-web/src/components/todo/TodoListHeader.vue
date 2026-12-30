@@ -6,12 +6,14 @@ import TaskLabelChip from '@/components/task/TaskLabelChip.vue'
 import { splitTaskTags } from '@/utils/taskLabelText'
 import TodayDates from '@/components/routines/TodayDates.vue'
 import TodoViewControls from './TodoViewControls.vue'
+import TodoQuickNlpChips from './TodoQuickNlpChips.vue'
+import type { TodoQuickNlpResult } from '@/utils/todoQuickNlp'
 import type { TodoViewSettings, TodoDisplaySettings } from '@/utils/todoViewSettings'
-const props=withDefaults(defineProps<{ saved?:boolean; heading:string; count:number; selection:string; navigationCollapsed:boolean; creating:boolean; error:string; view:TodoViewSettings; display:TodoDisplaySettings; syncError:string; destination:string; preferencesReady?:boolean }>(),{preferencesReady:true})
+const props=withDefaults(defineProps<{ saved?:boolean; heading:string; count:number; selection:string; navigationCollapsed:boolean; creating:boolean; error:string; view:TodoViewSettings; display:TodoDisplaySettings; syncError:string; destination:string; preferencesReady?:boolean; nlpPreview?:TodoQuickNlpResult | null }>(),{preferencesReady:true,nlpPreview:null})
 const query=defineModel<string>('query',{default:''})
 const tags=defineModel<string>('tags',{default:''})
 const quick=defineModel<string>('quick',{required:true})
-const emit=defineEmits<{ navigation:[]; add:[]; protect:[]; view:[Partial<TodoViewSettings>]; display:[Partial<TodoDisplaySettings>]; retry:[] }>()
+const emit=defineEmits<{ navigation:[]; add:[]; protect:[]; view:[Partial<TodoViewSettings>]; display:[Partial<TodoDisplaySettings>]; retry:[]; 'dismiss-nlp-date':[]; 'dismiss-nlp-priority':[] }>()
 const composition=useInputComposition(),quickInput=ref<HTMLInputElement>(),quickForm=ref<HTMLFormElement>()
 const searchInput=ref<HTMLInputElement>()
 const searchComposition=useInputComposition()
@@ -64,6 +66,13 @@ watch(()=>props.creating,async (creating,wasCreating)=>{
   </header>
   <TodayDates v-if="selection==='today'" />
   <form v-if="view.layout!=='quadrant' && !['completed','abandoned'].includes(selection)" ref="quickForm" class="quick-add" @submit.prevent="submit"><i class="ri-add-line" aria-hidden="true" /><input ref="quickInput" v-model="quick" aria-label="添加任务" :placeholder="`添加任务到「${destination}」`" :disabled="creating || saved" @input="$emit('protect')" @compositionstart="composition.start" @compositionend="composition.end" @keydown="composition.guard" /><button :disabled="creating||!quick.trim()">{{creating?'保存中…':saved?'重试标签':'添加'}}</button></form>
+  <TodoQuickNlpChips
+    v-if="nlpPreview && view.layout!=='quadrant' && !['completed','abandoned'].includes(selection) && !saved"
+    :parsed="nlpPreview"
+    :disabled="creating"
+    @dismiss-date="$emit('dismiss-nlp-date')"
+    @dismiss-priority="$emit('dismiss-nlp-priority')"
+  />
   <TaskHashLabels :anchor="quickInput" v-model:tags="tags" :disabled="creating || saved" />
   <div v-if="quickInput && tags" class="quick-tags">
     <TaskLabelChip v-for="tag in splitTaskTags(tags)" :key="tag" :tag="tag" removable :disabled="creating"

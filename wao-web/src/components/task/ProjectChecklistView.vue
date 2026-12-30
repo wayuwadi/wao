@@ -87,7 +87,7 @@ function jumpToHeading(index: number) {
 
 const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/MarkdownEditor.vue'))
 const props = defineProps<{ detailId?: string; palette?: TodoPalette; showAbandoned?: boolean; groupOverdue?: boolean; hideGroups?: boolean; hideListName?: boolean; keepScopeOnChildAdd?: boolean; stateKey?: string; selectedIds?: string[]; selectionMode?: boolean; items: Task[]; contextItems: Task[]; itemRefs: ProjectItemRefs; showDone: boolean; collapsed: string[]; query: string; busy?: boolean; disableHierarchyDrag?: boolean; allowSidebarDrop?: boolean; todoView?: TodoViewSettings; todoDisplay?: TodoDisplaySettings; todoTags?: (id:string)=>readonly string[]; sections?: { id: string; name: string; header: boolean; collapsed: boolean; itemIds: string[] }[] }>()
-const emit = defineEmits<{ 'update:detailId': [id: string]; closeDetail: []; select: [id: string]; toggle: [id: string]; toggleGroup: [id: string]; add: [groupId: string]; reveal: [id: string]; move: [source: string, target: string | null, side: 'before' | 'inside' | 'after']; 'sidebar-drag': [id: string, event: DragEvent] }>()
+const emit = defineEmits<{ 'update:detailId': [id: string]; closeDetail: []; select: [id: string]; 'select-range': [ids: string[]]; toggle: [id: string]; toggleGroup: [id: string]; add: [groupId: string]; reveal: [id: string]; move: [source: string, target: string | null, side: 'before' | 'inside' | 'after']; 'sidebar-drag': [id: string, event: DragEvent] }>()
 const data = useDataStore()
 const pins=useTaskPinsStore()
 const today = computed(() => data.today)
@@ -473,6 +473,27 @@ function isAncestorSelected(taskId: string, depth: number) {
   return false
 }
 const displayedRows = computed(() => groupedRows.value.flatMap(section => section.rows))
+const lastSelectedId = ref<string | null>(null)
+watch(() => props.selectionMode, active => { if (!active) lastSelectedId.value = null })
+watch(() => props.selectedIds?.length ?? 0, count => { if (!count) lastSelectedId.value = null })
+function onSelectionCheckboxClick(id: string, event: MouseEvent) {
+  const selectableIds = groupedRows.value
+    .filter(section => !section.collapsed)
+    .flatMap(section => section.rows.map(row => row.task.id))
+    .filter(itemId => matchedIds.value.has(itemId))
+  if (event.shiftKey && lastSelectedId.value) {
+    const start = selectableIds.indexOf(lastSelectedId.value)
+    const end = selectableIds.indexOf(id)
+    if (start !== -1 && end !== -1) {
+      const [from, to] = start <= end ? [start, end] : [end, start]
+      emit('select-range', selectableIds.slice(from, to + 1))
+      lastSelectedId.value = id
+      return
+    }
+  }
+  lastSelectedId.value = id
+  emit('select', id)
+}
 function toggleSection(id:string) {
   if(!props.todoView && !props.groupOverdue){emit('toggleGroup',id);return}
   if(dateSectionsCollapsed.value.has(id))dateSectionsCollapsed.value.delete(id);else dateSectionsCollapsed.value.add(id)
@@ -793,7 +814,7 @@ function rowKey(event: KeyboardEvent, id:string) {
     return
   }
   if(event.key==='Enter'&&!event.ctrlKey&&!event.metaKey&&target.classList.contains('checklist-row')){event.preventDefault();openRow(id);void nextTick(()=>layout.value?.querySelector<HTMLTextAreaElement>('.detail-title-input')?.focus());return}
-  if(event.key===' '&&target.classList.contains('checklist-row')){event.preventDefault();if(props.selectionMode)emit('select',id);else toggleCompletion(id);return}
+  if(event.key===' '&&target.classList.contains('checklist-row')){event.preventDefault();if(props.selectionMode){lastSelectedId.value=id;emit('select',id)}else toggleCompletion(id);return}
   if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();event.stopPropagation();toggleCompletion(id);return}
   openChecklistMenu(event,id)
 }
@@ -889,7 +910,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         </span>
         <span v-if="isListReorderableSubtask(task, depth)" class="subtask-drag-handle" title="拖拽调整子任务顺序" aria-hidden="true"><i class="ri-draggable" /></span>
         <span class="checklist-check-slot">
-          <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @change="emit('select', task.id)" />
+          <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @click="onSelectionCheckboxClick(task.id, $event)" />
           <i v-else-if="task.workItemType==='note'" class="ri-sticky-note-line" aria-label="笔记" /><i v-else-if="task.status==='已放弃'" class="ri-close-circle-line" aria-label="已放弃" />
           <TaskProgressCircle v-else :size="depth > 0 ? 'sm' : 'md'" :status="progressStatus(task)" :priority="taskPriority(task)" :disabled="!pendingCompletion.has(task.id) && completionLocked(task.id)" :checkbox-label="`完成 ${task.title}`" @toggle="toggleCompletion(task.id)" />
         </span>

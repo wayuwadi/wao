@@ -14,6 +14,9 @@ import { useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import TaskBatchActions from '@/components/task/TaskBatchActions.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { emptyCapture, capturePayload, type CaptureFields } from '@/utils/taskCapture'
+import { parseTodoQuickNlp, type TodoQuickNlpDismissed } from '@/utils/todoQuickNlp'
+import { deadlineInfo } from '@/utils/taskDeadline'
+import { useTodoUndoStore, type UndoBatchItem } from '@/stores/todoUndo'
 import { taskDirectory, type DirectoryRow } from '@/utils/taskOrganization'
 import { searchProjectTasks } from '@/utils/projectTaskSearch'
 import { useTodoTaskMove } from '@/composables/todoTaskMove'
@@ -50,8 +53,29 @@ import { TODO_VIEWS, type TodoLayout, type TodoViewSettings } from '@/utils/todo
 const batchMode=ref(false), batchSelected=ref<string[]>([])
 const batchToolsOpen=ref(false)
 watch(batchMode,()=>{batchToolsOpen.value=false})
+watch(batchMode, (active, _, onCleanup) => {
+ if (!active) return
+ const onKeydown = (event: KeyboardEvent) => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+  if (document.querySelector('[role="dialog"]')) return
+  const target = event.target
+  if (target instanceof Element && target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return
+  event.preventDefault()
+  batchMode.value = false
+  batchSelected.value = []
+ }
+ window.addEventListener('keydown', onKeydown)
+ onCleanup(() => window.removeEventListener('keydown', onKeydown))
+})
 function toggleBatch(id:string){batchSelected.value=batchSelected.value.includes(id)?batchSelected.value.filter(v=>v!==id):[...batchSelected.value,id]}
+function selectBatchRange(ids:string[]){
+ if (!ids.length) return
+ batchSelected.value = [...new Set([...batchSelected.value, ...ids])]
+}
+const OVERDUE_INSTANT_LIMIT = 10
 const reschedule = ref(false)
+const postponingOverdue = ref(false)
+const todoUndo = useTodoUndoStore()
 const templatePicker = ref(false)
 const data = useDataStore(), session = useSessionStore(), labels = useTaskLabelsStore(), route = useRoute(), router = useRouter()
 const navigationWidth = ref(210)
@@ -219,10 +243,26 @@ const showDone = computed(() => showingCompleted.value || view.value.showDone ||
 const quickFields = ref<CaptureFields>(emptyCapture())
 const quickSaved=ref(false)
 const quick = ref(''), quickError = ref(''), creating = ref(false), quickId = ref('')
+const quickNlpDismissed = ref<TodoQuickNlpDismissed>({})
+const quickNlp = computed(() => parseTodoQuickNlp(quick.value, data.today, quickNlpDismissed.value))
+watch(quick, value => {
+ if (quickNlpDismissed.value.dateRaw && !value.includes(quickNlpDismissed.value.dateRaw)) {
+  quickNlpDismissed.value = { ...quickNlpDismissed.value, dateRaw: null }
+ }
+ if (quickNlpDismissed.value.priorityRaw && !value.toLowerCase().includes(quickNlpDismissed.value.priorityRaw.toLowerCase())) {
+  quickNlpDismissed.value = { ...quickNlpDismissed.value, priorityRaw: null }
+ }
+})
+function dismissQuickNlpDate() {
+ if (quickNlp.value.date) quickNlpDismissed.value = { ...quickNlpDismissed.value, dateRaw: quickNlp.value.date.raw }
+}
+function dismissQuickNlpPriority() {
+ if (quickNlp.value.priority) quickNlpDismissed.value = { ...quickNlpDismissed.value, priorityRaw: quickNlp.value.priority.raw }
+}
 const draftKey = computed(() => `wao-todo-quick:${labels.identity}`)
 let quickGeneration = 0
 onBeforeUnmount(()=>{quickGeneration++})
-watch(draftKey,()=>{ quickGeneration++; creating.value=false; quickError.value=''; try { const v=JSON.parse(localStorage.getItem(draftKey.value)||'null'); quick.value=v?.title||'';quickId.value=v?.id||'';quickSaved.value=!!v?.saved;quickFields.value={...emptyCapture(destinationProject.value?.id),...v?.fields} } catch { quickError.value='无法读取新任务草稿' } },{immediate:true,flush:'sync'})
+watch(draftKey,()=>{ quickGeneration++; creating.value=false; quickError.value=''; quickNlpDismissed.value={}; try { const v=JSON.parse(localStorage.getItem(draftKey.value)||'null'); quick.value=v?.title||'';quickId.value=v?.id||'';quickSaved.value=!!v?.saved;quickFields.value={...emptyCapture(destinationProject.value?.id),...v?.fields} } catch { quickError.value='无法读取新任务草稿' } },{immediate:true,flush:'sync'})
 watch(destinationProject, p => { if (!quick.value.trim()) quickFields.value.project=p?.id??'' }, { immediate:true })
 function protect() { try { quickId.value ||= crypto.randomUUID().replace(/-/g,''); localStorage.setItem(draftKey.value,JSON.stringify({title:quick.value,id:quickId.value,fields:quickFields.value,saved:quickSaved.value})) } catch { quickError.value='无法保护草稿，请保持页面直到保存成功' } }
 watch(quickFields, protect, {deep:true})
@@ -234,7 +274,13 @@ async function add() {
  const identity=labels.identity, key=draftKey.value, attempt=quickGeneration
  const active=()=>identity===labels.identity && attempt===quickGeneration
  try {
-  const payload={...capturePayload(quickFields.value),desc:'',title:quick.value.trim(),owner:session.userId}
+  const nlp = quickNlp.value
+  const effectiveFields: CaptureFields = {
+   ...quickFields.value,
+   due: quickFields.value.due || nlp.date?.due || '',
+   pr: nlp.priority?.priority ?? quickFields.value.pr,
+  }
+  const payload={...capturePayload(effectiveFields),desc:'',title:nlp.cleanedTitle || quick.value.trim(),owner:session.userId}
   if(payload.project && !data.projectById(payload.project)) throw new Error('所选清单暂不可用')
   const existing=data.taskById(quickId.value)
   if(!quickSaved.value && existing && !data.taskConflicts[existing.id]) data.patchTask(existing.id,payload)
@@ -245,16 +291,68 @@ async function add() {
   const tags=[...new Set(quickFields.value.tags.split(/[,，]/).map(t=>t.trim()).filter(Boolean))]
   if(tags.length || retryingLabels) { if(!labels.ready) await labels.load(); if(!active())return; if(!labels.ready) throw new Error('任务已保存，标签读取失败，请重试'); await labels.save({...labels.get(result.task.id),tags}); if(!active())return }
   localStorage.removeItem(key)
-  if(active()){ quick.value='';quickId.value='';quickSaved.value=false;quickFields.value=emptyCapture(destinationProject.value?.id) }
+  if(active()){ quick.value='';quickId.value='';quickSaved.value=false;quickNlpDismissed.value={};quickFields.value=emptyCapture(destinationProject.value?.id) }
  } catch(e:any) { if(active()) quickError.value=e.message||'任务未保存，请重试' }
  finally { if(active()) creating.value=false }
+}
+async function handleOverduePostpone() {
+ if (postponingOverdue.value) return
+ const targetDay = data.today
+ const targets = searched.value
+  .filter(task => deadlineInfo(task.due, targetDay, task.status === '已完成').overdue > 0)
+  .map(task => ({ id: task.id, title: task.title, due: task.due, ...(projection.value.refs[task.id] ?? { taskId: task.id }) }))
+ if (!targets.length) return
+ if (targets.length > OVERDUE_INSTANT_LIMIT) {
+  reschedule.value = true
+  return
+ }
+ const member = session.userId
+ postponingOverdue.value = true
+ const undoItems: UndoBatchItem[] = []
+ let failedCount = 0
+ try {
+  const groups = [...new Set(targets.map(item => item.taskId))]
+  for (const taskId of groups) {
+   if (member !== session.userId) break
+   const pending = targets.filter(item => item.taskId === taskId)
+   if (data.movingTask || data.movingSubtasks || data.taskSaveState(taskId) === 'error') {
+    failedCount += pending.length
+    continue
+   }
+   const groupApplied: UndoBatchItem[] = []
+   for (const target of pending) {
+    const current = target.subId ? data.subById(taskId, target.subId) : data.taskById(taskId)
+    if (!current || current.due !== target.due || ('done' in current ? current.done : current.status === '已完成')) continue
+    if (target.subId) data.updateSub(taskId, target.subId, { due: targetDay })
+    else data.patchTask(taskId, { due: targetDay })
+    groupApplied.push({ taskId, subId: target.subId, title: target.title, prevDue: target.due ?? '' })
+   }
+   if (!groupApplied.length) continue
+   await data.flushTask(taskId)
+   if (member !== session.userId) break
+   if (data.taskSaveState(taskId) === 'error') failedCount += groupApplied.length
+   else undoItems.push(...groupApplied)
+  }
+  if (member === session.userId) {
+   if (undoItems.length) {
+    todoUndo.recordBatch({
+     batchAction: 'reschedule',
+     title: `已将 ${undoItems.length} 项逾期任务顺延到今天`,
+     items: undoItems,
+    })
+   }
+   if (failedCount) toast(`${failedCount} 项逾期任务顺延未保存，请稍后重试`, 'ri-error-warning-line')
+  }
+ } finally {
+  postponingOverdue.value = false
+ }
 }
 function toggle(id:string) { collapsed.value=collapsed.value.includes(id)?collapsed.value.filter(x=>x!==id):[...collapsed.value,id] }
 const headerProps = computed(() => ({
  saved:quickSaved.value, view:activeView.value, display:display.value, syncError:preferenceError.value,
  preferencesReady:preferencesReady.value, destination:destinationName.value, heading:heading.value,
  count:searched.value.length, selection:selection.value, navigationCollapsed:navigationCollapsed.value,
- creating:creating.value, error:quickError.value,
+ creating:creating.value, error:quickError.value, nlpPreview:quickNlp.value,
 }))
 const footer = [{ id:'abandoned', name:'已放弃' }, { id:'completed', name:'已完成' }]
 const directoryViews = computed(() => {
@@ -386,24 +484,24 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
    <TodoDayView v-if="selection==='review'" v-model:date="selectedDay" @all="selection='all'" />
    <template v-else>
     <TodoListHeader v-if="layout==='quadrant' || data.taskLoadState==='error'" v-bind="headerProps" v-model:query="query" v-model:quick="quick" v-model:tags="quickFields.tags"
-      @view="updateView" @display="changeDisplay" @retry="retryPreferences" @navigation="navigationCollapsed=false" @add="add" @protect="protect" />
+      @view="updateView" @display="changeDisplay" @retry="retryPreferences" @navigation="navigationCollapsed=false" @add="add" @protect="protect" @dismiss-nlp-date="dismissQuickNlpDate" @dismiss-nlp-priority="dismissQuickNlpPriority" />
     <p v-if="preferenceError" class="move-error" role="status"><span>{{preferenceError}}</span><button type="button" @click="retryPreferences()">重试同步视图</button></p>
     <p v-if="isSmartList && listVisibility.error" class="move-error" role="status"><span>{{listVisibility.error}}</span><button type="button" @click="listVisibility.retry()">重新读取</button></p>
     <p v-if="isSmartList && hiddenPendingProjects.length" class="move-error" role="status"><span>已隐藏的清单中有任务正在保存或保存失败：</span><button v-for="project in hiddenPendingProjects" :key="project.id" type="button" @click="selection='project:'+project.id">打开{{project.name}}</button></p>
     <p v-if="moving.error.value || order.state(orderScope).error || order.state(orderScope).dirty" class="move-error" role="alert"><span>{{moving.error.value || order.state(orderScope).error || '顺序尚未保存'}}</span><button v-if="order.state(orderScope).error || order.state(orderScope).dirty" type="button" @click="order.retry(orderScope)">重试保存顺序</button></p>
     <p v-if="data.taskLoadState==='error'" role="alert">任务读取失败<button @click="data.hydrate()">重试</button></p>
-    <ProjectChecklistView palette="default" :allow-sidebar-drop="!navigationCollapsed" @sidebar-drag="startSidebarDrag" :selection-mode="batchMode" :selected-ids="batchSelected" @select="toggleBatch" :hide-list-name="hideListName" hide-groups keep-scope-on-child-add :group-overdue="selection==='today'" v-else-if="layout!=='quadrant' && (!isSmartList || listVisibility.ready)" :key="selection" :state-key="`todo:${selection}:list`" :busy="moving.busy.value" @move="move" :items="filtered" :show-abandoned="selection==='abandoned'" :context-items="contextItems" :item-refs="projection.refs" :show-done="showDone" :collapsed="collapsed" :todo-view="activeView" :todo-display="display" :todo-tags="tagsFor" :query="query" @toggle="toggle" @reveal="selection='all'">
+    <ProjectChecklistView palette="default" :allow-sidebar-drop="!navigationCollapsed" @sidebar-drag="startSidebarDrag" :selection-mode="batchMode" :selected-ids="batchSelected" @select="toggleBatch" @select-range="selectBatchRange" :hide-list-name="hideListName" hide-groups keep-scope-on-child-add :group-overdue="selection==='today'" v-else-if="layout!=='quadrant' && (!isSmartList || listVisibility.ready)" :key="selection" :state-key="`todo:${selection}:list`" :busy="moving.busy.value" @move="move" :items="filtered" :show-abandoned="selection==='abandoned'" :context-items="contextItems" :item-refs="projection.refs" :show-done="showDone" :collapsed="collapsed" :todo-view="activeView" :todo-display="display" :todo-tags="tagsFor" :query="query" @toggle="toggle" @reveal="selection='all'">
      <template #list-header><TodoListHeader v-bind="headerProps" v-model:query="query" v-model:quick="quick" v-model:tags="quickFields.tags"
-      @view="updateView" @display="changeDisplay" @retry="retryPreferences" @navigation="navigationCollapsed=false" @add="add" @protect="protect" /></template>
-     <template #section-action="{section}"><button v-if="selection==='today' && section.id==='overdue'" class="reschedule-button" @click="reschedule=true">顺延</button></template>
+      @view="updateView" @display="changeDisplay" @retry="retryPreferences" @navigation="navigationCollapsed=false" @add="add" @protect="protect" @dismiss-nlp-date="dismissQuickNlpDate" @dismiss-nlp-priority="dismissQuickNlpPriority" /></template>
+     <template #section-action="{section}"><button v-if="section.id==='overdue' && section.count > 0" type="button" class="reschedule-button" :disabled="postponingOverdue" @click="handleOverduePostpone"><i class="ri-calendar-check-line" aria-hidden="true" /><span>{{ postponingOverdue ? '顺延中…' : '顺延到今天' }}</span></button></template>
     </ProjectChecklistView>
     <TaskQuadrantView :searching="!!query.trim()" :oldest-follow-up-first="activeView.sort==='followUp'" :allow-sidebar-drop="!navigationCollapsed" @sidebar-drag="startSidebarDrag" :add-project-id="destinationProject?.id ?? ''" :hide-list-name="hideListName" :selected-ids="batchSelected" :selection-mode="batchMode" @select="toggleBatch" v-else-if="layout==='quadrant' && (!isSmartList || listVisibility.ready)" :key="selection" :state-key="`todo:${selection}:quadrant`" :tasks="searched" :tag-options="[...new Set(scope.flatMap(task=>tagsFor(task.id)))]" :context-tasks="contextItems" :item-refs="projection.refs" :show-done="showDone" />
    </template>
   </main>
   <Teleport to="body">
    <section v-if="batchMode" id="todo-batch-toolbar" class="batch-toolbar" aria-label="批量操作">
-    <WaoButton variant="ghost" aria-label="退出批量选择" title="退出批量选择" @click="batchMode=false;batchSelected=[]"><i class="ri-close-line" aria-hidden="true" /></WaoButton>
-    <span class="batch-count" role="status">已选择 {{batchSelected.length}} 项</span>
+    <WaoButton variant="ghost" aria-label="退出批量选择" title="退出批量选择（Esc）" @click="batchMode=false;batchSelected=[]"><i class="ri-close-line" aria-hidden="true" /></WaoButton>
+    <span class="batch-count" role="status">已选 {{batchSelected.length}} 项</span>
     <WaoButton class="batch-expand" variant="ghost" :aria-expanded="batchToolsOpen" aria-controls="todo-batch-tools" @click="batchToolsOpen=!batchToolsOpen">
      批量操作 <i :class="batchToolsOpen?'ri-arrow-down-s-line':'ri-arrow-up-s-line'" aria-hidden="true" />
     </WaoButton>
@@ -425,7 +523,7 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
     @close="recoveryJob=undefined" @submitted="recoveryJob=undefined; toast('指令已存本机，正在重新提交', 'ri-sparkling-2-line')"
     @applied="recoveryJob=undefined; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')" />
   <ContextActionMenu ref="listMenu" />
-  <TodoUndoBar />
+  <TodoUndoBar :elevated="batchMode" />
   <TodoTagDialog v-if="tagAction" v-bind="tagAction" :items="personal" :item-refs="projection.refs"
     @close="tagAction=undefined" @saved="tagSaved" />
   <TaskListDialog v-if="listDialog" :project="editingList" @close="listDialog=false" @saved="listSaved" />
@@ -433,7 +531,23 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
  </div>
 </template>
 <style scoped>
-.reschedule-button { color:var(--wao-primary-text); padding:var(--wao-space-1); margin-left:auto; }
+.reschedule-button {
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  min-height:26px;
+  padding:2px 10px;
+  margin-left:auto;
+  border:1px solid var(--wao-primary-line);
+  border-radius:var(--wao-radius-pill);
+  background:var(--wao-primary-soft);
+  color:var(--wao-primary-text);
+  font-size:var(--wao-font-caption);
+  font-weight:var(--wao-weight-heading);
+  white-space:nowrap;
+}
+.reschedule-button:hover:not(:disabled) { background:var(--wao-primary-soft-2); }
+.reschedule-button:disabled { opacity:.6; cursor:default; }
 .task-workspace.navigation-collapsed {grid-template-columns:minmax(0,1fr);}
 .navigation-toggle {display:inline-flex;align-items:center;justify-content:center;min-width:var(--wao-control-height);min-height:var(--wao-control-height);color:var(--wao-text-3);}
 

@@ -26,6 +26,7 @@ import { useDataStore } from '@/stores/data'
 import QuadrantQuickAdd from './QuadrantQuickAdd.vue'
 import { useDeco } from '@/composables/deco'
 import { useSettle } from '@/composables/completion'
+import { toast } from '@/composables/toast'
 import { TASK_QUADRANTS, foldQuadrantRows, taskQuadrantRows } from '@/utils/taskQuadrants'
 import { annotateTreeRows } from '@/utils/taskHierarchy'
 import SaveHint from '@/components/ui/SaveHint.vue'
@@ -64,6 +65,7 @@ const contextMenu = ref<InstanceType<typeof TaskContextMenu> | null>(null)
 const { decoTask } = useDeco()
 const { begin, cancel, isSettling } = useSettle(450)
 const dragId = ref<string | null>(null)
+const dragSourcePriority = ref<Priority | null>(null)
 const dropTarget = ref<Priority | null>(null)
 const expanded = ref<Priority | null>(null)
 const savingIds = ref<string[]>([])
@@ -179,7 +181,13 @@ async function save(id: string, change?: () => void) {
 }
 async function setPriority(id: string, priority: Priority) {
   if (isChild(id) || customized.value) return
+  const task = props.tasks.find(item => item.id === id)
+  const changed = !!task && task.pr !== priority
   await itemActions.priority(id, priority)
+  if (changed) {
+    const targetSection = sections.value.find(section => section.priority === priority)
+    if (targetSection) toast(`已移至《${targetSection.label}》`, 'ri-drag-move-2-line')
+  }
 }
 async function toggleComplete(id: string) {
   await save(id, () => {
@@ -213,6 +221,7 @@ function startDrag(event: DragEvent, task: { id: string; depth: number; contextO
   if (!canDrag(task)) { event.preventDefault(); return }
   const id = task.id
   dragId.value = canDragPriority(id) ? id : null
+  dragSourcePriority.value = canDragPriority(id) ? (props.tasks.find(item => item.id === id)?.pr ?? null) : null
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('text/plain', id)
@@ -224,12 +233,22 @@ function endDrag(event?: DragEvent) {
     subtaskDrag.onDragEnd(event)
     return
   }
-  dragId.value = null; dropTarget.value = null; orderingOver.value = null
+  dragId.value = null; dragSourcePriority.value = null; dropTarget.value = null; orderingOver.value = null
+}
+function isCrossQuadrantDropTarget(priority: Priority) {
+  return !!dragId.value && !subtaskDrag.dragging.value && dropTarget.value === priority && dragSourcePriority.value !== priority
 }
 function onQuadrantDragOver(event: DragEvent, priority: Priority) {
   if (subtaskDrag.isSubtaskDragEvent(event)) return
   event.preventDefault()
   dropTarget.value = priority
+}
+function onQuadrantDragLeave(event: DragEvent, priority: Priority) {
+  if (subtaskDrag.isSubtaskDragEvent(event)) return
+  const current = event.currentTarget as HTMLElement | null
+  const related = event.relatedTarget as Node | null
+  if (current && related && current.contains(related)) return
+  if (dropTarget.value === priority) dropTarget.value = null
 }
 function drop(event: DragEvent, priority: Priority) {
   if (subtaskDrag.isSubtaskDragEvent(event)) {
@@ -300,9 +319,9 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
     </div>
     <div v-if="rules.error.value || labels.error" role="alert">{{ rules.error.value || labels.error }}<button @click="rules.retry(); labels.load()">重试</button></div><div class="quadrants" :class="{ expanded, inspecting: detail }">
       <section v-for="(section, index) in sections" v-show="(!expanded || expanded === section.priority) && detail?.column !== index % 2 + 1" :key="section.priority"
-        class="quadrant" :class="{ 'drop-target': dragId && !subtaskDrag.dragging.value && dropTarget === section.priority }"
+        class="quadrant" :class="{ 'drop-target': dragId && !subtaskDrag.dragging.value && dropTarget === section.priority, 'cross-drop-target': isCrossQuadrantDropTarget(section.priority) }"
         :aria-label="section.label" :style="{ '--quadrant-color': section.color }"
-        @dragover="onQuadrantDragOver($event, section.priority)" @drop="drop($event, section.priority)">
+        @dragover="onQuadrantDragOver($event, section.priority)" @dragleave="onQuadrantDragLeave($event, section.priority)" @drop="drop($event, section.priority)">
         <header>
           <span class="quadrant-dot"></span>
           <h2 :title="`${section.priority} · ${section.hint}`">{{ section.label }}</h2>
@@ -314,6 +333,10 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
           </div>
         </header>
         <div :data-task-scroll="section.priority" class="quadrant-list" tabindex="0" :aria-label="`${section.label}任务列表`">
+          <div v-if="isCrossQuadrantDropTarget(section.priority)" class="quadrant-drop-hint" role="status" aria-live="polite">
+            <i class="ri-drag-move-2-line" aria-hidden="true" />
+            <span>松手移至《{{ section.label }}》</span>
+          </div>
           <QuadrantQuickAdd v-if="adding === section.priority" :priority="section.priority" :label="section.label" :project-id="addProjectId ?? projectId ?? ''" @close="adding = null" />
           <article v-for="task in section.tasks" :key="task.id" :id="`quadrant-item-${task.id}`" class="quadrant-task"
             :style="{ '--sub-depth': Math.min(task.depth, 6) }"
@@ -453,8 +476,28 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
   .quadrants.inspecting .quadrant { display: none; }
   .quadrant-detail { flex: 1; }
 }
-.quadrant { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--wao-line); border-radius: 9px; background: var(--wao-bg-card); overflow: hidden; transition: border-color .15s, box-shadow .15s; }
-.quadrant.drop-target { border-color: var(--quadrant-color); box-shadow: inset 0 0 0 2px var(--quadrant-color); }
+.quadrant { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--wao-line); border-radius: 9px; background: var(--wao-bg-card); overflow: hidden; transition: border-color .15s, box-shadow .15s, background-color .15s; }
+.quadrant.drop-target { border-color: var(--quadrant-color); box-shadow: inset 0 0 0 2px var(--quadrant-color); background: color-mix(in srgb, var(--quadrant-color) 7%, var(--wao-bg-card)); }
+.quadrant.cross-drop-target > header { background: color-mix(in srgb, var(--quadrant-color) 14%, var(--wao-bg-card)); }
+.quadrant-drop-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  border: 1px dashed var(--quadrant-color);
+  border-radius: var(--wao-radius-control);
+  background: color-mix(in srgb, var(--quadrant-color) 11%, var(--wao-bg-card));
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+  pointer-events: none;
+}
+.quadrant-drop-hint i {
+  color: var(--quadrant-color);
+  font-size: var(--wao-font-body);
+}
 header { display: flex; align-items: center; gap: 7px; flex-shrink: 0; min-height: 44px; padding: 4px 12px; background: color-mix(in srgb, var(--quadrant-color) 5%, var(--wao-bg-card)); }
 .quadrant-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--quadrant-color); flex-shrink: 0; }
 h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--quadrant-color); }
