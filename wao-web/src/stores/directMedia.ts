@@ -86,7 +86,7 @@ import {
   type MediaDeviceInventory,
   type MediaFailureKind,
 } from '@/utils/directMediaEngine'
-import { LiveKitMediaTransport, type RemoteControlChannel } from '@/utils/liveKitMediaTransport'
+import type { LiveKitMediaTransport, RemoteControlChannel } from '@/utils/liveKitMediaTransport'
 import { useSessionStore } from './session'
 
 export const DIRECT_MEDIA_HEARTBEAT_MS = 10_000
@@ -300,6 +300,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
   let engineTarget = ''
   let engineCid = ''
   let peerCid = ''
+  let liveKitLoadSeq = 0
+  let liveKitLoadingRoomId = ''
 
   function isLiveKitTransport(
     transport: DirectMediaEngine | LiveKitMediaTransport | null,
@@ -745,6 +747,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
   }
 
   function closeEngine(sendBye = false) {
+    liveKitLoadSeq += 1
+    liveKitLoadingRoomId = ''
     const current = engine
     engine = null
     engineTarget = ''
@@ -773,17 +777,47 @@ export const useDirectMedia = defineStore('directMedia', () => {
       return
     }
     if (transportMode.value === 'livekit') {
-      if (isLiveKitTransport(engine) && engineTarget === roomId) return
-      createLiveKitTransport(roomId)
+      if ((isLiveKitTransport(engine) && engineTarget === roomId) || liveKitLoadingRoomId === roomId) return
+      void createLiveKitTransport(roomId)
       return
     }
     if (engine && !isLiveKitTransport(engine) && engineTarget === state.sessionId) return
     createEngine(roomId, peer, state.sessionId)
   }
 
-  function createLiveKitTransport(roomId: string) {
+  async function createLiveKitTransport(roomId: string) {
     if (engine) closeEngine()
-    const created = new LiveKitMediaTransport({
+    const seq = ++liveKitLoadSeq
+    liveKitLoadingRoomId = roomId
+    connection.value = 'connecting'
+    connectionError.value = undefined
+    diagnostics.value = {
+      ...emptyDiagnostics(),
+      transportMode: 'livekit',
+      roomState: 'connecting',
+    }
+    let LiveKitTransportCtor: typeof import('@/utils/liveKitMediaTransport').LiveKitMediaTransport
+    try {
+      const mod = await import('@/utils/liveKitMediaTransport')
+      LiveKitTransportCtor = mod.LiveKitMediaTransport
+    } catch {
+      if (liveKitLoadSeq !== seq) return
+      liveKitLoadingRoomId = ''
+      connection.value = 'failed'
+      connectionError.value = clampDirectMediaConnectionError('媒体传输模块加载失败，请重试')
+      return
+    }
+    if (
+      liveKitLoadSeq !== seq ||
+      !engaged.value ||
+      activeRoomId.value !== roomId ||
+      transportMode.value !== 'livekit'
+    ) {
+      if (liveKitLoadingRoomId === roomId) liveKitLoadingRoomId = ''
+      return
+    }
+    liveKitLoadingRoomId = ''
+    const created = new LiveKitTransportCtor({
       myMemberId: myId(),
       fetchToken: () => requestLiveKitToken(roomId),
       onRemoteStreams(streams) {
