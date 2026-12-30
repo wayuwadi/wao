@@ -57,6 +57,9 @@ mod direct_media;
 #[path = "notification_sound.rs"]
 mod notification_sound;
 
+#[path = "app_icon.rs"]
+mod app_icon;
+
 #[cfg(windows)]
 #[path = "windows_screenshot.rs"]
 mod windows_screenshot;
@@ -3128,6 +3131,9 @@ pub fn run() {
             direct_media::direct_media_pip_close,
             notification_sound::play_notification_sound,
             notification_sound::set_notification_sound_preference,
+            app_icon::apply_app_icon,
+            app_icon::reset_app_icon,
+            app_icon::get_persisted_icon,
         ])
         .setup(|app| {
             use tauri::tray::TrayIconBuilder;
@@ -3153,6 +3159,7 @@ pub fn run() {
                     wao_install_presence_power_observer(on_mac_power_event);
                 };
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
+                app_icon::restore_on_startup(app.handle());
                 let menu = app.menu().ok_or("应用菜单不可用")?;
                 let items = menu.items()?;
                 let app_menu = items.first().and_then(|item| item.as_submenu()).ok_or("应用菜单不可用")?;
