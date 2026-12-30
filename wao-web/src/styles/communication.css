@@ -3573,7 +3573,7 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px 12px;
+  padding: 10px 12px 14px;
   border-top: 1px solid var(--wao-line);
   background: var(--wao-branch-drawer-bg);
 }
@@ -3732,6 +3732,7 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-1);
+  padding-top: 2px;
 }
 .im-branch-sync-main {
   display: inline-flex;

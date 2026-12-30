@@ -453,7 +453,7 @@ onBeforeUnmount(() => {
         <div class="dm-stage-title">
           <span class="dm-live-dot" :class="owner === 'me' ? 'is-screen' : 'is-peer'" aria-hidden="true" />
           <span class="dm-stage-badge" :title="title">{{ title }}</span>
-          <DirectMediaLinkStatus tone="dark" @diag-open-change="diagOpen = $event" />
+          <DirectMediaLinkStatus tone="dark" align="start" @diag-open-change="diagOpen = $event" />
         </div>
         <div class="dm-stage-tools">
           <div
@@ -931,9 +931,9 @@ onBeforeUnmount(() => {
 .dm-ui .dm-zoom > button.dm-zoom-option.is-active[type='button']:not(:disabled):hover,
 .dm-ui .dm-preset-group > button.dm-preset-option.is-active[type='button'],
 .dm-ui .dm-preset-group > button.dm-preset-option.is-active[type='button']:not(:disabled):hover {
-  border-color: var(--wao-dm-stage-active-bg);
-  background: var(--wao-dm-stage-active-bg);
-  color: var(--wao-dm-stage-active-text);
+  border-color: var(--wao-dm-stage-segment-active-line);
+  background: var(--wao-dm-stage-segment-active-bg);
+  color: var(--wao-dm-stage-segment-active-text);
   font-weight: 600;
 }
 

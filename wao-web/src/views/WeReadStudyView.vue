@@ -281,6 +281,34 @@ const matchedNotesCount = computed(() =>
   filteredChapters.value.reduce((sum, ch) => sum + ch.items.length, 0),
 )
 
+interface HighlightSegment {
+  text: string
+  hit: boolean
+}
+
+function splitHighlightSegments(text: string | null | undefined, rawQuery: string): HighlightSegment[] {
+  if (!text) return []
+  const query = rawQuery.trim()
+  if (!query) return [{ text, hit: false }]
+  const lowerText = text.toLowerCase()
+  const lowerQuery = query.toLowerCase()
+  const segments: HighlightSegment[] = []
+  let cursor = 0
+  while (cursor < text.length) {
+    const idx = lowerText.indexOf(lowerQuery, cursor)
+    if (idx === -1) {
+      segments.push({ text: text.slice(cursor), hit: false })
+      break
+    }
+    if (idx > cursor) {
+      segments.push({ text: text.slice(cursor, idx), hit: false })
+    }
+    segments.push({ text: text.slice(idx, idx + query.length), hit: true })
+    cursor = idx + query.length
+  }
+  return segments
+}
+
 async function initLoad() {
   await weread.loadBinding()
   if (weread.bound) {
@@ -1194,9 +1222,11 @@ function bookInitials(title: string): string {
                   <i :class="speech.isPlaying ? 'ri-volume-up-line' : 'ri-pause-circle-line'" aria-hidden="true" />
                   <span>{{ speech.isPlaying ? '正在朗读此条笔记' : '朗读已暂停' }}</span>
                 </div>
-                <blockquote v-if="item.markText" class="note-quote">「{{ item.markText }}」</blockquote>
-                <div v-if="item.thoughtText" class="note-thought">
-                  <span class="note-thought-label"><i class="ri-chat-quote-line" aria-hidden="true" />我的想法：</span>{{ item.thoughtText }}
+                <blockquote v-if="item.markText" class="note-quote" data-testid="weread-note-quote">
+                  「<template v-for="(seg, idx) in splitHighlightSegments(item.markText, noteSearchQuery)" :key="idx"><mark v-if="seg.hit" class="note-search-mark" data-testid="weread-note-mark">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template>」
+                </blockquote>
+                <div v-if="item.thoughtText" class="note-thought" data-testid="weread-note-thought">
+                  <span class="note-thought-label"><i class="ri-chat-quote-line" aria-hidden="true" />我的想法：</span><template v-for="(seg, idx) in splitHighlightSegments(item.thoughtText, noteSearchQuery)" :key="idx"><mark v-if="seg.hit" class="note-search-mark" data-testid="weread-note-mark">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template>
                 </div>
                 <footer class="note-card-foot">
                   <span class="note-date wao-tabular">{{ item.createdAt || '' }}</span>
@@ -2064,6 +2094,14 @@ function bookInitials(title: string): string {
   gap: 4px;
   font-weight: 600;
   color: var(--wao-text);
+}
+
+.note-search-mark {
+  padding: 0 3px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-weread-mark-bg);
+  color: var(--wao-weread-mark-fg);
+  font-weight: 600;
 }
 
 .note-card-foot {
