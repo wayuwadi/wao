@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -484,5 +486,26 @@ describe('通知中心', () => {
     const mainTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('动态与通知'))!
     expect(mainTab.get('.tab-count').text()).toBe('4')
     wrapper.unmount()
+  })
+
+  it('窄窗折行样式核验：NotificationCenter 与 OrcaHubBucket 具备换行与防横向溢出规则', () => {
+    const ncSource = readFileSync(
+      resolve(process.cwd(), 'src/components/notifications/NotificationCenter.vue'),
+      'utf8',
+    )
+    const orcaSource = readFileSync(
+      resolve(process.cwd(), 'src/components/notifications/OrcaHubBucket.vue'),
+      'utf8',
+    )
+    expect(ncSource).toMatch(/\.notification-panel\s*\{[\s\S]*width:\s*min\(420px,\s*calc\(100vw - 16px\)\)/)
+    expect(ncSource).toMatch(/\.feed-footer\s*\{[\s\S]*flex-wrap:\s*wrap/)
+    expect(ncSource).toMatch(/@media \(max-width: 560px\)\s*\{\s*\.notification-panel\s*\{[\s\S]*width:\s*100%/)
+
+    expect(orcaSource).toMatch(/\.orca-hub-topbar\s*\{[\s\S]*flex-wrap:\s*wrap/)
+    expect(orcaSource).toMatch(/\.orca-bucket-head\s*\{[\s\S]*flex-wrap:\s*wrap/)
+    expect(orcaSource).toMatch(/\.orca-decision-top\s*\{[\s\S]*flex-wrap:\s*wrap/)
+    expect(orcaSource).toMatch(/\.orca-bot-top\s*\{[\s\S]*flex-wrap:\s*wrap/)
+    expect(orcaSource).toMatch(/\.orca-decision-title\s*\{[\s\S]*overflow-wrap:\s*anywhere/)
+    expect(orcaSource).toMatch(/\.orca-decision-gist\s*\{[\s\S]*overflow-wrap:\s*anywhere/)
   })
 })
