@@ -11,13 +11,13 @@ beforeEach(() => {
   useSessionStore().initialized = true
 })
 describe('公共入口路由', () => {
-  it('访客受保护深链接返回保留 query/hash 的登录意图，主页进入静默', async () => {
+  it('访客受保护深链接返回保留 query/hash 的登录意图，主页原地展示官网', async () => {
     await router.push('/todo?task=task-1#detail')
     expect(router.currentRoute.value.name).toBe('login')
     expect(router.currentRoute.value.query.redirect).toBe('/todo?task=task-1#detail')
     await router.push('/')
-    expect(router.currentRoute.value.name).toBe('login')
-    expect(router.currentRoute.value.query.redirect).toBeUndefined()
+    expect(router.currentRoute.value.name).toBe('home')
+    expect(router.currentRoute.value.fullPath).toBe('/')
   })
   it('已登录可以访问新旧休息入口，不强制跳回工作区', async () => {
     useSessionStore().account = { member: { id: 'member' } } as AuthSession

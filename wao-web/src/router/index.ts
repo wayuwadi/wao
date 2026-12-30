@@ -32,6 +32,12 @@ const router = createRouter({
       meta: { public: true },
     },
     {
+      path: '/intro',
+      name: 'intro',
+      component: () => import('@/views/IntroView.vue'),
+      meta: { public: true },
+    },
+    {
       path: '/breathe',
       alias: '/login',
       name: 'login',
@@ -359,11 +365,21 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   if (to.path === '/settings' && to.query.tab === 'workspace-mcp') return { path: '/capabilities', query: { area: 'connections' }, replace: true }
-  // 安装包分发无需会话；服务端临时不可用也不应阻塞公开下载页。
+  // 官网介绍页与静态分发页免登录秒开；服务端临时不可用也不应阻塞渲染。
+  if (to.name === 'intro') {
+    const session = useSessionStore()
+    if (!session.initialized) void session.initialize()
+    return true
+  }
   if (to.name === 'client-download' || to.name === 'connection-recovery' || to.name === 'not-found' || to.name === 'share-drawing')
     return true
   const session = useSessionStore()
   await session.initialize()
+  const isPublicRootLanding =
+    to.name === 'home' && to.query.view !== 'governance' && to.query.chat !== '1'
+  if (isPublicRootLanding && !session.authed) {
+    return true
+  }
   if (session.connectionError && !to.meta.public) {
     return { name: 'connection-recovery', query: { redirect: to.fullPath }, replace: true }
   }

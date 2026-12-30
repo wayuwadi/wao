@@ -41,6 +41,7 @@ const session = useSessionStore()
 const preferences = usePreferenceStore()
 const route = useRoute()
 const ISOLATED_ROUTE_NAMES = new Set([
+  'intro',
   'login',
   'design-reference',
   'feishu-callback',
