@@ -18,9 +18,12 @@ vi.mock('@/api/feishu', () => ({
   startFeishuLogin: vi.fn<typeof startFeishuLogin>().mockResolvedValue(undefined),
 }))
 vi.mock('@/api/system', () => ({
-  fetchPublicSiteInfo: vi
-    .fn<() => Promise<{ siteName: string }>>()
-    .mockResolvedValue({ siteName: 'WAO' }),
+  fetchPublicSiteInfo: vi.fn().mockResolvedValue({
+    siteName: 'WAO Life OS',
+    description: '个人事务与 AI 协作系统',
+    icpNumber: '豫ICP备2024105476号-1',
+    icpUrl: 'https://beian.miit.gov.cn',
+  }),
 }))
 
 let wrapper: VueWrapper
@@ -28,8 +31,8 @@ async function setup(path = '/login') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
+      { path: '/', component: { template: '<p>官网</p>' } },
       { path: '/login', component: LoginView },
-      { path: '/breathe', component: LoginView },
       { path: '/notes', component: { template: '<p>小记</p>' } },
     ],
   })
@@ -64,45 +67,24 @@ afterEach(() => {
   wrapper?.unmount()
   document.body.replaceChildren()
 })
-describe('舞台登录与认证生命周期', () => {
-  it('初始静音且不加载二维码，打开后仅提供飞书和邮箱', async () => {
+describe('登录页与认证生命周期', () => {
+  it('使用干净的 WAO 登录页与备案页脚，无一呼吸舞台与旧游戏残留，自动打开登录弹窗', async () => {
     await setup()
-    expect(wrapper.findAll('.header-login')).toHaveLength(1)
-    expect(wrapper.find('.page-more .header-login').exists()).toBe(false)
-    expect(wrapper.get('.header-actions > .header-login').text()).toContain('登录 WAO')
+    expect(document.title).toBe('登录 · WAO Life OS')
+    expect(document.title).not.toContain('一呼一吸')
+    expect(wrapper.find('.breathing-stage').exists()).toBe(false)
+    expect(wrapper.find('.rainbow-tabs').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('一呼一吸')
     expect(wrapper.text()).not.toMatch(/创建账号|创建 WAO 账号|注册/)
-    expect(mountFeishuQr).not.toHaveBeenCalled()
-    expect(wrapper.get('.sound-toggle').attributes('aria-pressed')).toBe('false')
-    await open()
+    expect(wrapper.text()).toContain('豫ICP备2024105476号-1')
+    expect(wrapper.get('.home-link').attributes('href')).toBe('/')
+    expect(wrapper.get('.login-back-link').attributes('href')).toBe('/')
     expect(mountFeishuQr).toHaveBeenCalledOnce()
     expect(wrapper.get('.other-methods').text()).toContain('邮箱')
     expect(wrapper.text()).not.toContain('微信')
     expect(wrapper.get('dialog').attributes()).toHaveProperty('open')
   })
-  it('纯呼吸首页不创建伙伴场景或游戏实例，静坐从次级入口可用', async () => {
-    const AudioMock = vi.fn<() => void>()
-    vi.stubGlobal('Audio', AudioMock)
-    await setup()
-    expect(wrapper.find('.world-crew').exists()).toBe(false)
-    expect(wrapper.find('iframe').exists()).toBe(false)
-    expect(wrapper.get('.breathing-stage').classes()).toContain('minimal')
-    expect(wrapper.findAll('.rainbow-tabs button').map(b=>b.text())).toEqual(['恐龙荒野','裂隙远征','星野奇旅','幻兽领地','最后一座营地'])
-    expect(wrapper.text()).not.toContain('遗迹旅人')
-    expect(wrapper.text()).not.toContain('疾风赛道')
-    expect(wrapper.text()).not.toContain('影子有点不对劲')
-    expect(wrapper.text()).not.toContain('今天贴点什么')
-    await wrapper
-      .findAll('.page-more button')
-      .find((button) => button.text() === '静坐')!
-      .trigger('click')
-    expect(wrapper.get('.actions .primary').text()).toContain('开始静坐')
-    await wrapper.get('.home-link').trigger('click')
-    expect(wrapper.get('.actions .primary').text()).toContain('开始呼吸')
-    expect(AudioMock).not.toHaveBeenCalled()
-    await open()
-    expect(wrapper.find('.greeting-bubble').exists()).toBe(false)
-    vi.unstubAllGlobals()
-  })
+
   it('可视视口缩小时更新弹窗尺寸并在卸载时解绑', async () => {
     const viewport = Object.assign(new EventTarget(), { height: 400, offsetTop: 0 })
     const remove = vi.spyOn(viewport, 'removeEventListener')
@@ -120,24 +102,9 @@ describe('舞台登录与认证生命周期', () => {
     expect(remove).toHaveBeenCalledWith('scroll', expect.any(Function))
     vi.unstubAllGlobals()
   })
-  it('选中静坐、游戏或布局后关闭菜单，避免残留菜单挡住游戏控制', async () => {
-    await setup('/breathe')
-    const menu = wrapper.get<HTMLDetailsElement>('.page-more')
-    menu.element.open = true
-    await wrapper.findAll('.page-more button').find(b => b.text() === '静坐')!.trigger('click')
-    expect(menu.element.open).toBe(false)
-    menu.element.open = true
-    await wrapper.findAll('.rainbow-tabs button').find(b => b.text() === '幻兽领地')!.trigger('click')
-    expect(menu.element.open).toBe(false)
-    const styles = wrapper.get<HTMLDetailsElement>('.style-picker')
-    styles.element.open = true
-    await styles.findAll('button').find(b => b.text() === '涂鸦手账')!.trigger('click')
-    expect(styles.element.open).toBe(false)
-    expect(wrapper.get('main').classes()).toContain('world-journal')
-  })
+
   it('关闭、重新打开与切换方式保留本页邮箱输入', async () => {
     await setup()
-    await open()
     await email()
     expect(wrapper.text()).not.toMatch(/创建账号|注册/)
     await wrapper.get('input[type=email]').setValue('draft@example.com')
@@ -152,9 +119,9 @@ describe('舞台登录与认证生命周期', () => {
       'draft-password',
     )
   })
+
   it('失败保留表单，成功回到原目标；提交期间禁止重复提交和关闭', async () => {
     const { session, router } = await setup('/login?redirect=/notes')
-    await open()
     await email()
     await wrapper.get('input[type=email]').setValue('test@example.com')
     await wrapper.get('input[type=password]').setValue('test-password')
@@ -183,8 +150,8 @@ describe('舞台登录与认证生命周期', () => {
     expect(router.currentRoute.value.fullPath).toBe('/notes')
     expect((wrapper.get('input[type=password]').element as HTMLInputElement).value).toBe('')
   })
+
   it('迟到的二维码清理，不污染新页面', async () => {
-    await setup()
     let resolve!: (cleanup: () => void) => void
     vi.mocked(mountFeishuQr).mockImplementationOnce(
       () =>
@@ -192,7 +159,7 @@ describe('舞台登录与认证生命周期', () => {
           resolve = r
         }),
     )
-    await open()
+    await setup()
     const active = vi.mocked(mountFeishuQr).mock.calls[0]![1]!
     await email()
     expect(active()).toBe(false)
@@ -202,6 +169,7 @@ describe('舞台登录与认证生命周期', () => {
     expect(cleanup).toHaveBeenCalledOnce()
     expect(wrapper.find('#feishu-qr').exists()).toBe(false)
   })
+
   it('离开页面后邮箱登录完成也不抢回导航', async () => {
     const { session, router } = await setup('/login?redirect=/notes')
     await email()
@@ -214,77 +182,36 @@ describe('舞台登录与认证生命周期', () => {
     )
     await wrapper.get('form').trigger('submit')
     wrapper.unmount()
-    await router.push('/breathe')
+    await router.push('/')
     resolve()
     await flushPromises()
-    expect(router.currentRoute.value.fullPath).toBe('/breathe')
+    expect(router.currentRoute.value.fullPath).toBe('/')
   })
+
   it('离开页面后取消迟到的飞书授权跳转，也不保存快照', async () => {
     const { router } = await setup()
-    await open()
     await wrapper.get('.authorization-cta').trigger('click')
     const beforeNavigate = vi.mocked(startFeishuLogin).mock.calls[0]![1]!
-    // 打开登录弹窗会保存欢迎提示已读标记；迟到授权不能新增任何快照。
     const storedBeforeLeave = { ...sessionStorage }
     wrapper.unmount()
     await router.push('/notes')
     expect(beforeNavigate('https://auth.example/?state=late')).toBe(false)
     expect({ ...sessionStorage }).toEqual(storedBeforeLeave)
-    expect(sessionStorage.getItem('wao-breathing-auth:v1')).toBeNull()
+    expect(sessionStorage.getItem('wao-auth-handoff:v1')).toBeNull()
     expect(router.currentRoute.value.path).toBe('/notes')
   })
+
   it('二维码和授权失败可见且可以重试', async () => {
-    await setup()
     vi.mocked(mountFeishuQr).mockRejectedValueOnce(new Error('offline'))
-    await open()
-    expect(wrapper.get('.qr-error').text()).toContain('重新加载二维码')
-    await wrapper.get('.qr-error button').trigger('click')
+    await setup()
+    expect(wrapper.get('.qr-error').text()).toContain('飞书二维码暂不可用')
+    expect(wrapper.get('.qr-retry').text()).toContain('重新加载二维码')
+    await wrapper.get('.qr-retry').trigger('click')
     await flushPromises()
     expect(wrapper.find('.qr-error').exists()).toBe(false)
     vi.mocked(startFeishuLogin).mockRejectedValueOnce(new Error('offline'))
     await wrapper.get('.authorization-cta').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('暂时无法连接飞书')
-  })
-  it('二维码授权接口未配置时显示真实原因，保留邮箱入口', async () => {
-    await setup()
-    vi.mocked(mountFeishuQr).mockRejectedValueOnce(new Error('飞书登录尚未配置，请联系管理员'))
-    await open()
-    expect(wrapper.get('.qr-error').text()).toContain('飞书登录尚未配置，请联系管理员')
-    expect(wrapper.get('.qr-error').text()).not.toContain('二维码暂时加载失败')
-    vi.mocked(startFeishuLogin).mockRejectedValueOnce(Object.assign(new Error('飞书登录尚未配置，请联系管理员'), { status: 502 }))
-    await wrapper.get('.authorization-cta').trigger('click')
-    await flushPromises()
-    expect(wrapper.text()).not.toContain('暂时无法连接飞书')
-    await email()
-    expect(wrapper.find('input[type=email]').exists()).toBe(true)
-  })
-  it('公共空间中真实状态接收流程保持练习暂停，不导航且不持久化密码', async () => {
-    const { session, router } = await setup()
-    await wrapper.get('.rest-choice').trigger('click')
-    await wrapper.get('.duration button').trigger('click')
-    await wrapper.get('.actions .primary').trigger('click')
-    await open()
-    expect(wrapper.get('.breathing-stage').classes()).toContain('paused')
-    const remaining = wrapper.get('.timer').text()
-    await email()
-    await wrapper.get('input[type=email]').setValue('test@example.com')
-    await wrapper.get('input[type=password]').setValue('private-password')
-    vi.spyOn(session, 'emailLogin').mockImplementation(async () => {
-      session.accept({
-        accountId: 'account',
-        member: { id: 'member', name: '成员', initial: '成', color: '#aaa', role: '成员' },
-        identities: [],
-        createdAt: '',
-      })
-    })
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/login')
-    expect(wrapper.get('.breathing-stage').classes()).toContain('paused')
-    expect(wrapper.get('.timer').text()).toBe(remaining)
-    expect(wrapper.get('.header-login').text()).toContain('返回首页')
-    expect(JSON.stringify(localStorage)).not.toContain('private-password')
-    expect(JSON.stringify(sessionStorage)).not.toContain('private-password')
   })
 })

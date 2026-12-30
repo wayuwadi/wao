@@ -34,11 +34,16 @@ describe('路由懒加载与核心守卫约束', () => {
   })
 
   it('保留公开入口、旧路径重定向与知识库主导航记忆恢复', async () => {
-    expect(router.resolve('/breathe').meta.public).toBe(true)
+    expect(router.resolve('/login').meta.public).toBe(true)
     expect(router.resolve('/download').meta.public).toBe(true)
     expect(router.resolve('/s/t/task-1').meta.public).toBe(true)
     expect(router.resolve('/s/drawing').meta.public).toBe(true)
     expect(router.resolve('/capabilities').meta.public).toBe(true)
+
+    await router.push('/breathe')
+    expect(router.currentRoute.value.path).toBe('/')
+    await router.push('/intro')
+    expect(router.currentRoute.value.path).toBe('/')
 
     useSessionStore().account = {
       accountId: 'acc-1',

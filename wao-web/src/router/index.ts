@@ -33,13 +33,14 @@ const router = createRouter({
     },
     {
       path: '/intro',
-      name: 'intro',
-      component: () => import('@/views/IntroView.vue'),
-      meta: { public: true },
+      redirect: '/',
     },
     {
       path: '/breathe',
-      alias: '/login',
+      redirect: '/',
+    },
+    {
+      path: '/login',
       name: 'login',
       component: () => import('@/views/LoginView.vue'),
       meta: { public: true },
@@ -365,12 +366,7 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   if (to.path === '/settings' && to.query.tab === 'workspace-mcp') return { path: '/capabilities', query: { area: 'connections' }, replace: true }
-  // 官网介绍页与静态分发页免登录秒开；服务端临时不可用也不应阻塞渲染。
-  if (to.name === 'intro') {
-    const session = useSessionStore()
-    if (!session.initialized) void session.initialize()
-    return true
-  }
+  // 静态分发页免登录秒开；服务端临时不可用也不应阻塞渲染。
   if (to.name === 'client-download' || to.name === 'connection-recovery' || to.name === 'not-found' || to.name === 'share-drawing')
     return true
   const session = useSessionStore()

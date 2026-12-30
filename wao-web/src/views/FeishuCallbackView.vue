@@ -47,8 +47,8 @@ onMounted(async () => {
     <RouterLink
       v-if="message !== '正在完成飞书登录…'"
       :to="
-        authReturnTarget() === '/breathe'
-          ? '/breathe'
+        authReturnTarget() === '/'
+          ? '/login'
           : { path: '/login', query: { redirect: authReturnTarget() } }
       "
       >返回登录页</RouterLink

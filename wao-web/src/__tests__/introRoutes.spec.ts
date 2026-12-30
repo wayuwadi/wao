@@ -1,15 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 
 vi.mock('@/api/system', () => ({
   fetchPublicSiteInfo: vi.fn().mockResolvedValue({
-    siteName: 'WAO',
-    description: 'AI 原生工作与生活空间',
-    icpNumber: '',
-    icpUrl: '',
+    siteName: 'WAO Life OS',
+    description: '个人事务与 AI 协作系统',
+    icpNumber: '豫ICP备2024105476号-1',
+    icpUrl: 'https://beian.miit.gov.cn',
   }),
 }))
 vi.mock('@/layouts/AppLayout.vue', () => ({
@@ -23,13 +25,13 @@ vi.mock('@/views/CommunicationView.vue', () => ({ default: { template: '<div />'
 import router from '@/router'
 import CapabilityAwareLayout from '@/layouts/CapabilityAwareLayout.vue'
 
-describe('官网介绍页与现网路由兼容契约', () => {
+describe('官网主页面与路由收敛兼容契约', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     useSessionStore().initialized = true
   })
 
-  it('未登录访问 / 原地留在 / 并由布局直接渲染 IntroView，不重定向到 /login', async () => {
+  it('未登录访问 / 原地渲染新版官网 IntroView 并完整保留 ICP 备案页脚，无公开一呼吸入口', async () => {
     await router.push('/')
     expect(router.currentRoute.value.path).toBe('/')
     expect(router.currentRoute.value.name).toBe('home')
@@ -40,11 +42,18 @@ describe('官网介绍页与现网路由兼容契约', () => {
     await vi.waitFor(() => {
       expect(wrapper.find('[data-testid="intro-page"]').exists()).toBe(true)
     })
+    await flushPromises()
     expect(wrapper.find('[data-testid="app-layout-stub"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('WAO Life OS')
+    expect(wrapper.text()).toContain('个人事务与 AI 协作系统')
+    expect(wrapper.text()).toContain('豫ICP备2024105476号-1')
+    expect(wrapper.get('a[href="https://beian.miit.gov.cn"]').text()).toBe('豫ICP备2024105476号-1')
+    expect(wrapper.find('[data-testid="footer-breathe-link"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/breathe"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('已登录访问 / 直接渲染工作台 AppLayout，零变化', async () => {
+  it('已登录访问 / 直接渲染工作台 AppLayout，零闪屏零变化', async () => {
     useSessionStore().account = {
       accountId: 'acc-1',
       member: { id: 'm-1', name: 'Tester', initial: 'T', color: '#4358d6', role: 'member' },
@@ -70,31 +79,38 @@ describe('官网介绍页与现网路由兼容契约', () => {
     }
   })
 
-  it('/intro 为公开路由，已登录/未登录及服务端离线时均可秒开访问', async () => {
-    expect(router.resolve('/intro').name).toBe('intro')
-    expect(router.resolve('/intro').meta.public).toBe(true)
-
+  it('/intro 与 /breathe 平滑重定向至 /（不 404），离线与登录态均可正常落地', async () => {
     // 未登录 + 服务端离线不可用
     useSessionStore().connectionError = 'server unreachable'
-    await router.push('/intro')
-    expect(router.currentRoute.value.name).toBe('intro')
-    expect(router.currentRoute.value.path).toBe('/intro')
+    for (const legacyPath of ['/intro', '/breathe']) {
+      await router.push(legacyPath)
+      expect(router.currentRoute.value.path).toBe('/')
+      expect(router.currentRoute.value.name).toBe('home')
+      expect(router.currentRoute.value.name).not.toBe('not-found')
+    }
 
-    // 已登录也可随时回看 /intro
+    // 已登录访问旧链接同样平滑落地至 /
     useSessionStore().connectionError = ''
     useSessionStore().account = {
       accountId: 'acc-1',
       member: { id: 'm-1', name: 'Tester', initial: 'T', color: '#4358d6', role: 'member' },
     } as AuthSession
-    await router.push('/todo')
-    await router.push('/intro')
-    expect(router.currentRoute.value.name).toBe('intro')
+    for (const legacyPath of ['/intro', '/breathe']) {
+      await router.push('/todo')
+      await router.push(legacyPath)
+      expect(router.currentRoute.value.path).toBe('/')
+      expect(router.currentRoute.value.name).toBe('home')
+    }
   })
 
-  it('所有既有公开路由与分享页 100% 保持公开零回归', () => {
+  it('index.html 默认标题不含一呼吸残留，且所有既有公开路由与分享页保持公开零回归', () => {
+    const indexHtml = readFileSync(resolve(process.cwd(), 'index.html'), 'utf-8')
+    expect(indexHtml).toContain('<title>WAO Life OS</title>')
+    expect(indexHtml).not.toContain('一呼吸')
+    expect(indexHtml).not.toContain('一呼一吸')
+
     const publicPaths = [
       '/login',
-      '/breathe',
       '/download',
       '/desktop',
       '/capabilities',

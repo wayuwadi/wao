@@ -19,21 +19,26 @@ describe('公共入口路由', () => {
     expect(router.currentRoute.value.name).toBe('home')
     expect(router.currentRoute.value.fullPath).toBe('/')
   })
-  it('已登录可以访问新旧休息入口，不强制跳回工作区', async () => {
+  it('旧 /breathe 与 /intro 路由平滑重定向至 /，/login 保持公开访问', async () => {
     useSessionStore().account = { member: { id: 'member' } } as AuthSession
-    for (const path of ['/breathe', '/login']) {
+    for (const legacyPath of ['/breathe', '/intro']) {
       await router.push('/todo')
-      await router.push(path)
-      expect(router.currentRoute.value.path).toBe(path)
-      expect(router.currentRoute.value.meta.public).toBe(true)
+      await router.push(legacyPath)
+      expect(router.currentRoute.value.path).toBe('/')
+      expect(router.currentRoute.value.name).toBe('home')
     }
+    await router.push('/login')
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(router.currentRoute.value.meta.public).toBe(true)
     await router.push('/?run=run-1&console=1#details')
     expect(router.currentRoute.value.fullPath).toBe('/?run=run-1&console=1#details')
   })
-  it('服务暂不可用不封锁休息入口，受保护页面仍进入恢复页', async () => {
+  it('服务暂不可用不封锁登录页与官网入口，受保护页面仍进入恢复页', async () => {
     useSessionStore().connectionError = 'unavailable'
+    await router.push('/login')
+    expect(router.currentRoute.value.path).toBe('/login')
     await router.push('/breathe')
-    expect(router.currentRoute.value.path).toBe('/breathe')
+    expect(router.currentRoute.value.path).toBe('/')
     await router.push('/todo')
     expect(router.currentRoute.value.name).toBe('connection-recovery')
   })

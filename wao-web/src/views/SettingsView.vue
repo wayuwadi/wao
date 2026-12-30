@@ -414,7 +414,7 @@ async function logout() {
     return
   }
   skipWebhookRouteGuardOnce = true
-  await router.push('/login')
+  await router.push(desktop ? '/login' : '/')
 }
 async function saveEmailCredential() {
   accountBusy.value = true
