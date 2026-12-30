@@ -11,6 +11,7 @@ import {
   clearConversationEtags,
   clearInboxEtag,
   clearRoomMessageEtags,
+  deleteMessages as apiDeleteMessages,
   fetchConversions,
   fileUrl,
   hasMessageEtag,
@@ -22,6 +23,7 @@ import {
   messages as fetchMessages,
   profileAvatar,
   withConversationEtag,
+  type DeleteMessagesResult,
   type Inbox,
   type Message,
   type MessageConversion,
@@ -282,12 +284,14 @@ export const useConversations = defineStore('conversations', () => {
   const conversionSignal = ref<{ roomId: string; seqs: number[]; items: MessageConversion[]; tick: number } | null>(null)
   const conversionRefreshHint = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
   const messageRefreshHint = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
+  const messageDeleteSignal = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
   const typingByRoom = ref<Record<string, TypingMember[]>>({})
   const typingTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const typingReceivedAt = new Map<string, number>()
   let conversionTick = 0
   let conversionHintTick = 0
   let messageHintTick = 0
+  let messageDeleteTick = 0
   let optimisticVersion = 0
   let optimisticBridgeQueue: Promise<void> = Promise.resolve()
   let closeConversionEvents: (() => void) | undefined
@@ -430,6 +434,166 @@ export const useConversations = defineStore('conversations', () => {
     void saveInboxCache(scope, state.value)
   }
 
+  function pruneDeletedFromPage(page: Page, seqSet: Set<number>): Page {
+    return {
+      messages: page.messages
+        .filter((m) => !seqSet.has(m.seq))
+        .map((m) =>
+          m.replySeq && seqSet.has(m.replySeq)
+            ? {
+                ...m,
+                quoteDeleted: true,
+                quote: '原消息已删除',
+                quoteFileName: null,
+                quoteMediaType: null,
+                quoteFileIdx: null,
+              }
+            : m,
+        ),
+      reactions: page.reactions.filter((r) => !seqSet.has(r.seq)),
+      attachments: page.attachments?.filter((a) => !seqSet.has(a.seq)),
+      conversions: page.conversions?.filter((c) => !seqSet.has(c.seq)),
+      aiAsks: page.aiAsks?.filter((a) => !seqSet.has(a.answerSeq)),
+    }
+  }
+
+  function applyDeletedMessages(roomId: string, seqs: number[], latestVisibleSeq?: number) {
+    const scope = currentScope()
+    const cleanSeqs = [...new Set(seqs.filter((seq) => Number.isSafeInteger(seq) && seq > 0))].sort(
+      (a, b) => a - b,
+    )
+    if (!cleanSeqs.length) return
+    const seqSet = new Set(cleanSeqs)
+    const roomObj = state.value.rooms.find((r) => r.id === roomId)
+    const joinedSeq = roomObj?.joinedSeq ?? recent.get(roomId)?.joinedSeq
+
+    for (const seq of seqSet) {
+      evictMessageImages(roomId, seq)
+      if (joinedSeq !== undefined) {
+        clearOptimisticForSeq(roomId, joinedSeq, seq)
+      }
+    }
+
+    for (const key of [...latestPageRequests.keys()]) {
+      try {
+        const parsed = JSON.parse(key) as [boolean, string]
+        if (parsed[1] === roomId) latestPageRequests.delete(key)
+      } catch {
+        /* 忽略异常键 */
+      }
+    }
+    if (scope) {
+      clearInboxEtag(scope)
+      clearRoomMessageEtags(scope, roomId)
+    }
+
+    let prevCachedLastSeq: number | undefined
+    let nextCachedLastSeq: number | undefined
+    const cached = recent.get(roomId)
+    if (cached) {
+      prevCachedLastSeq = cached.lastSeq
+      const nextPage = pruneDeletedFromPage(cached.page, seqSet)
+      nextCachedLastSeq = nextPage.messages[nextPage.messages.length - 1]?.seq ?? cached.joinedSeq
+      const fetchedAt = Date.now()
+      const nextEntry: RecentPageEntry = {
+        joinedSeq: cached.joinedSeq,
+        lastSeq: nextCachedLastSeq,
+        page: nextPage,
+        fetchedAt,
+      }
+      recent.delete(roomId)
+      recent.set(roomId, nextEntry)
+      if (scope) {
+        const sig = JSON.stringify([cached.joinedSeq, pageSignature(nextPage)])
+        lastSavedPageSignatures.set(roomId, sig)
+        void savePageCache(scope, roomId, nextEntry)
+      }
+    }
+
+    const vp = viewportStates.get(roomId)
+    if (vp && vp.mode === 'anchor') {
+      const nextSnapshot = vp.snapshot
+        ? {
+            ...vp.snapshot,
+            page: pruneDeletedFromPage(vp.snapshot.page, seqSet),
+          }
+        : undefined
+      if (seqSet.has(vp.seq)) {
+        const pool = nextSnapshot?.page.messages ?? recent.get(roomId)?.page.messages ?? []
+        const replacement =
+          pool.find((m) => m.seq > vp.seq) ??
+          [...pool].reverse().find((m) => m.seq < vp.seq)
+        if (replacement) {
+          viewportStates.set(roomId, {
+            ...vp,
+            seq: replacement.seq,
+            ...(nextSnapshot ? { snapshot: nextSnapshot } : {}),
+            updatedAt: Date.now(),
+          })
+        } else {
+          viewportStates.delete(roomId)
+        }
+      } else if (nextSnapshot) {
+        viewportStates.set(roomId, {
+          ...vp,
+          snapshot: nextSnapshot,
+          updatedAt: Date.now(),
+        })
+      }
+    }
+
+    if (roomObj) {
+      let targetLastSeq: number | undefined
+      if (typeof latestVisibleSeq === 'number' && Number.isSafeInteger(latestVisibleSeq)) {
+        targetLastSeq = Math.max(roomObj.joinedSeq, latestVisibleSeq)
+      } else if (
+        seqSet.has(roomObj.lastSeq) &&
+        prevCachedLastSeq === roomObj.lastSeq &&
+        nextCachedLastSeq !== undefined
+      ) {
+        targetLastSeq = Math.max(roomObj.joinedSeq, nextCachedLastSeq)
+      }
+      if (targetLastSeq !== undefined && targetLastSeq !== roomObj.lastSeq) {
+        const empty = targetLastSeq <= roomObj.joinedSeq
+        ++request
+        state.value = {
+          ...state.value,
+          rooms: state.value.rooms.map((item) =>
+            item.id === roomId && item.joinedSeq === roomObj.joinedSeq
+              ? {
+                  ...item,
+                  lastSeq: targetLastSeq,
+                  ...(empty
+                    ? { preview: null, unread: 0, firstUnreadSeq: null, latestUnreadSeq: null }
+                    : {}),
+                }
+              : item,
+          ),
+        }
+        lastAppliedInboxSignature = inboxFullSignature(state.value)
+        lastSavedInboxSignature = inboxSignature(state.value)
+        if (scope) void saveInboxCache(scope, state.value)
+      }
+    }
+
+    messageDeleteSignal.value = { roomId, seqs: cleanSeqs, tick: ++messageDeleteTick }
+  }
+
+  async function deleteMessages(room: string, seqs: number[]): Promise<DeleteMessagesResult> {
+    const scope = currentScope()
+    const cleanSeqs = [...new Set(seqs.filter((seq) => Number.isSafeInteger(seq) && seq > 0))].sort(
+      (a, b) => a - b,
+    )
+    const result = await apiDeleteMessages(room, cleanSeqs)
+    if (scope !== currentScope()) return result
+    const removed = [
+      ...new Set([...(result.deletedSeqs ?? []), ...(result.alreadyDeletedSeqs ?? [])]),
+    ]
+    applyDeletedMessages(room, removed.length ? removed : cleanSeqs, result.latestVisibleSeq)
+    void refresh()
+    return result
+  }
+
   function rememberPage(room: Room, page: Page) {
     if (!state.value.rooms.some(r => r.id === room.id && r.joinedSeq === room.joinedSeq)) return
     const prevLastSeq = recentPage(room)?.lastSeq ?? room.joinedSeq
@@ -440,7 +604,6 @@ export const useConversations = defineStore('conversations', () => {
       }
     }
     const lastSeq = page.messages[page.messages.length - 1]?.seq ?? room.joinedSeq
-    if ((recentPage(room)?.lastSeq ?? 0) > lastSeq) return
     const fetchedAt = Date.now()
     recent.delete(room.id)
     recent.set(room.id, { joinedSeq: room.joinedSeq, lastSeq, page, fetchedAt })
@@ -1378,6 +1541,7 @@ export const useConversations = defineStore('conversations', () => {
     conversionSignal.value = null
     conversionRefreshHint.value = null
     messageRefreshHint.value = null
+    messageDeleteSignal.value = null
     ++optimisticVersion
     recent.clear()
     viewportStates.clear()
@@ -1496,13 +1660,13 @@ export const useConversations = defineStore('conversations', () => {
     const score = (room: Room) =>
       (room.id === lastRoomId ? 2 : 0) + (room.unread > 0 || room.manualUnread ? 1 : 0)
     const candidates = value.rooms
-      .filter((room) => !room.completed && room.lastSeq > 0)
+      .filter((room) => !room.completed && (room.lastSeq > 0 || (recentPage(room)?.lastSeq ?? 0) > room.joinedSeq))
       .slice()
       .sort((a, b) => score(b) - score(a))
       .slice(0, PREFETCH_CANDIDATES)
       .filter((room) => {
         const cached = recentPage(room)
-        return (!cached || cached.lastSeq < room.lastSeq) && !prefetching.has(room.id)
+        return (!cached || cached.lastSeq !== room.lastSeq) && !prefetching.has(room.id)
       })
       .slice(0, PREFETCH_BATCH_LIMIT)
     if (!candidates.length) return
@@ -1663,8 +1827,14 @@ export const useConversations = defineStore('conversations', () => {
               void refresh()
             },
             {
-              onMessageUpdated: ({ roomId, seqs }) => {
+              onMessagesDeleted: ({ roomId, seqs }) => {
                 if (scope !== currentScope()) return
+                applyDeletedMessages(roomId, seqs)
+                void refresh()
+              },
+              onMessageUpdated: ({ roomId, seqs, action }) => {
+                if (scope !== currentScope()) return
+                if (action === 'deleted') return
                 clearRoomMessageEtags(scope, roomId)
                 messageRefreshHint.value = { roomId, seqs, tick: ++messageHintTick }
               },
@@ -1919,9 +2089,12 @@ export const useConversations = defineStore('conversations', () => {
     confirmRecall,
     applyRecalls,
     recalledText,
+    deleteMessages,
+    applyDeletedMessages,
     conversionSignal,
     conversionRefreshHint,
     messageRefreshHint,
+    messageDeleteSignal,
     optimisticConversions,
     syncOptimisticConversionsFromBridge,
     notifyPeerConversionsChanged,

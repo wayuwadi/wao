@@ -1465,6 +1465,7 @@ describe('聊天发送与阅读', () => {
       '转小记',
       '编辑消息',
       '撤回消息',
+      '删除',
     ])
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
     expect(hasSeparatorBefore(menu, '多选')).toBe(false)
@@ -1472,6 +1473,7 @@ describe('聊天发送与阅读', () => {
     expect(hasSeparatorBefore(menu, '转到 Orca 去实现')).toBe(false)
     expect(hasSeparatorBefore(menu, '转任务')).toBe(false)
     expect(hasSeparatorBefore(menu, '编辑消息')).toBe(true)
+    expect(hasSeparatorBefore(menu, '删除')).toBe(true)
     for (const removed of ['翻译消息', '表情回复', '转发文字', '查看讨论', 'Pin 消息', '加急通知']) {
       expect(menu.textContent).not.toContain(removed)
     }
@@ -1487,6 +1489,7 @@ describe('聊天发送与阅读', () => {
       '转到 Orca 去实现',
       '转任务',
       '转小记',
+      '删除',
     ])
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
     expect(hasSeparatorBefore(menu, '问 AI')).toBe(true)
@@ -1514,30 +1517,30 @@ describe('聊天发送与阅读', () => {
     }
 
     let menu = await openMenu('article[data-seq="1"]')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '删除'])
     expect(menu.querySelector('[role="menuitem"][aria-label="引用回复"] i')?.className).toBe('ri-reply-line')
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
     expect(hasSeparatorBefore(menu, '问 AI')).toBe(true)
 
     menu = await openMenu('article[data-seq="2"]')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '编辑消息', '撤回消息'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '编辑消息', '撤回消息', '删除'])
 
     menu = await openMenu('article[data-seq="3"]')
-    expect(labels(menu)).toEqual(['复制图文', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图文', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '删除'])
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
     expect(hasSeparatorBefore(menu, '问 AI')).toBe(true)
 
     menu = await openMenu('article[data-seq="4"] [aria-label="查看原图 b.png"] img')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '删除'])
 
     menu = await openMenu('article[data-seq="4"] .im-bubble')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '删除'])
 
     menu = await openMenu('article[data-seq="5"]')
-    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '删除'])
 
     menu = await openMenu('article[data-seq="6"]')
-    expect(labels(menu)).toEqual(['复制文字', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制文字', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '删除'])
   })
 
   it('右键引用回复关闭菜单、保留草稿并聚焦输入框，纯图引用展示缩略图', async () => {
@@ -1588,7 +1591,10 @@ describe('聊天发送与阅读', () => {
     expect(recalled.find('.im-quick-reply').exists()).toBe(false)
     await recalled.trigger('contextmenu', { clientX: 80, clientY: 120 })
     await flushPromises()
-    expect(document.body.querySelector('[role="menu"]')).toBeNull()
+    const recalledMenu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+    expect(recalledMenu).toBeTruthy()
+    expect(recalledMenu.querySelector('[role="menuitem"][aria-label="引用回复"]')).toBeNull()
+    expect(recalledMenu.querySelector('[role="menuitem"][aria-label="删除"]')).toBeTruthy()
     expect(w.find('.im-quote-compose').exists()).toBe(false)
 
     const noSeq = w.get('article[data-seq="0"]')
@@ -1632,7 +1638,7 @@ describe('聊天发送与阅读', () => {
       await flushPromises()
       const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
       const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())
-      expect(items).toEqual(['复制文字', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
+      expect(items).toEqual(['复制文字', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '删除'])
       menu.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转到 Orca 去实现"]')!.click()
       await flushPromises()
       expect(listBots).toHaveBeenCalledTimes(1)
@@ -1664,7 +1670,7 @@ describe('聊天发送与阅读', () => {
       await flushPromises()
       const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
       const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())
-      expect(items).toEqual(['复制图文', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
+      expect(items).toEqual(['复制图文', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '删除'])
       menu.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="复制图文"]')!.click()
       await flushPromises()
       expect(bridgeCopy).toHaveBeenCalledTimes(1)
@@ -3423,7 +3429,7 @@ describe('聊天发送与阅读', () => {
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [103, 101, 102]
       await flushPromises()
       const chooseButtons = w.findAll('footer.im-choose-bar button').map((b) => b.text().trim())
-      expect(chooseButtons).toEqual(['转小记 (3)', '转任务 (3)', '转到 Orca (3)', 'AI 整理 (2)', '取消'])
+      expect(chooseButtons).toEqual(['转小记 (3)', '转任务 (3)', '转到 Orca (3)', 'AI 整理 (2)', '删除 (3)', '取消'])
 
       // 连点「转小记 (3)」仅提交一次，且不打开右侧 AI 整理面板
       const noteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转小记 (3)'))!

@@ -22,6 +22,7 @@ const more = ref(false)
 const selected = ref(0)
 type Hit = { message: Message; files: { name: string; media: boolean }[] }
 const hits = ref<Hit[]>([])
+const deletedSeqs = new Set<number>()
 let before: number | undefined
 let generation = 0
 let timer: ReturnType<typeof setTimeout>
@@ -45,14 +46,36 @@ function matches({ message: m, files }: Hit) {
 function currentHits(items: Hit[]) {
   const live = new Map(props.rows.map(m => [m.seq, m]))
   return items.filter(hit => {
+    if (deletedSeqs.has(hit.message.seq)) return false
     const current = live.get(hit.message.seq)
     return !current || (!current.recalled && current.revision <= hit.message.revision)
   }).map(hit => {
+    if (hit.message.replySeq && deletedSeqs.has(hit.message.replySeq)) {
+      return {
+        ...hit,
+        message: {
+          ...hit.message,
+          quoteDeleted: true,
+          quote: '原消息已删除',
+          quoteFileName: null,
+          quoteMediaType: null,
+          quoteFileIdx: null,
+        },
+      }
+    }
     const reply = hit.message.replySeq && live.get(hit.message.replySeq)
     return reply && reply.recalled ? { ...hit, message: { ...hit.message, quote: null } } : hit
   })
 }
 watch(() => props.rows, () => { hits.value = currentHits(hits.value) })
+watch(
+  () => store.messageDeleteSignal,
+  (signal) => {
+    if (!signal || signal.roomId !== props.room.id || !signal.seqs.length) return
+    for (const seq of signal.seqs) deletedSeqs.add(seq)
+    hits.value = currentHits(hits.value)
+  },
+)
 function excerpt(hit: Hit) {
   const cleanBody = plainPreview(hit.message.body)
   const text = [cleanBody, ...hit.files.map(f => f.name)].filter(Boolean).join(' · ')
@@ -63,6 +86,7 @@ function excerpt(hit: Hit) {
 }
 // Room sequences increase with server time. Seek to the end of a selected
 // day using the existing membership-scoped cursor, even for years of history.
+// Tolerates soft-deleted sequence holes without aborting binary search or looping.
 async function dayEnd(day: string, key: number) {
   const latest = props.rows[props.rows.length - 1]
   if (latest?.seq === props.room.lastSeq && latest.createdAt.slice(0, 10) <= day) return undefined
@@ -72,11 +96,21 @@ async function dayEnd(day: string, key: number) {
     const mid = Math.floor((low + high) / 2)
     const page = await messages(props.room.id, mid + 1)
     const last = page.messages[page.messages.length - 1]
-    if (!last || last.seq !== mid) return undefined
+    if (!last) {
+      // No visible messages exist with seq <= mid (all deleted/empty); advance lower bound safely.
+      low = mid
+      continue
+    }
+    if (last.seq > mid) return undefined
     const match = [...page.messages].reverse().find(m => m.createdAt.slice(0, 10) <= day)
     if (match && match !== last) return match.seq + 1
-    if (match) low = mid
-    else high = page.messages[0]!.seq
+    if (match) {
+      low = mid
+    } else {
+      const nextHigh = Math.min(page.messages[0]!.seq, mid)
+      if (nextHigh >= high) return undefined
+      high = nextHigh
+    }
   }
   return high
 }
@@ -100,7 +134,7 @@ async function load() {
       const page = await messages(props.room.id, before, query.value.trim() || undefined)
       if (generation !== key) return
       const visible = store.applyRecalls(props.room, page)
-      const batch = visible.messages.filter(m => !m.recalled && m.seq > props.room.joinedSeq && (!before || m.seq < before))
+      const batch = visible.messages.filter(m => !m.recalled && !deletedSeqs.has(m.seq) && m.seq > props.room.joinedSeq && (!before || m.seq < before))
       const found = batch.map(message => ({ message, files: parts(visible, message) })).filter(matches)
       const first = visible.messages[0]
       more.value = !!first && visible.messages.length === 60 && first.seq > props.room.joinedSeq + 1 &&
@@ -183,7 +217,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
         :aria-current="selected === hit.message.seq" @click="selected = hit.message.seq; emit('locate', selected)">
         <small><span class="im-clip" :class="{ mine: hit.message.senderId === member }">{{ hit.message.author }}</span>
           <time :datetime="hit.message.createdAt">{{ hit.message.createdAt.slice(0, 16).replace('T', ' ') }}</time></small>
-        <span v-if="hit.message.quote" class="quote">{{ hit.message.quoteAuthor }} {{ plainPreview(hit.message.quote) }}</span>
+        <span v-if="hit.message.quoteDeleted || hit.message.quote" class="quote">{{ hit.message.quoteDeleted ? '原消息已删除' : `${hit.message.quoteAuthor ?? ''} ${plainPreview(hit.message.quote ?? '')}`.trim() }}</span>
         <span class="snippet"><i v-if="hit.files.length" :class="hit.files[0]?.media ? 'ri-image-line' : 'ri-attachment-line'" />
           <template v-for="(part, index) in excerpt(hit)" :key="index"><mark v-if="index === 1">{{ part }}</mark><template v-else>{{ part }}</template></template>
         </span>

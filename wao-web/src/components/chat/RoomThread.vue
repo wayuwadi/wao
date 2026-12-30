@@ -44,7 +44,7 @@ import {
   extractChatMessageCopyPlan,
 } from '@/utils/chatMessageClipboard'
 import type { ContextAction } from '@/types/contextAction'
-import { useConfirmAction } from '@/composables/confirmAction'
+import { activeConfirm, confirmDialog, useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
@@ -1523,11 +1523,15 @@ const summary = ref(''),
   selected = ref<number[]>([]),
   noteId = ref(''),
   saved = ref(false)
+const PAGE_SIZE = 60
+function hasOlderInPage(messages: im.Message[], joinedSeq: number): boolean {
+  return messages.length >= PAGE_SIZE && (messages[0]?.seq ?? 0) > joinedSeq + 1
+}
 const choosing = ref(false),
   hasOlder = ref(
     initialViewportSnapshot
       ? initialViewportSnapshot.hasOlder
-      : (rows.value[0]?.seq ?? 0) > props.room.joinedSeq + 1,
+      : hasOlderInPage(rows.value, props.room.joinedSeq),
   ),
   older = ref(false),
   away = ref(!!initialAnchorViewport),
@@ -1717,6 +1721,10 @@ const body = (m: im.Message) => {
   if (!first) return ''
   return chatImageType(first.fileName, first.mediaType) ? '[图片]' : first.fileName
 }
+const deletedSeqsInSession = reactive(new Set<number>())
+function isQuoteDeleted(m: im.Message): boolean {
+  return Boolean(m.quoteDeleted || (m.replySeq && deletedSeqsInSession.has(m.replySeq)))
+}
 const quoteTarget = computed(() =>
   reply.value
     ? rows.value.find((m) => m.seq === reply.value) ??
@@ -1727,6 +1735,7 @@ const quoteTarget = computed(() =>
 )
 const quoteTargetImage = computed(() => quoteTarget.value ? imageAttachmentsFor(quoteTarget.value)[0] : undefined)
 const quoteTargetPreview = computed(() => {
+  if (reply.value && deletedSeqsInSession.has(reply.value)) return '原消息已删除'
   const target = quoteTarget.value
   if (!target) return '原消息'
   if (target.recalled) return '消息已撤回'
@@ -1778,7 +1787,17 @@ watch(
   { deep: true },
 )
 const quoteIsImage = (m: im.Message) =>
-  !!m.replySeq && (!!m.quoteMediaType?.startsWith('image/') || !!chatImageType(m.quoteFileName || '', m.quoteMediaType))
+  !isQuoteDeleted(m) &&
+  !!m.replySeq &&
+  (!!m.quoteMediaType?.startsWith('image/') || !!chatImageType(m.quoteFileName || '', m.quoteMediaType))
+function onQuoteClick(m: im.Message) {
+  if (!m.replySeq) return
+  if (isQuoteDeleted(m)) {
+    toast('原消息已删除', 'ri-information-line')
+    return
+  }
+  void jump(m.replySeq)
+}
 const time = (s: string) =>
   new Date(s).toDateString() === new Date().toDateString()
     ? s.slice(11, 16)
@@ -1912,8 +1931,46 @@ function canEditMessage(m: im.Message, pending?: Outgoing) {
   if (messageSegments.value.get(seq)?.[0]?.kind === 'snapshot') return false
   return Boolean(m.body || m.richBody || imageAttachmentsFor(m).length > 0)
 }
+function canDeleteMessage(m: im.Message, pending?: Outgoing): boolean {
+  return !pending && Number.isSafeInteger(m.seq) && m.seq > 0
+}
 function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pending?: Outgoing) {
-  if (choosing.value || isFailedPending(pending) || m.recalled || (m.seq > 0 && editing.value?.seq === m.seq)) return
+  if (choosing.value || isFailedPending(pending) || (m.seq > 0 && editing.value?.seq === m.seq)) return
+  if (m.recalled) {
+    if (!canDeleteMessage(m, pending)) return
+    event.preventDefault()
+    const seq = m.seq
+    const items: ContextAction[] = [
+      {
+        id: 'select',
+        label: '多选',
+        icon: 'ri-checkbox-multiple-line',
+        disabled: !(seq > 0) || busy.value,
+        run: () => enterMultiSelect(seq),
+      },
+      {
+        id: 'delete',
+        label: '删除',
+        icon: 'ri-delete-bin-line',
+        danger: true,
+        separatorBefore: true,
+        disabled: !(seq > 0) || busy.value,
+        run: () => confirmDeleteMessages([{ ...m, seq }]),
+      },
+    ]
+    const anchor = event.type !== 'contextmenu' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+    closeReactions()
+    trackMessageMenuOpen(seq)
+    const wrappedItems = items.map((item) => ({
+      ...item,
+      run: () => {
+        clearContextMenuState()
+        return item.run()
+      },
+    }))
+    void messageMenu.value?.openAt(event, '消息', wrappedItems, anchor, { hideHeader: true })
+    return
+  }
   if (showMessageLinkMenu(event)) return
   event.preventDefault()
   const seq = pending?.seq || m.seq
@@ -1992,6 +2049,17 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     }
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true, separatorBefore: !canEdit, disabled: seq ? busy.value : false, run: () => recallMessage({ ...m, seq }, pending) })
   }
+  if (canDeleteMessage(m, pending)) {
+    items.push({
+      id: 'delete',
+      label: '删除',
+      icon: 'ri-delete-bin-line',
+      danger: true,
+      separatorBefore: true,
+      disabled: !(seq > 0) || busy.value,
+      run: () => confirmDeleteMessages([{ ...m, seq }]),
+    })
+  }
   const anchor = event.type !== 'contextmenu' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   closeReactions()
   trackMessageMenuOpen(pending ? pending.draft.nonce : m.seq)
@@ -2014,7 +2082,12 @@ const chosenForAction = computed(() =>
     .filter((m) => selected.value.includes(m.seq) && !m.recalled && m.seq > 0 && canSaveToNote(m))
     .sort((a, b) => a.seq - b.seq),
 )
-const multiAction = ref<'note' | 'todo' | null>(null)
+const chosenForDelete = computed(() =>
+  rows.value
+    .filter((m) => selected.value.includes(m.seq) && canDeleteMessage(m))
+    .sort((a, b) => a.seq - b.seq),
+)
+const multiAction = ref<'note' | 'todo' | 'delete' | null>(null)
 function normalizeActionMessages(messages: im.Message[]): im.Message[] {
   const seen = new Set<number>()
   const valid: im.Message[] = []
@@ -2046,7 +2119,7 @@ const multiSelectItems = computed<MultiSelectItem[]>(() =>
     .filter((item) => !item.pending && item.message.seq > 0)
     .map((item) => ({
       seq: item.message.seq,
-      selectable: !item.message.recalled && !isOrcaTwinNotice(item.message),
+      selectable: !isOrcaTwinNotice(item.message),
     })),
 )
 function multiSelectLimitToast() {
@@ -2082,7 +2155,7 @@ function exitMultiSelect() {
   lastAnchorSeq.value = null
 }
 function onMessageRowClick(event: MouseEvent, m: im.Message, pending?: Outgoing) {
-  if (!choosing.value || pending || m.recalled || isOrcaTwinNotice(m) || !(m.seq > 0)) return
+  if (!choosing.value || pending || isOrcaTwinNotice(m) || !(m.seq > 0)) return
   if (suppressNextChooseClick) {
     suppressNextChooseClick = false
     return
@@ -2222,6 +2295,7 @@ function onWindowKeydown(event: KeyboardEvent) {
     choosing.value &&
     !orcaPayload.value &&
     !confirmation.value &&
+    !activeConfirm.value &&
     !previewSource.value &&
     !editing.value
   ) {
@@ -2243,6 +2317,7 @@ function onWindowKeydown(event: KeyboardEvent) {
     contextMenuSeq.value !== null ||
     orcaPayload.value ||
     confirmation.value ||
+    activeConfirm.value ||
     previewSource.value ||
     editing.value ||
     urgentOpen.value
@@ -3624,9 +3699,7 @@ async function reload(options?: { force?: boolean }) {
     }
     let incomingEtag = im.etagForPage(incoming as im.Page) ?? ''
     const page = store.applyRecalls(props.room, incoming as im.Page)
-    // An older snapshot must not replace messages already displayed at the live edge.
-    const last = page.messages[page.messages.length - 1]?.seq ?? 0
-    if (before === undefined && last < lastLoaded.value) return
+    const shouldStickBottom = canFollowBottom() && hasUsableStreamLayout(stream.value)
     if (page.messages.length) {
       lastFetchedMinSeq = page.messages[0]!.seq
       lastFetchedMaxSeq = page.messages[page.messages.length - 1]!.seq
@@ -3634,16 +3707,27 @@ async function reload(options?: { force?: boolean }) {
     const first = page.messages[0]?.seq ?? 0,
       prior = rows.value[rows.value.length - 1]?.seq || 0
     const gap = !!prior && first > prior + 1
-    const keep = gap ? [] : rows.value.filter((m) => m.seq < first)
+    // 当服务端返回的页不足一满页时，说明 first 之前已无更早可见消息（例如早段消息已被软删），不得保留本地旧行。
+    const keep = gap || page.messages.length < PAGE_SIZE ? [] : rows.value.filter((m) => m.seq < first)
     const nextRows = [...keep, ...page.messages]
-    const nextReactions = [...reactions.value.filter((r) => !gap && r.seq < first), ...page.reactions]
+    const nextRowSeqSet = new Set(nextRows.map((m) => m.seq))
+    const removedSeqs = new Set<number>()
+    for (const prevRow of rows.value) {
+      if (!nextRowSeqSet.has(prevRow.seq)) removedSeqs.add(prevRow.seq)
+    }
+    const survivingAnchor =
+      !shouldStickBottom && removedSeqs.size && stream.value
+        ? captureSurvivingVisibleAnchor(stream.value, removedSeqs)
+        : undefined
+    const dropOlder = gap || page.messages.length < PAGE_SIZE
+    const nextReactions = [...reactions.value.filter((r) => !dropOlder && r.seq < first), ...page.reactions]
     const nextAttachments = [
-      ...pageAttachments.value.filter((a) => !gap && a.seq < first),
+      ...pageAttachments.value.filter((a) => !dropOlder && a.seq < first),
       ...(page.attachments ?? []),
     ]
     const recalledInPage = new Set(page.messages.filter((m) => m.recalled).map((m) => m.seq))
     let nextConversions = [
-      ...pageConversions.value.filter((c) => !gap && c.seq < first),
+      ...pageConversions.value.filter((c) => !dropOlder && c.seq < first),
       ...(page.conversions ?? []),
     ]
     if (conversionMutationEpoch !== startConvEpoch) {
@@ -3678,7 +3762,7 @@ async function reload(options?: { force?: boolean }) {
     })
     const mergedPageAsksMap = new Map<number, im.AiAsk>()
     for (const item of pageAiAsks.value) {
-      if (!gap && item.answerSeq < first) mergedPageAsksMap.set(item.answerSeq, item)
+      if (!dropOlder && item.answerSeq < first) mergedPageAsksMap.set(item.answerSeq, item)
     }
     for (const item of page.aiAsks ?? []) mergedPageAsksMap.set(item.answerSeq, item)
     const nextAiAsks = [...mergedPageAsksMap.values()].sort((a, b) => a.answerSeq - b.answerSeq)
@@ -3703,13 +3787,28 @@ async function reload(options?: { force?: boolean }) {
       return
     }
     void store.warmRoomImages(id, page)
-    if (!keep.length) hasOlder.value = first > props.room.joinedSeq + 1
+    if (!keep.length) hasOlder.value = hasOlderInPage(page.messages, props.room.joinedSeq)
     if (before === undefined) store.rememberPage(props.room, { ...page, reactions: mergedPageReactions, conversions: rememberedConversions, aiAsks: rememberedAiAsks })
     rows.value = nextRows
     reactions.value = nextReactions
     pageAttachments.value = nextAttachments
     pageConversions.value = nextConversions
     pageAiAsks.value = nextAiAsks
+    if (removedSeqs.size && !gap) {
+      for (const s of removedSeqs) {
+        if (s >= first || !nextRows.length) deletedSeqsInSession.add(s)
+      }
+      if (selected.value.some((s) => removedSeqs.has(s))) {
+        selected.value = selected.value.filter((s) => !removedSeqs.has(s))
+        if (lastAnchorSeq.value !== null && removedSeqs.has(lastAnchorSeq.value)) {
+          lastAnchorSeq.value = selected.value.length ? selected.value[selected.value.length - 1]! : null
+        }
+      }
+      if (editing.value && removedSeqs.has(editing.value.seq)) {
+        void finishMessageEdit()
+        toast('正在编辑的消息已被删除', 'ri-information-line')
+      }
+    }
     lastRenderedPageSignature = nextSignature
     renderedPageBefore = before
     renderedPageEtag = incomingEtag
@@ -3739,6 +3838,8 @@ async function reload(options?: { force?: boolean }) {
         bottom()
         autoReadVisible()
       }
+    } else if (survivingAnchor && stream.value) {
+      restoreSurvivingAnchor(stream.value, survivingAnchor)
     } else if (!editing.value && !away.value && !hasNewer.value && !pendingAnchor) {
       bottom()
       if (readingSurface() && (props.room.unread > 0 || lastLoaded.value > prior)) readVisible()
@@ -3787,7 +3888,7 @@ async function history() {
       pageAiAsks.value = [...merged.values()].sort((a, b) => a.answerSeq - b.answerSeq)
     }
     lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value, pageConversions.value, pageAiAsks.value)
-    hasOlder.value = page.messages.length === 60 && page.messages[0]!.seq > props.room.joinedSeq + 1
+    hasOlder.value = hasOlderInPage(page.messages, props.room.joinedSeq)
     await nextTick()
     if (el) {
       el.scrollTop += el.scrollHeight - h
@@ -4029,6 +4130,9 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   const copy = confirmed && confirmed !== 'link' ? confirmed : undefined
   if (copy) files = [copy.file]
   const finalBody = copy?.body ?? text
+  if (reply.value && deletedSeqsInSession.has(reply.value)) {
+    reply.value = undefined
+  }
   outbox.enqueue(
     props.room,
     {
@@ -4791,12 +4895,235 @@ watch(
   },
 )
 
+function captureSurvivingVisibleAnchor(
+  el: HTMLElement,
+  removedSeqs: Set<number>,
+): { seq: number; offsetTop: number } | undefined {
+  const articles = [...el.querySelectorAll<HTMLElement>('article[data-seq]')]
+  if (!articles.length) return undefined
+  const containerRect = el.getBoundingClientRect()
+  const hasRects = containerRect.height > 0
+  let firstVisibleIdx = -1
+  for (let i = 0; i < articles.length; i++) {
+    const item = articles[i]!
+    const seq = Number(item.dataset.seq)
+    if (!Number.isSafeInteger(seq) || seq <= 0) continue
+    const visible = hasRects
+      ? item.getBoundingClientRect().bottom > containerRect.top + 1
+      : item.offsetTop + item.offsetHeight > el.scrollTop + 1
+    if (!visible) continue
+    if (firstVisibleIdx < 0) firstVisibleIdx = i
+    if (!removedSeqs.has(seq)) {
+      const offsetTop = hasRects
+        ? Math.round(item.getBoundingClientRect().top - containerRect.top)
+        : Math.round(item.offsetTop - el.scrollTop)
+      return { seq, offsetTop }
+    }
+  }
+  if (firstVisibleIdx > 0) {
+    for (let i = firstVisibleIdx - 1; i >= 0; i--) {
+      const item = articles[i]!
+      const seq = Number(item.dataset.seq)
+      if (Number.isSafeInteger(seq) && seq > 0 && !removedSeqs.has(seq)) {
+        const offsetTop = hasRects
+          ? Math.round(item.getBoundingClientRect().top - containerRect.top)
+          : Math.round(item.offsetTop - el.scrollTop)
+        return { seq, offsetTop }
+      }
+    }
+  }
+  return undefined
+}
+
+function restoreSurvivingAnchor(el: HTMLElement, anchor: { seq: number; offsetTop: number }) {
+  const item = el.querySelector<HTMLElement>(`article[data-seq="${anchor.seq}"]`)
+  if (!item) return
+  const containerRect = el.getBoundingClientRect()
+  const itemRect = item.getBoundingClientRect()
+  const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+  let targetTop: number | undefined
+  if (containerRect.height > 0 && itemRect.height > 0) {
+    const currentOffset = itemRect.top - containerRect.top
+    targetTop = el.scrollTop + (currentOffset - anchor.offsetTop)
+  } else if (item.offsetHeight > 0) {
+    targetTop = item.offsetTop - anchor.offsetTop
+  }
+  if (targetTop === undefined) return
+  const clamped = Math.max(0, Math.min(maxScroll, Math.round(targetTop)))
+  applyingViewportRestore = true
+  try {
+    cancelLayoutBottomGuard()
+    pinnedTop = undefined
+    el.scrollTop = clamped
+    recordStreamGeometry(el)
+  } finally {
+    queueMicrotask(() => {
+      applyingViewportRestore = false
+    })
+  }
+  saveCurrentViewport()
+}
+
+async function applyLocalDeletedSeqs(seqs: number[]) {
+  const cleanSeqs = [...new Set(seqs.filter((s) => Number.isSafeInteger(s) && s > 0))]
+  if (!cleanSeqs.length) return
+  const seqSet = new Set(cleanSeqs)
+  for (const seq of seqSet) deletedSeqsInSession.add(seq)
+
+  const shouldStickBottom = canFollowBottom() && hasUsableStreamLayout(stream.value)
+  const survivingAnchor =
+    !shouldStickBottom && stream.value
+      ? captureSurvivingVisibleAnchor(stream.value, seqSet)
+      : undefined
+
+  let rowsChanged = false
+  const nextRows: im.Message[] = []
+  for (const row of rows.value) {
+    if (seqSet.has(row.seq)) {
+      rowsChanged = true
+      continue
+    }
+    if (row.replySeq && seqSet.has(row.replySeq)) {
+      rowsChanged = true
+      nextRows.push({
+        ...row,
+        quoteDeleted: true,
+        quote: '原消息已删除',
+        quoteFileName: null,
+        quoteMediaType: null,
+        quoteFileIdx: null,
+      })
+    } else {
+      nextRows.push(row)
+    }
+  }
+
+  if (rowsChanged) {
+    rows.value = nextRows
+    reactions.value = reactions.value.filter((r) => !seqSet.has(r.seq))
+    pageAttachments.value = pageAttachments.value.filter((a) => !seqSet.has(a.seq))
+    pageConversions.value = pageConversions.value.filter((c) => !seqSet.has(c.seq))
+    pageAiAsks.value = pageAiAsks.value.filter((a) => !seqSet.has(a.answerSeq))
+    lastRenderedPageSignature = pageContentSignature(
+      rows.value,
+      reactions.value,
+      pageAttachments.value,
+      pageConversions.value,
+      pageAiAsks.value,
+    )
+    renderedPageEtag = ''
+  }
+
+  if (selected.value.some((s) => seqSet.has(s))) {
+    selected.value = selected.value.filter((s) => !seqSet.has(s))
+    if (lastAnchorSeq.value !== null && seqSet.has(lastAnchorSeq.value)) {
+      lastAnchorSeq.value = selected.value.length ? selected.value[selected.value.length - 1]! : null
+    }
+  }
+
+  if (editing.value && seqSet.has(editing.value.seq)) {
+    void finishMessageEdit()
+    toast('正在编辑的消息已被删除', 'ri-information-line')
+  }
+
+  if (pendingAnchor && seqSet.has(pendingAnchor.seq)) {
+    const replacement =
+      rows.value.find((m) => m.seq > pendingAnchor!.seq) ??
+      [...rows.value].reverse().find((m) => m.seq < pendingAnchor!.seq)
+    if (replacement) {
+      pendingAnchor = { ...pendingAnchor, seq: replacement.seq }
+    } else {
+      cancelPendingAnchorRestore()
+      store.clearRoomViewport(id)
+    }
+  }
+
+  if (!rowsChanged) return
+  await nextTick()
+  if (!active()) return
+  if (shouldStickBottom) {
+    bottom()
+    if (sameLogin() && ready.value) {
+      store.saveRoomViewport(props.room, { mode: 'bottom' })
+    }
+  } else if (survivingAnchor && stream.value) {
+    restoreSurvivingAnchor(stream.value, survivingAnchor)
+  }
+}
+
+async function confirmDeleteMessages(messages: im.Message[]) {
+  const seen = new Set<number>()
+  const targets: im.Message[] = []
+  for (const m of messages) {
+    if (!canDeleteMessage(m) || seen.has(m.seq)) continue
+    seen.add(m.seq)
+    targets.push(m)
+  }
+  targets.sort((a, b) => a.seq - b.seq)
+  if (!targets.length || busy.value || !active()) return
+  messageMenu.value?.close()
+
+  const count = targets.length
+  const scopeText = isGroupRoom.value ? '群内所有成员的聊天界面' : '双方聊天界面'
+  const confirmed = await confirmDialog(
+    count === 1
+      ? {
+          title: '删除消息',
+          description: `删除后，该消息将从${scopeText}中不再显示，原始记录仍会在服务端保留。`,
+          confirmLabel: '确认删除',
+          danger: true,
+        }
+      : {
+          title: '删除选中的消息',
+          description: `确定删除选中的 ${count} 条消息？删除后将在${scopeText}中不再显示，原始记录仍会在服务端保留。`,
+          confirmLabel: `删除 ${count} 条消息`,
+          danger: true,
+        },
+  )
+  if (!confirmed || !active() || busy.value) return
+
+  const seqs = targets.map((m) => m.seq)
+  busy.value = true
+  multiAction.value = 'delete'
+  failure.value = ''
+  try {
+    await store.deleteMessages(id, seqs)
+    if (!active()) return
+    if (choosing.value) exitMultiSelect()
+    toast(count > 1 ? `已删除 ${count} 条消息` : '消息已删除', 'ri-delete-bin-line')
+  } catch (error) {
+    if (active()) {
+      const errStatus =
+        (error as { status?: number; response?: { status?: number } })?.response?.status ??
+        (error as { status?: number; response?: { status?: number } })?.status
+      const rawMsg = error instanceof Error ? error.message : ''
+      const msg =
+        errStatus === 404 && (!rawMsg || /status code 404/i.test(rawMsg))
+          ? '当前服务端暂不支持删除消息，请稍后再试'
+          : reporting(error)
+      failure.value = msg
+      toast('删除消息失败：' + msg, 'ri-error-warning-line', { tone: 'error', duration: 4000 })
+    }
+  } finally {
+    busy.value = false
+    multiAction.value = null
+  }
+}
+
 watch(
   () => store.messageRefreshHint,
   (hint) => {
     if (!hint || !active() || !props.visible) return
     if (hint.roomId && hint.roomId !== id) return
     void poll.trigger(true)
+  },
+)
+
+watch(
+  () => store.messageDeleteSignal,
+  (signal) => {
+    if (!signal || !active() || signal.roomId !== id) return
+    void applyLocalDeletedSeqs(signal.seqs)
   },
 )
 
@@ -5223,7 +5550,12 @@ watch([hasActiveAiAsk, hasActiveOrcaTwin], () => {
 watch(
   () => props.room.lastSeq,
   async (seq) => {
-    if (document.hidden || seq <= lastLoaded.value || pageEnd.value !== undefined) return
+    if (document.hidden || seq === lastLoaded.value || pageEnd.value !== undefined) return
+    if (seq < lastLoaded.value) {
+      if (!ready.value) return
+      await reload({ force: true })
+      return
+    }
     await reload()
     // The inbox can observe a commit before the latest-page response contains it.
     if (hasNewer.value) poll.reschedule()
@@ -5312,7 +5644,7 @@ watch(
       lastFetchedMaxSeq = entry.page.messages[entry.page.messages.length - 1]!.seq
     }
     lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value, pageConversions.value, pageAiAsks.value)
-    hasOlder.value = (entry.page.messages[0]?.seq ?? 0) > props.room.joinedSeq + 1
+    hasOlder.value = hasOlderInPage(entry.page.messages, props.room.joinedSeq)
     outbox.reconcile(id, entry.page.messages)
     ready.value = true
     void nextTick(() => {
@@ -5762,7 +6094,7 @@ onBeforeUnmount(() => {
             'im-recalled': m.recalled,
             'im-message-editing': !pending && editing?.seq === m.seq,
             'im-message-located': !pending && highlight === m.seq,
-            'im-message-choosing': !pending && !m.recalled && !isOrcaTwinNotice(m) && choosing && m.seq > 0,
+            'im-message-choosing': !pending && !isOrcaTwinNotice(m) && choosing && m.seq > 0,
             'im-message-selected': !pending && choosing && selected.includes(m.seq),
           }"
         >
@@ -5771,7 +6103,7 @@ onBeforeUnmount(() => {
             <span>{{ m.body }}</span>
           </div>
           <template v-else>
-          <div v-if="!pending && !m.recalled && choosing && m.seq > 0" class="im-select-rail">
+          <div v-if="!pending && !isOrcaTwinNotice(m) && choosing && m.seq > 0" class="im-select-rail">
             <button
               v-if="rangeHintFor(m.seq)"
               type="button"
@@ -5833,16 +6165,23 @@ onBeforeUnmount(() => {
                   :visible="visible && !expanded && !previewSource && !urgentOpen && !streamCovered" />
                 <div class="im-bubble" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
                   <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
-                  <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">
+                  <button
+                    v-if="m.replySeq"
+                    type="button"
+                    class="im-quote im-quote-link"
+                    :class="{ 'is-quote-deleted': isQuoteDeleted(m) }"
+                    :title="isQuoteDeleted(m) ? '原消息已删除' : '定位原消息'"
+                    @click="onQuoteClick(m)"
+                  >
                     <img
-                      v-if="quoteIsImage(m) && quoteThumbSrc(m.replySeq, m.quoteFileIdx ?? 0)"
+                      v-if="!isQuoteDeleted(m) && quoteIsImage(m) && quoteThumbSrc(m.replySeq, m.quoteFileIdx ?? 0)"
                       class="im-quote-thumb"
                       :src="quoteThumbSrc(m.replySeq, m.quoteFileIdx ?? 0)"
                       alt=""
                     />
                     <span class="im-quote-content">
-                      <strong v-if="m.quoteAuthor" class="im-clip">{{ m.quoteAuthor }}</strong>
-                      <span class="im-quote-excerpt">{{ m.quote ? (plainPreview(m.quote) || m.quote) : (quoteIsImage(m) ? '[图片]' : '原消息') }}</span>
+                      <strong v-if="m.quoteAuthor && !isQuoteDeleted(m)" class="im-clip">{{ m.quoteAuthor }}</strong>
+                      <span class="im-quote-excerpt">{{ isQuoteDeleted(m) ? '原消息已删除' : (m.quote ? (plainPreview(m.quote) || m.quote) : (quoteIsImage(m) ? '[图片]' : '原消息')) }}</span>
                     </span>
                   </button>
                   <TaskCommentMentionCard v-if="m.taskCommentMention" :room="id" :seq="m.seq" :mine="mine(m)" @open="openCommentSource" />
@@ -6066,6 +6405,15 @@ onBeforeUnmount(() => {
         >
           <i class="ri-sparkling-line" aria-hidden="true" />
           AI 整理 ({{ chosen.length }})
+        </WaoButton>
+        <WaoButton
+          variant="danger"
+          :loading="busy && multiAction === 'delete'"
+          :disabled="!chosenForDelete.length || busy"
+          @click="confirmDeleteMessages(chosenForDelete)"
+        >
+          <i v-if="!(busy && multiAction === 'delete')" class="ri-delete-bin-line" aria-hidden="true" />
+          删除 ({{ chosenForDelete.length }})
         </WaoButton>
         <WaoButton variant="ghost" class="im-choose-cancel" :disabled="busy" @click="exitMultiSelect">
           取消

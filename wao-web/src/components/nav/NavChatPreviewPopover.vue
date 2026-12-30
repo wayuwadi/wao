@@ -185,7 +185,13 @@ function previewItems(room: im.Room): PreviewItem[] {
     }))
   }
   const fallback = plainPreview(conversations.roomPreview(room))
-  return [{ key: `${room.id}:preview`, author: '', text: fallback || '新消息' }]
+  if (fallback) {
+    return [{ key: `${room.id}:preview`, author: '', text: fallback }]
+  }
+  if ((room.unread ?? 0) > 0) {
+    return [{ key: `${room.id}:preview`, author: '', text: '新消息' }]
+  }
+  return []
 }
 
 function ensureExpandedRoom() {
@@ -464,7 +470,7 @@ watch(
             </div>
           </div>
 
-          <ul v-if="!quickSend" class="nav-chat-messages">
+          <ul v-if="!quickSend && previewItems(room).length" class="nav-chat-messages">
             <li v-for="item in previewItems(room)" :key="item.key" class="nav-chat-message">
               <strong v-if="item.author" class="nav-chat-author">{{ item.author }}：</strong>
               <span class="nav-chat-text">{{ item.text }}</span>

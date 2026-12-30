@@ -845,6 +845,14 @@
   border-inline-start-color: var(--tone);
   background: color-mix(in srgb, currentColor 6%, transparent);
 }
+.im button.im-quote-link.is-quote-deleted {
+  color: var(--wao-text-3);
+  cursor: default;
+}
+.im button.im-quote-link.is-quote-deleted:hover {
+  border-inline-start-color: var(--wao-line-control);
+  background: transparent;
+}
 .im-quote-content {
   display: grid;
   min-width: 0;

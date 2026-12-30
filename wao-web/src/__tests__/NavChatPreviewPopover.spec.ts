@@ -725,4 +725,40 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     expect(router.currentRoute.value.fullPath).toBe('/communication?room=room-older')
     wrapper.unmount()
   })
+
+  it('房间全部消息被删空（preview 为 null 且 unread 为 0）时不误显示「新消息」', async () => {
+    vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
+    const router = createTestRouter()
+    await router.push('/todo')
+    const { store } = seedUnreadConversations()
+    store.state.rooms = [
+      {
+        id: 'room-empty',
+        direct: true,
+        title: '娃弟',
+        ownerId: 'wadi',
+        lastSeq: 0,
+        updatedAt: '2026-12-10T11:00:00Z',
+        joinedSeq: 0,
+        readSeq: 0,
+        pinned: false,
+        muted: false,
+        manualUnread: true,
+        preview: null,
+        unread: 0,
+      },
+    ]
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    try {
+      await wrapper.get('[aria-label="消息，1 条未读"]').trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(160)
+      await flushPromises()
+      const popover = document.body.querySelector('[aria-label="未读消息预览与快捷回复"]')!
+      expect(popover).not.toBeNull()
+      expect(popover.querySelector('.nav-chat-messages')).toBeNull()
+      expect(popover.textContent).not.toContain('新消息')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

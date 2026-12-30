@@ -8,8 +8,13 @@ export interface ConversationConversionBatchEvent {
   seqs: number[]
 }
 
+export interface ConversationMessageUpdatedEvent extends ConversationConversionBatchEvent {
+  action?: string
+}
+
 export interface ConversationEventHandlers {
-  onMessageUpdated?: (event: ConversationConversionBatchEvent) => void
+  onMessageUpdated?: (event: ConversationMessageUpdatedEvent) => void
+  onMessagesDeleted?: (event: ConversationConversionBatchEvent) => void
   onOrcaDispatchQueued?: (payload: Record<string, unknown>) => void
   onPresenceChanged?: (event: PresenceChangedEvent) => void
   onDirectMedia?: (event: DirectMediaEvent) => void
@@ -22,11 +27,11 @@ export function isNativeChatProtocol(): boolean {
   return protocol === 'tauri:' || protocol === 'wao:' || protocol === 'waochat:'
 }
 
-function parseConversionEvent(event?: Event): ConversationConversionBatchEvent | null {
+function parseMessageUpdatedEvent(event?: Event): ConversationMessageUpdatedEvent | null {
   const raw = (event as MessageEvent<unknown> | undefined)?.data
   if (typeof raw !== 'string') return null
   try {
-    const parsed = JSON.parse(raw) as { roomId?: unknown; seq?: unknown; seqs?: unknown }
+    const parsed = JSON.parse(raw) as { roomId?: unknown; seq?: unknown; seqs?: unknown; action?: unknown }
     if (typeof parsed.roomId !== 'string' || !parsed.roomId.trim()) return null
     const seqs: number[] = []
     if (Array.isArray(parsed.seqs)) {
@@ -37,10 +42,16 @@ function parseConversionEvent(event?: Event): ConversationConversionBatchEvent |
       seqs.push(parsed.seq)
     }
     if (!seqs.length) return null
-    return { roomId: parsed.roomId.trim(), seqs }
+    const action = typeof parsed.action === 'string' && parsed.action.trim() ? parsed.action.trim() : undefined
+    return action ? { roomId: parsed.roomId.trim(), seqs, action } : { roomId: parsed.roomId.trim(), seqs }
   } catch {
     return null
   }
+}
+
+function parseConversionEvent(event?: Event): ConversationConversionBatchEvent | null {
+  const parsed = parseMessageUpdatedEvent(event)
+  return parsed ? { roomId: parsed.roomId, seqs: parsed.seqs } : null
 }
 
 function parseGenericJsonEvent(event?: Event): Record<string, unknown> | null {
@@ -122,7 +133,7 @@ function buildConversationEventsUrl(): string {
 export function connectConversationEvents(
   onBatch: (event: ConversationConversionBatchEvent) => void,
   onReconnect?: () => void,
-  onMessageUpdated?: (event: ConversationConversionBatchEvent) => void,
+  onMessageUpdated?: (event: ConversationMessageUpdatedEvent) => void,
   extraHandlers?: ConversationEventHandlers,
 ): () => void
 export function connectConversationEvents(
@@ -134,7 +145,7 @@ export function connectConversationEvents(
   onBatch: (event: ConversationConversionBatchEvent) => void,
   onReconnect?: () => void,
   onMessageUpdatedOrHandlers?:
-    | ((event: ConversationConversionBatchEvent) => void)
+    | ((event: ConversationMessageUpdatedEvent) => void)
     | ConversationEventHandlers,
   extraHandlers?: ConversationEventHandlers,
 ): () => void {
@@ -144,12 +155,15 @@ export function connectConversationEvents(
       ? { ...extraHandlers, onMessageUpdated: onMessageUpdatedOrHandlers }
       : { ...onMessageUpdatedOrHandlers, ...extraHandlers }
   const onMessageUpdated = handlers.onMessageUpdated
+  const onMessagesDeleted = handlers.onMessagesDeleted
   const stream = new EventSource(buildConversationEventsUrl(), { withCredentials: true })
   let timer: ReturnType<typeof setTimeout> | undefined
   let messageTimer: ReturnType<typeof setTimeout> | undefined
   let readyCount = 0
   const pending = new Map<string, Set<number>>()
-  const pendingMessages = new Map<string, Set<number>>()
+  // deleted 事件与普通 message_updated 分桶缓存，防止 150ms 防抖窗口内后续 edited/reaction 吞掉 deleted。
+  const pendingDeletedMessages = new Map<string, Set<number>>()
+  const pendingMessages = new Map<string, { seqs: Set<number>; action?: string }>()
 
   const flush = () => {
     timer = undefined
@@ -163,15 +177,21 @@ export function connectConversationEvents(
 
   const flushMessages = () => {
     messageTimer = undefined
-    if (!onMessageUpdated) {
-      pendingMessages.clear()
-      return
-    }
-    const batches = [...pendingMessages.entries()]
+    const deletedBatches = [...pendingDeletedMessages.entries()]
+    pendingDeletedMessages.clear()
+    const updatedBatches = [...pendingMessages.entries()]
     pendingMessages.clear()
-    for (const [roomId, seqSet] of batches) {
+    for (const [roomId, seqSet] of deletedBatches) {
       const seqs = [...seqSet].sort((a, b) => a - b)
-      if (seqs.length) onMessageUpdated({ roomId, seqs })
+      if (!seqs.length) continue
+      onMessagesDeleted?.({ roomId, seqs })
+      onMessageUpdated?.({ roomId, seqs, action: 'deleted' })
+    }
+    if (!onMessageUpdated) return
+    for (const [roomId, entry] of updatedBatches) {
+      const seqs = [...entry.seqs].sort((a, b) => a - b)
+      if (!seqs.length) continue
+      onMessageUpdated(entry.action ? { roomId, seqs, action: entry.action } : { roomId, seqs })
     }
   }
 
@@ -190,12 +210,33 @@ export function connectConversationEvents(
   }
 
   const onMsgUpdated = (event?: Event) => {
-    if (!onMessageUpdated) return
-    const item = parseConversionEvent(event)
+    if (!onMessageUpdated && !onMessagesDeleted) return
+    const item = parseMessageUpdatedEvent(event)
     if (!item) return
-    const set = pendingMessages.get(item.roomId) ?? new Set<number>()
-    for (const seq of item.seqs) set.add(seq)
-    pendingMessages.set(item.roomId, set)
+    if (item.action === 'deleted') {
+      const set = pendingDeletedMessages.get(item.roomId) ?? new Set<number>()
+      const pendingOther = pendingMessages.get(item.roomId)
+      for (const seq of item.seqs) {
+        set.add(seq)
+        pendingOther?.seqs.delete(seq)
+      }
+      if (pendingOther && !pendingOther.seqs.size) {
+        pendingMessages.delete(item.roomId)
+      }
+      pendingDeletedMessages.set(item.roomId, set)
+    } else {
+      const deletedSet = pendingDeletedMessages.get(item.roomId)
+      const entry = pendingMessages.get(item.roomId) ?? { seqs: new Set<number>(), action: item.action }
+      for (const seq of item.seqs) {
+        if (!deletedSet?.has(seq)) entry.seqs.add(seq)
+      }
+      if (entry.seqs.size) {
+        if (item.action && entry.action !== item.action) {
+          entry.action = entry.action ? undefined : item.action
+        }
+        pendingMessages.set(item.roomId, entry)
+      }
+    }
     if (!messageTimer) messageTimer = setTimeout(flushMessages, 150)
   }
 
@@ -244,6 +285,7 @@ export function connectConversationEvents(
     timer = undefined
     messageTimer = undefined
     pending.clear()
+    pendingDeletedMessages.clear()
     pendingMessages.clear()
   }
 }

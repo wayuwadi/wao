@@ -114,6 +114,33 @@ describe('TodoSourceMessagePill', () => {
     expect(note.text()).toContain('原聊天消息已撤回')
   })
 
+  it('renders muted deleted notice when source message was soft-deleted', async () => {
+    vi.mocked(boardApi.fetchTaskSourceMessage).mockResolvedValue({
+      accessible: false,
+      roomId: null,
+      seq: null,
+      roomTitle: null,
+      snippet: null,
+      reason: 'deleted',
+    })
+
+    const router = makeRouter()
+    await router.push('/todo')
+    await router.isReady()
+
+    const wrapper = mount(TodoSourceMessagePill, {
+      props: { taskId: 'task-deleted' },
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('button.todo-source-pill').exists()).toBe(false)
+    const note = wrapper.find('span.todo-source-pill.is-muted')
+    expect(note.exists()).toBe(true)
+    expect(note.text()).toBe('原聊天消息已删除 · 暂不可跳转')
+    expect(note.attributes('title')).toBe('原聊天消息已删除，暂不可跳转')
+  })
+
   it('renders nothing when task has no source message conversion', async () => {
     vi.mocked(boardApi.fetchTaskSourceMessage).mockResolvedValue(null)
 

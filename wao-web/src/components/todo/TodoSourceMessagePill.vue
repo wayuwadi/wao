@@ -59,6 +59,7 @@ const tooltipText = computed(() => {
   const item = activeSource.value
   if (!item) return ''
   if (!canJump.value) {
+    if (item.reason === 'deleted') return '原聊天消息已删除，暂不可跳转'
     return item.reason === 'recalled'
       ? '原聊天消息已撤回，暂不可跳转'
       : '你已退出原会话或暂无查看权限'
@@ -68,11 +69,14 @@ const tooltipText = computed(() => {
     : `跳回「${roomTitleText.value}」的原消息上下文`
 })
 
-const mutedLabel = computed(() =>
-  activeSource.value?.reason === 'recalled'
+const mutedLabel = computed(() => {
+  if (activeSource.value?.reason === 'deleted') {
+    return '原聊天消息已删除 · 暂不可跳转'
+  }
+  return activeSource.value?.reason === 'recalled'
     ? '原聊天消息已撤回 · 暂不可跳转'
-    : '来自聊天消息 · 当前无权查看原会话',
-)
+    : '来自聊天消息 · 当前无权查看原会话'
+})
 
 async function jumpToSource() {
   const item = activeSource.value

@@ -272,15 +272,15 @@ describe('B0-2 聊天批量多选连选纯逻辑与交互', () => {
     expect(wrapper.get('article[data-seq="1"] .im-select-to-here').text()).toBe('↓ 选择到这里')
     expect(wrapper.get('article[data-seq="5"] .im-select-to-here').text()).toBe('↑ 选择到这里')
 
-    // 点击「↑ 选择到这里」连选 2..5（自动跳过撤回的第 3 条）
+    // 点击「↑ 选择到这里」连选 2..5（含已撤回占位第 3 条以便批量软删）
     await wrapper.get('article[data-seq="5"] .im-select-to-here').trigger('click')
     await flushPromises()
-    expect((wrapper.vm as unknown as { selected: number[] }).selected).toEqual([2, 4, 5])
+    expect((wrapper.vm as unknown as { selected: number[] }).selected).toEqual([2, 3, 4, 5])
 
     // Shift + 单击第 1 条，从锚点 5 连选回第 1 条
     await wrapper.get('article[data-seq="1"]').trigger('click', { shiftKey: true })
     await flushPromises()
-    expect((wrapper.vm as unknown as { selected: number[] }).selected).toEqual([2, 4, 5, 1])
+    expect((wrapper.vm as unknown as { selected: number[] }).selected).toEqual([2, 3, 4, 5, 1])
 
     // 点击第 65 条的「↑ 选择到这里」触发 60 条上限截断并轻提示
     await wrapper.get('article[data-seq="65"] .im-select-to-here').trigger('click')

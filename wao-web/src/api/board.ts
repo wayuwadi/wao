@@ -101,7 +101,7 @@ export interface TaskSourceMessage {
   seq: number | null
   roomTitle: string | null
   snippet: string | null
-  reason: 'no_access' | 'recalled' | string | null
+  reason: 'no_access' | 'recalled' | 'deleted' | string | null
 }
 
 /** 反查待办/任务来源聊天消息元数据；无关联记录时返回 null。 */

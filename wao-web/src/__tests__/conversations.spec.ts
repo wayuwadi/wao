@@ -541,4 +541,184 @@ describe('沟通 · 私聊与群聊', () => {
     login('b')
     expect(store.getRoomViewport(roomA)).toBeUndefined()
   })
+
+  it('rememberPage 在尾消息被软删导致 lastSeq 变小或全删空时直接覆盖，绝不让已删尾消息复活', async () => {
+    vi.stubGlobal('indexedDB', createFakeIndexedDb())
+    vi.stubGlobal('IDBKeyRange', { only: (value: string) => ({ value }) })
+    const store = useConversations()
+    const roomA = {
+      id: 'room-tail',
+      direct: true,
+      title: '私聊',
+      ownerId: 'other',
+      joinedSeq: 0,
+      readSeq: 3,
+      lastSeq: 3,
+      updatedAt: '2026-12-10T10:00:00',
+      unread: 0,
+      muted: false,
+      pinned: false,
+      preview: '消息3',
+    } as im.Room
+    store.state.rooms = [roomA]
+    const mk = (seq: number): im.Message => ({
+      seq,
+      senderId: 'other',
+      author: '对方',
+      body: `消息${seq}`,
+      replySeq: null,
+      quote: null,
+      fileName: null,
+      mediaType: null,
+      createdAt: '2026-12-10T10:00:00',
+      revision: 0,
+      recalled: false,
+    })
+
+    store.rememberPage(roomA, { messages: [mk(1), mk(2), mk(3)], reactions: [] })
+    expect(store.recentPage(roomA)?.lastSeq).toBe(3)
+
+    // 尾部消息 3 被删除后，权威最新页仅含 [1, 2]，lastSeq 变小为 2，必须覆盖缓存
+    store.rememberPage({ ...roomA, lastSeq: 2 }, { messages: [mk(1), mk(2)], reactions: [] })
+    expect(store.recentPage(roomA)?.lastSeq).toBe(2)
+    expect(store.recentPage(roomA)?.page.messages.map((m) => m.seq)).toEqual([1, 2])
+
+    // 全部消息被删除后，最新页为空，必须覆盖为 joinedSeq=0 且不复活旧消息
+    store.rememberPage({ ...roomA, lastSeq: 0 }, { messages: [], reactions: [] })
+    expect(store.recentPage(roomA)?.lastSeq).toBe(0)
+    expect(store.recentPage(roomA)?.page.messages).toEqual([])
+  })
+
+  it('store.deleteMessages 成功后再清缓存/图片/更新引用并刷新收件箱；失败时完整保留原消息', async () => {
+    vi.stubGlobal('indexedDB', createFakeIndexedDb())
+    vi.stubGlobal('IDBKeyRange', { only: (value: string) => ({ value }) })
+    const OriginalURL = URL
+    class TestURL extends OriginalURL {}
+    TestURL.createObjectURL = vi.fn(() => 'blob:del-img')
+    TestURL.revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', TestURL)
+
+    const store = useConversations()
+    const scope = JSON.stringify(['a', 'a'])
+    const roomA = {
+      id: 'room-del',
+      direct: true,
+      title: '私聊',
+      ownerId: 'other',
+      joinedSeq: 0,
+      readSeq: 3,
+      lastSeq: 3,
+      updatedAt: '2026-12-10T10:00:00',
+      unread: 0,
+      muted: false,
+      pinned: false,
+      preview: '回复你',
+    } as im.Room
+    store.state.rooms = [roomA]
+    const pageData: im.Page = {
+      messages: [
+        {
+          seq: 1,
+          senderId: 'other',
+          author: '对方',
+          body: '带图原消息',
+          replySeq: null,
+          quote: null,
+          fileName: 'pic.png',
+          mediaType: 'image/png',
+          createdAt: '2026-12-10T10:00:00',
+          revision: 0,
+          recalled: false,
+        },
+        {
+          seq: 2,
+          senderId: 'a',
+          author: '我',
+          body: '引用了图',
+          replySeq: 1,
+          quote: '带图原消息',
+          quoteAuthor: '对方',
+          quoteFileName: 'pic.png',
+          quoteMediaType: 'image/png',
+          quoteFileIdx: 0,
+          fileName: null,
+          mediaType: null,
+          createdAt: '2026-12-10T10:01:00',
+          revision: 0,
+          recalled: false,
+        },
+        {
+          seq: 3,
+          senderId: 'a',
+          author: '我',
+          body: '最新尾巴',
+          replySeq: null,
+          quote: null,
+          fileName: null,
+          mediaType: null,
+          createdAt: '2026-12-10T10:02:00',
+          revision: 0,
+          recalled: false,
+        },
+      ],
+      reactions: [{ seq: 1, memberId: 'a', emoji: '👍' }],
+      attachments: [{ seq: 1, idx: 0, fileName: 'pic.png', mediaType: 'image/png' }],
+    }
+    store.rememberPage(roomA, pageData)
+    const imgUrl = im.fileUrl('room-del', 1)
+    store.seedChatImage(imgUrl, new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }))
+    await saveChatImageCache(scope, {
+      url: imgUrl,
+      roomId: 'room-del',
+      seq: 1,
+      blob: new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+    })
+
+    // 1. 服务端 404 失败：不得假删，本地缓存原样保留
+    const postSpy = vi
+      .spyOn(http, 'post')
+      .mockRejectedValueOnce(Object.assign(new Error('Request failed with status code 404'), { status: 404 }))
+    await expect(store.deleteMessages('room-del', [1, 3])).rejects.toThrow(/404/)
+    expect(store.recentPage(roomA)?.page.messages.map((m) => m.seq)).toEqual([1, 2, 3])
+    expect(store.recentPage(roomA)?.lastSeq).toBe(3)
+
+    // 2. 服务端成功：移除 1 和 3、驱逐图片、更新 2 的 quoteDeleted、更新 lastSeq 并刷新收件箱
+    postSpy.mockResolvedValueOnce({
+      data: {
+        data: {
+          roomId: 'room-del',
+          deletedSeqs: [1, 3],
+          alreadyDeletedSeqs: [],
+          latestVisibleSeq: 2,
+        },
+      },
+    })
+    const refreshSpy = vi.spyOn(im, 'inbox').mockResolvedValue({
+      rooms: [{ ...roomA, lastSeq: 2, preview: '引用了图' }],
+      people: [],
+      calls: [],
+    })
+    const result = await store.deleteMessages('room-del', [3, 1, 1])
+    expect(postSpy).toHaveBeenLastCalledWith('/api/conversations/room-del/messages/delete', {
+      seqs: [1, 3],
+    })
+    expect(result.latestVisibleSeq).toBe(2)
+    expect(store.recentPage(roomA)?.lastSeq).toBe(2)
+    expect(store.recentPage(roomA)?.page.messages.map((m) => m.seq)).toEqual([2])
+    expect(store.recentPage(roomA)?.page.messages[0]).toMatchObject({
+      seq: 2,
+      quoteDeleted: true,
+      quote: '原消息已删除',
+      quoteFileName: null,
+      quoteMediaType: null,
+      quoteFileIdx: null,
+    })
+    expect(store.recentPage(roomA)?.page.reactions).toEqual([])
+    expect(store.recentPage(roomA)?.page.attachments).toEqual([])
+    expect(TestURL.revokeObjectURL).toHaveBeenCalledWith('blob:del-img')
+    await vi.waitFor(async () => {
+      expect(await loadRoomChatImagesCache(scope, 'room-del')).toEqual([])
+      expect(refreshSpy).toHaveBeenCalled()
+    })
+  })
 })

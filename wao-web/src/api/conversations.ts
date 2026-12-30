@@ -135,6 +135,7 @@ export interface Message {
   richBody?: string | null
   replySeq: number | null
   quote: string | null
+  quoteDeleted?: boolean
   quoteAuthor?: string | null
   quoteFileName?: string | null
   quoteMediaType?: string | null
@@ -597,6 +598,43 @@ export const retryGroupOrcaTwinDispatch = (roomId: string, dispatchId: string) =
   data<import('./orcaRelay').OrcaDispatch>(
     http.post(path + '/' + roomId + '/orca-twins/dispatches/' + encodeURIComponent(dispatchId) + '/retry'),
   )
+export interface DeleteMessagesResult {
+  roomId: string
+  deletedSeqs: number[]
+  alreadyDeletedSeqs: number[]
+  latestVisibleSeq: number
+}
+const DELETE_MESSAGES_BATCH_LIMIT = 100
+export async function deleteMessages(id: string, seqs: number[]): Promise<DeleteMessagesResult> {
+  const unique = [...new Set(seqs.filter((seq) => Number.isSafeInteger(seq) && seq > 0))].sort(
+    (a, b) => a - b,
+  )
+  if (!unique.length) {
+    throw new Error('请选择要删除的消息')
+  }
+  const url = path + '/' + encodeURIComponent(id) + '/messages/delete'
+  if (unique.length <= DELETE_MESSAGES_BATCH_LIMIT) {
+    return data<DeleteMessagesResult>(http.post(url, { seqs: unique }))
+  }
+  const deletedSeqs: number[] = []
+  const alreadyDeletedSeqs: number[] = []
+  let latestVisibleSeq = 0
+  let roomId = id
+  for (let i = 0; i < unique.length; i += DELETE_MESSAGES_BATCH_LIMIT) {
+    const chunk = unique.slice(i, i + DELETE_MESSAGES_BATCH_LIMIT)
+    const part = await data<DeleteMessagesResult>(http.post(url, { seqs: chunk }))
+    roomId = part.roomId || roomId
+    deletedSeqs.push(...(part.deletedSeqs ?? []))
+    alreadyDeletedSeqs.push(...(part.alreadyDeletedSeqs ?? []))
+    latestVisibleSeq = part.latestVisibleSeq
+  }
+  return {
+    roomId,
+    deletedSeqs: [...new Set(deletedSeqs)].sort((a, b) => a - b),
+    alreadyDeletedSeqs: [...new Set(alreadyDeletedSeqs)].sort((a, b) => a - b),
+    latestVisibleSeq,
+  }
+}
 export function change(
   id: string,
   m: Message,
