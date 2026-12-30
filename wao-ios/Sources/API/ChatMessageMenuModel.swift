@@ -188,7 +188,7 @@ enum ChatMessageMenuModel {
                 kind: .collect,
                 title: hasOwnTodo ? "取消转待办" : "转待办",
                 shortTitle: hasOwnTodo ? "取消转待办" : "转待办",
-                systemImage: hasOwnTodo ? "checkmark.circle.fill" : "checkmark.square",
+                systemImage: hasOwnTodo ? "checkmark.square.fill" : "checkmark.square",
                 isActive: hasOwnTodo
             )
         ]
@@ -198,7 +198,7 @@ enum ChatMessageMenuModel {
                 kind: .note,
                 title: hasOwnNote ? "取消转小记" : "转小记",
                 shortTitle: hasOwnNote ? "取消转小记" : "转小记",
-                systemImage: hasOwnNote ? "note.text" : "note.text",
+                systemImage: hasOwnNote ? "doc.text.fill" : "note.text",
                 isActive: hasOwnNote
             ))
         } else {

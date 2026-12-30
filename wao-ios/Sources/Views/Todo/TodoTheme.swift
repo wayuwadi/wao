@@ -9,6 +9,58 @@ enum TodoTheme {
     static let chipBackground = Color(.tertiarySystemGroupedBackground)
     static let separator = Color(.separator).opacity(0.45)
 
+    static let l2TitleInk = Color(
+        red: Double(TodoColorTokens.l2TitleInk.r) / 255.0,
+        green: Double(TodoColorTokens.l2TitleInk.g) / 255.0,
+        blue: Double(TodoColorTokens.l2TitleInk.b) / 255.0
+    )
+    static let l3TitleInk = Color(
+        red: Double(TodoColorTokens.l3TitleInk.r) / 255.0,
+        green: Double(TodoColorTokens.l3TitleInk.g) / 255.0,
+        blue: Double(TodoColorTokens.l3TitleInk.b) / 255.0
+    )
+    static let hintInk = Color(
+        red: Double(TodoColorTokens.hintInk.r) / 255.0,
+        green: Double(TodoColorTokens.hintInk.g) / 255.0,
+        blue: Double(TodoColorTokens.hintInk.b) / 255.0
+    )
+    static let placeholderInk = Color(
+        red: Double(TodoColorTokens.placeholderInk.r) / 255.0,
+        green: Double(TodoColorTokens.placeholderInk.g) / 255.0,
+        blue: Double(TodoColorTokens.placeholderInk.b) / 255.0
+    )
+    static let quickAddDisabledBackground = Color(
+        red: Double(TodoColorTokens.quickAddDisabledBackground.r) / 255.0,
+        green: Double(TodoColorTokens.quickAddDisabledBackground.g) / 255.0,
+        blue: Double(TodoColorTokens.quickAddDisabledBackground.b) / 255.0
+    )
+    static let quickAddDisabledIcon = Color(
+        red: Double(TodoColorTokens.quickAddDisabledIcon.r) / 255.0,
+        green: Double(TodoColorTokens.quickAddDisabledIcon.g) / 255.0,
+        blue: Double(TodoColorTokens.quickAddDisabledIcon.b) / 255.0
+    )
+    static let swipePriorityAmber = Color(
+        red: Double(TodoColorTokens.swipePriorityAmber.r) / 255.0,
+        green: Double(TodoColorTokens.swipePriorityAmber.g) / 255.0,
+        blue: Double(TodoColorTokens.swipePriorityAmber.b) / 255.0
+    )
+
+    /// List hierarchy title color: depth 0 (L1) = primary, depth 1 (L2) = #595959, depth >= 2 (L3) = #6B7280.
+    static func listTitleColor(forDepth depth: Int, done: Bool) -> Color {
+        if done { return .secondary }
+        switch max(0, depth) {
+        case 0: return .primary
+        case 1: return l2TitleInk
+        default: return l3TitleInk
+        }
+    }
+
+    /// Detail sheet subtask title color: visualDepth 0 (L2) = #595959, visualDepth >= 1 (L3) = #6B7280.
+    static func detailSubtaskTitleColor(forVisualDepth visualDepth: Int, done: Bool) -> Color {
+        if done { return .secondary }
+        return visualDepth == 0 ? l2TitleInk : l3TitleInk
+    }
+
     static func priorityColor(_ priority: TodoPriority) -> Color {
         switch priority {
         case .p0: return Color(red: 0.90, green: 0.28, blue: 0.30) // 重要且紧急 = 红

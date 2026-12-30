@@ -62,7 +62,11 @@ struct TodoQuickAddSheet: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .center, spacing: 8) {
-                        TextField("准备做些什么？", text: $draft.title)
+                        TextField(
+                            "",
+                            text: $draft.title,
+                            prompt: Text("准备做些什么？").foregroundStyle(TodoTheme.placeholderInk)
+                        )
                             .font(.system(size: 16.5, weight: .medium))
                             .foregroundStyle(.primary)
                             .focused($titleFocused)
@@ -155,12 +159,12 @@ struct TodoQuickAddSheet: View {
                             } else {
                                 Image(systemName: "arrow.up")
                                     .font(.system(size: 14.5, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(canSubmit ? .white : TodoTheme.quickAddDisabledIcon)
                             }
                         }
                         .frame(width: 34, height: 34)
                         .background(
-                            Circle().fill(canSubmit ? Color.wao : Color(.systemGray4))
+                            Circle().fill(canSubmit ? Color.wao : TodoTheme.quickAddDisabledBackground)
                         )
                     }
                     .buttonStyle(.plain)

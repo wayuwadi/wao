@@ -774,6 +774,24 @@ enum TodoPresentation {
     }
 }
 
+// MARK: - Verified Light-Mode WCAG AA Color Tokens (PR #414 P1-3 & P2-1)
+
+enum TodoColorTokens {
+    static let cardBackground: (r: Int, g: Int, b: Int) = (255, 255, 255)
+    /// Uncompleted L2 subtask title (#595959 -> 7.00:1 on white)
+    static let l2TitleInk: (r: Int, g: Int, b: Int) = (89, 89, 89)
+    /// Uncompleted L3+ subtask title (#6B7280 -> 4.83:1 on white)
+    static let l3TitleInk: (r: Int, g: Int, b: Int) = (107, 114, 128)
+    /// Detail drag hint & quick-add placeholder (#6B7280 -> 4.83:1 on white, >= #767676)
+    static let hintInk: (r: Int, g: Int, b: Int) = (107, 114, 128)
+    static let placeholderInk: (r: Int, g: Int, b: Int) = (107, 114, 128)
+    /// Disabled quick-add send arrow (#6B7280 on #E5E7EB)
+    static let quickAddDisabledBackground: (r: Int, g: Int, b: Int) = (229, 231, 235)
+    static let quickAddDisabledIcon: (r: Int, g: Int, b: Int) = (107, 114, 128)
+    /// Trailing swipe "优先级" amber pill (#D97706 -> crisp white label contrast)
+    static let swipePriorityAmber: (r: Int, g: Int, b: Int) = (217, 119, 6)
+}
+
 // MARK: - Hierarchy Tree & Visual Ladder (P0-1)
 
 struct TodoHierarchyMetrics: Equatable {
@@ -803,6 +821,7 @@ struct TodoSubtaskTreeNode: Identifiable, Equatable {
     let effectiveParentId: String?
     let isLastSibling: Bool
     let ancestorLines: [Bool]
+    let rootHasMoreSiblings: Bool
 
     var id: String { subtask.id }
 }
@@ -868,6 +887,28 @@ struct TodoUndoBanner: Identifiable, Equatable {
     }
 }
 
+struct TodoSubtaskUndoBanner: Identifiable, Equatable {
+    let id: UUID
+    let deletedSubtaskId: String
+    let title: String
+    let previousSubs: [TodoSubtask]
+    let duration: TimeInterval
+
+    init(
+        id: UUID = UUID(),
+        deletedSubtaskId: String,
+        title: String,
+        previousSubs: [TodoSubtask],
+        duration: TimeInterval = 4.0
+    ) {
+        self.id = id
+        self.deletedSubtaskId = deletedSubtaskId
+        self.title = title
+        self.previousSubs = previousSubs
+        self.duration = duration
+    }
+}
+
 enum TodoHierarchy {
     /// Builds a flat DFS list of embedded subtasks with cycle protection and orphan-to-root fallback.
     static func buildSubtaskTree(_ subs: [TodoSubtask]) -> [TodoSubtaskTreeNode] {
@@ -911,31 +952,46 @@ enum TodoHierarchy {
         var output: [TodoSubtaskTreeNode] = []
         var emitted: Set<String> = []
 
-        func visit(_ list: [TodoSubtask], parentId: String?, depth: Int, ancestorLines: [Bool]) {
+        func visit(
+            _ list: [TodoSubtask],
+            parentId: String?,
+            depth: Int,
+            ancestorLines: [Bool],
+            rootHasMoreSiblings: Bool
+        ) {
             for (idx, sub) in list.enumerated() {
                 guard !emitted.contains(sub.id) else { continue }
                 emitted.insert(sub.id)
                 let isLast = idx == list.count - 1
+                let effectiveRootMore = depth == 0 ? !isLast : rootHasMoreSiblings
                 output.append(TodoSubtaskTreeNode(
                     subtask: sub,
                     depth: depth,
                     effectiveParentId: parentId,
                     isLastSibling: isLast,
-                    ancestorLines: ancestorLines
+                    ancestorLines: ancestorLines,
+                    rootHasMoreSiblings: effectiveRootMore
                 ))
                 let kids = childrenByParent[sub.id] ?? []
                 if !kids.isEmpty {
-                    visit(kids, parentId: sub.id, depth: depth + 1, ancestorLines: ancestorLines + [!isLast])
+                    let nextAncestors = depth == 0 ? [] : (ancestorLines + [!isLast])
+                    visit(
+                        kids,
+                        parentId: sub.id,
+                        depth: depth + 1,
+                        ancestorLines: nextAncestors,
+                        rootHasMoreSiblings: effectiveRootMore
+                    )
                 }
             }
         }
 
-        visit(childrenByParent[nil] ?? [], parentId: nil, depth: 0, ancestorLines: [])
+        visit(childrenByParent[nil] ?? [], parentId: nil, depth: 0, ancestorLines: [], rootHasMoreSiblings: false)
 
         // Fallback safety: if any node remained unemitted (e.g. disconnected cycle), emit at root.
         let remaining = subs.filter { !emitted.contains($0.id) }
         if !remaining.isEmpty {
-            visit(remaining, parentId: nil, depth: 0, ancestorLines: [])
+            visit(remaining, parentId: nil, depth: 0, ancestorLines: [], rootHasMoreSiblings: false)
         }
         return output
     }
@@ -1109,12 +1165,8 @@ enum TodoHierarchy {
                                 : subNode.isLastSibling
                             var subAncestors = childAncestorBase
                             if subNode.depth > 0 {
-                                // Replace root continuation flag if independent tasks follow.
-                                var adjusted = subNode.ancestorLines
-                                if hasFollowingTasks, !adjusted.isEmpty {
-                                    adjusted[0] = true
-                                }
-                                subAncestors.append(contentsOf: adjusted)
+                                subAncestors.append(subNode.rootHasMoreSiblings || hasFollowingTasks)
+                                subAncestors.append(contentsOf: subNode.ancestorLines)
                             }
                             output.append(.subtask(
                                 parentTask: task,

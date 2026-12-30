@@ -76,18 +76,18 @@ struct InboxView: View {
             return "自我对话 · 记录灵感或 @我的分身"
         }()
         return Button(action: openSelfChatSpace) {
-            HStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 14) {
                 Avatar(
                     name: space.selfDisplayName,
                     group: false,
-                    size: 42,
+                    size: 46,
                     source: space.me,
                     version: space.myAvatarVersion
                 )
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Text(space.selfDisplayName)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.headline)
                             .foregroundStyle(FeishuSheetPalette.ink)
                             .lineLimit(1)
                         Text("我")
@@ -97,23 +97,15 @@ struct InboxView: View {
                             .padding(.vertical, 1.5)
                             .background(Color.wao.opacity(0.10), in: Capsule())
                         Spacer(minLength: 4)
-                        if openingSelfChat {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(Color.wao)
-                        } else if let updatedAt = selfRoom?.updatedAt, !updatedAt.isEmpty {
+                        if !openingSelfChat, let updatedAt = selfRoom?.updatedAt, !updatedAt.isEmpty {
                             Text(updatedAt.shortTime)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                        } else {
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.tertiary)
                         }
                     }
                     HStack(spacing: 6) {
                         Text(subtitle)
-                            .font(.caption)
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
@@ -122,13 +114,22 @@ struct InboxView: View {
                                 .font(.caption2.bold())
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6)
-                                .frame(minWidth: 18, minHeight: 18)
+                                .frame(minWidth: 20, minHeight: 20)
                                 .background(Color.wao, in: Capsule())
                         }
                     }
                 }
+                if openingSelfChat {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Color.wao)
+                } else if (selfRoom?.updatedAt ?? "").isEmpty {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
             }
-            .padding(.vertical, 3)
+            .padding(.vertical, 5)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

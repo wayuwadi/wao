@@ -173,9 +173,11 @@ struct ChatPolish3ItemsTests {
         let todoIdle = unconverted.quickCards.first { $0.kind == .collect }
         let noteIdle = unconverted.quickCards.first { $0.kind == .note }
         #expect(todoIdle?.title == "转待办")
+        #expect(todoIdle?.systemImage == "checkmark.square")
         #expect(todoIdle?.isActive == false)
         #expect(todoIdle?.isDisabled == false)
         #expect(noteIdle?.title == "转小记")
+        #expect(noteIdle?.systemImage == "note.text")
         #expect(noteIdle?.isActive == false)
 
         let converted = ChatMessageMenuModel.layout(
@@ -185,10 +187,12 @@ struct ChatPolish3ItemsTests {
         let noteActive = converted.quickCards.first { $0.kind == .note }
         #expect(todoActive?.title == "取消转待办")
         #expect(todoActive?.shortTitle == "取消转待办")
+        #expect(todoActive?.systemImage == "checkmark.square.fill")
         #expect(todoActive?.isActive == true)
         #expect(todoActive?.isDisabled == false)
         #expect(noteActive?.title == "取消转小记")
         #expect(noteActive?.shortTitle == "取消转小记")
+        #expect(noteActive?.systemImage == "doc.text.fill")
         #expect(noteActive?.isActive == true)
         #expect(noteActive?.isDisabled == false)
     }

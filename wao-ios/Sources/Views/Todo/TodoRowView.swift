@@ -71,9 +71,7 @@ struct TodoRowView: View {
                                 weight: metrics.usesMediumWeight ? .medium : .regular
                             ))
                             .foregroundStyle(
-                                task.done
-                                    ? .secondary
-                                    : (metrics.usesSecondaryTitleColor ? .secondary : .primary)
+                                TodoTheme.listTitleColor(forDepth: depth, done: task.done)
                             )
                             .strikethrough(task.done, color: .secondary.opacity(0.55))
                             .lineLimit(2)
@@ -228,9 +226,7 @@ struct TodoInlineSubtaskRowView: View {
                     Text(subtask.text)
                         .font(.system(size: CGFloat(metrics.titleFontSize), weight: .regular))
                         .foregroundStyle(
-                            subtask.done
-                                ? .secondary
-                                : (metrics.usesSecondaryTitleColor ? .secondary : .primary)
+                            TodoTheme.listTitleColor(forDepth: depth, done: subtask.done)
                         )
                         .strikethrough(subtask.done, color: .secondary.opacity(0.55))
                         .lineLimit(2)

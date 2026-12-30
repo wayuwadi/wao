@@ -5,6 +5,8 @@ enum FeishuSheetPalette {
     static let card = Color.white
     static let ink = Color(red: 31/255, green: 35/255, blue: 41/255)
     static let mutedInk = Color(red: 143/255, green: 149/255, blue: 158/255)
+    /// WCAG AA (4.83:1 on white) micro-label ink for quick-reaction "常用" (#6B7280)
+    static let quickLabelInk = Color(red: 107/255, green: 114/255, blue: 128/255)
     static let divider = Color(red: 235/255, green: 237/255, blue: 240/255)
     static let pillFill = Color(red: 232/255, green: 234/255, blue: 237/255)
     static let destructive = Color(red: 217/255, green: 48/255, blue: 37/255)
@@ -94,7 +96,7 @@ struct MessageActionSheet: View {
         HStack(spacing: 8) {
             Text("常用")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(FeishuSheetPalette.mutedInk)
+                .foregroundStyle(FeishuSheetPalette.quickLabelInk)
                 .padding(.leading, 4)
 
             ForEach(quickEmojis) { emoji in
