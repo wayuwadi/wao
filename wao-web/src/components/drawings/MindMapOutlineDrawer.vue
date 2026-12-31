@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { countNodeDescendants } from '@/utils/mindmap/layout'
 import {
   createImeGuardState,
@@ -41,11 +41,13 @@ const emit = defineEmits<{
 const editingId = ref<string | null>(null)
 const draftText = ref('')
 const editInput = ref<HTMLInputElement | null>(null)
+const searchQuery = ref('')
 const showPasteBox = ref(false)
 const pasteText = ref('')
+const pasteInput = ref<HTMLTextAreaElement | null>(null)
 const imeGuard = createImeGuardState()
 
-const rows = computed<FlatOutlineRow[]>(() => {
+const allRows = computed<FlatOutlineRow[]>(() => {
   const result: FlatOutlineRow[] = []
   const walk = (node: MindMapNodeData, depth: number, branchIndex: number) => {
     const color =
@@ -71,6 +73,12 @@ const rows = computed<FlatOutlineRow[]>(() => {
   }
   walk(props.doc.root, 0, 0)
   return result
+})
+
+const rows = computed<FlatOutlineRow[]>(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return allRows.value
+  return allRows.value.filter((row) => row.text.toLowerCase().includes(q))
 })
 
 function startInlineEdit(row: FlatOutlineRow) {
@@ -130,6 +138,19 @@ function applyPasteBox() {
   showPasteBox.value = false
 }
 
+function onPasteKeyDown(event: KeyboardEvent) {
+  if (event.isComposing) return
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault()
+    event.stopPropagation()
+    applyPasteBox()
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    showPasteBox.value = false
+  }
+}
+
 async function handlePasteButton() {
   try {
     if (navigator.clipboard?.readText) {
@@ -143,7 +164,39 @@ async function handlePasteButton() {
     // Fallback to inline paste panel when clipboard read permission is denied
   }
   showPasteBox.value = !showPasteBox.value
+  if (showPasteBox.value) {
+    void nextTick(() => pasteInput.value?.focus())
+  }
 }
+
+function handleEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+  if (editingId.value) {
+    event.preventDefault()
+    cancelInlineEdit()
+    return
+  }
+  if (showPasteBox.value) {
+    event.preventDefault()
+    showPasteBox.value = false
+    return
+  }
+  event.preventDefault()
+  emit('close')
+}
+
+function onDrawerKeyDown(event: KeyboardEvent) {
+  event.stopPropagation()
+  if (event.key === 'Escape') handleEscape(event)
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleEscape)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleEscape)
+})
 </script>
 
 <template>
@@ -151,24 +204,44 @@ async function handlePasteButton() {
     class="mm-outline-drawer"
     role="region"
     aria-label="思维导图大纲"
-    @keydown.stop
+    @keydown="onDrawerKeyDown"
     @pointerdown.stop
   >
     <header class="mm-outline-header">
       <div class="mm-outline-title">
         <i class="ri-list-check-2" aria-hidden="true" />
-        <span>轻量大纲</span>
+        <span>大纲</span>
       </div>
       <button
         type="button"
         class="mm-outline-icon-btn"
         aria-label="关闭大纲"
-        title="关闭大纲"
+        title="关闭大纲 (Esc)"
         @click="emit('close')"
       >
         <i class="ri-close-line" aria-hidden="true" />
       </button>
     </header>
+
+    <div class="mm-outline-search">
+      <i class="ri-search-line" aria-hidden="true" />
+      <input
+        v-model="searchQuery"
+        type="search"
+        class="mm-outline-search-input"
+        placeholder="筛选节点…"
+        aria-label="筛选节点"
+      />
+      <button
+        v-if="searchQuery"
+        type="button"
+        class="mm-outline-clear-btn"
+        aria-label="清空筛选"
+        @click="searchQuery = ''"
+      >
+        <i class="ri-close-circle-line" aria-hidden="true" />
+      </button>
+    </div>
 
     <div class="mm-outline-list" role="tree" aria-label="导图节点树">
       <div
@@ -231,14 +304,17 @@ async function handlePasteButton() {
           </button>
         </template>
       </div>
+      <p v-if="searchQuery.trim() && !rows.length" class="mm-outline-empty">无匹配节点</p>
     </div>
 
     <div v-if="showPasteBox" class="mm-outline-paste-panel">
       <textarea
+        ref="pasteInput"
         v-model="pasteText"
         class="mm-outline-paste-input"
         rows="4"
         placeholder="粘贴 Markdown 标题或缩进列表，例如：&#10;- 一级分支&#10;  - 子主题"
+        @keydown="onPasteKeyDown"
       />
       <div class="mm-outline-paste-actions">
         <button type="button" class="mm-outline-action-btn" @click="showPasteBox = false">取消</button>
@@ -292,7 +368,7 @@ async function handlePasteButton() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px;
+  padding: 8px 10px 8px 12px;
   border-bottom: 1px solid var(--wao-divider);
 }
 
@@ -306,7 +382,7 @@ async function handlePasteButton() {
 }
 
 .mm-outline-title i {
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-body);
 }
 
@@ -319,12 +395,56 @@ async function handlePasteButton() {
   border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   cursor: pointer;
 }
 
 .mm-outline-icon-btn:hover {
   background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.mm-outline-icon-btn:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+
+.mm-outline-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--wao-divider);
+  color: var(--wao-text-3);
+}
+
+.mm-outline-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text);
+  font-family: var(--wao-font);
+  font-size: var(--wao-font-caption);
+  outline: none;
+}
+
+.mm-outline-search-input::placeholder {
+  color: var(--wao-text-3);
+}
+
+.mm-outline-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+}
+
+.mm-outline-clear-btn:hover {
   color: var(--wao-text);
 }
 
@@ -351,11 +471,12 @@ async function handlePasteButton() {
 
 .mm-outline-row:hover {
   background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 
 .mm-outline-row.selected {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
 }
 
@@ -377,7 +498,7 @@ async function handlePasteButton() {
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   border-radius: var(--wao-radius-checkbox);
   cursor: pointer;
 }
@@ -413,7 +534,7 @@ async function handlePasteButton() {
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-sub-2);
   border: 1px solid var(--wao-line);
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1.5;
 }
@@ -426,7 +547,7 @@ async function handlePasteButton() {
   border: 0;
   border-radius: var(--wao-radius-checkbox);
   background: transparent;
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -441,7 +562,7 @@ async function handlePasteButton() {
 
 .mm-outline-edit-trigger:hover {
   background: var(--wao-bg-hover-2);
-  color: var(--wao-primary-text);
+  color: var(--wao-text);
 }
 
 .mm-outline-input {
@@ -457,6 +578,13 @@ async function handlePasteButton() {
   font-size: var(--wao-font-help);
   outline: none;
   box-shadow: var(--wao-focus-ring);
+}
+
+.mm-outline-empty {
+  margin: 16px 8px;
+  text-align: center;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
 }
 
 .mm-outline-paste-panel {
@@ -521,6 +649,11 @@ async function handlePasteButton() {
 .mm-outline-action-btn:hover {
   background: var(--wao-bg-hover);
   color: var(--wao-text);
+}
+
+.mm-outline-action-btn:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
 }
 
 .mm-outline-action-btn.primary {
