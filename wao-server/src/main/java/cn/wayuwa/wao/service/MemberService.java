@@ -46,6 +46,35 @@ public class MemberService {
         return new OrgDto(e.getId(), e.getName(), memberMapper.directory().size());
     }
 
+    /** 计算成员目录轻量强 ETag（纳入目录成员全部展示字段，确保零陈旧 304）。 */
+    public String listEtag(List<MemberDto> members) {
+        var md = ListPageSupport.sha256();
+        ListPageSupport.feed(md, "members-v1");
+        ListPageSupport.feed(md, members == null ? 0 : members.size());
+        if (members != null) {
+            for (MemberDto m : members) {
+                ListPageSupport.feed(md, m.id());
+                ListPageSupport.feed(md, m.name());
+                ListPageSupport.feed(md, m.initial());
+                ListPageSupport.feed(md, m.color());
+                ListPageSupport.feed(md, m.role());
+            }
+        }
+        return ListPageSupport.finishEtag(md);
+    }
+
+    /** 计算组织信息轻量强 ETag（纳入 id、名称及当前可见成员数）。 */
+    public String orgEtag(OrgDto org) {
+        var md = ListPageSupport.sha256();
+        ListPageSupport.feed(md, "org-v1");
+        if (org != null) {
+            ListPageSupport.feed(md, org.id());
+            ListPageSupport.feed(md, org.name());
+            ListPageSupport.feed(md, org.memberCount());
+        }
+        return ListPageSupport.finishEtag(md);
+    }
+
     private MemberDto toDto(MemberEntity e) {
         return new MemberDto(e.getId(), e.getName(), e.getInitial(), e.getColor(), e.getRole());
     }

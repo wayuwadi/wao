@@ -91,6 +91,54 @@ public class SharedChatService {
         return toDtos(found, memberId);
     }
 
+    /** 计算共享聊天列表轻量强 ETag（纳入 memberId、游标、消息/已读/表情聚合水印及成员目录，确保零陈旧 304）。 */
+    public String listEtag(String memberId, String afterId) {
+        if (StringUtils.hasText(afterId) && messages.selectById(afterId) == null) {
+            throw new BadRequestException("聊天消息游标已失效，请刷新列表");
+        }
+        String actorKey = "member:" + memberId;
+        SharedChatMessageMapper.MessageStamp msgStamp = messages.messageStamp();
+        SharedChatMessageMapper.ReadStamp readStamp = messages.readStamp(actorKey);
+        SharedChatMessageMapper.ReactionStamp reactionStamp = messages.reactionStamp(actorKey);
+        var md = ListPageSupport.sha256();
+        ListPageSupport.feed(md, "shared-chat-v1");
+        ListPageSupport.feed(md, memberId);
+        ListPageSupport.feed(md, afterId);
+        if (msgStamp != null) {
+            ListPageSupport.feed(md, msgStamp.msgCount());
+            ListPageSupport.feed(md, msgStamp.maxCreatedAt());
+            ListPageSupport.feed(md, msgStamp.maxUpdatedAt());
+            ListPageSupport.feed(md, msgStamp.maxId());
+            ListPageSupport.feed(md, msgStamp.deletedCount());
+            ListPageSupport.feed(md, msgStamp.contentLen());
+            ListPageSupport.feed(md, msgStamp.metaLen());
+        }
+        if (readStamp != null) {
+            ListPageSupport.feed(md, readStamp.totalCount());
+            ListPageSupport.feed(md, readStamp.ownCount());
+            ListPageSupport.feed(md, readStamp.maxReadAt());
+            ListPageSupport.feed(md, readStamp.maxId());
+        }
+        if (reactionStamp != null) {
+            ListPageSupport.feed(md, reactionStamp.totalCount());
+            ListPageSupport.feed(md, reactionStamp.ownCount());
+            ListPageSupport.feed(md, reactionStamp.maxCreatedAt());
+            ListPageSupport.feed(md, reactionStamp.maxId());
+            ListPageSupport.feed(md, reactionStamp.metaLen());
+        }
+        List<MemberEntity> dir = members.directory();
+        if (dir != null) {
+            for (MemberEntity m : dir) {
+                ListPageSupport.feed(md, m.getId());
+                ListPageSupport.feed(md, m.getName());
+                ListPageSupport.feed(md, m.getInitial());
+                ListPageSupport.feed(md, m.getColor());
+                ListPageSupport.feed(md, m.getRole());
+            }
+        }
+        return ListPageSupport.finishEtag(md);
+    }
+
     /** 发送文字、Markdown 图文或引用回复；仅写入 WAO 消息流。 */
     public SharedChatMessageDto create(String memberId, CreateSharedChatMessageRequest request) {
         requireMember(memberId);
@@ -146,6 +194,9 @@ public class SharedChatService {
         if (content.isEmpty() && !StringUtils.hasText(entity.getImageId())) throw new BadRequestException("消息不能为空");
         if (content.equals(entity.getContent())) return toDtos(List.of(entity), memberId).get(0);
         LocalDateTime now = LocalDateTime.now();
+        if (entity.getUpdatedAt() != null && !now.isAfter(entity.getUpdatedAt())) {
+            now = entity.getUpdatedAt().plusNanos(1_000L);
+        }
         if (messages.editContent(id, memberId, content, request.expectedContent(), now) != 1) {
             throw new ConflictException("消息已在其它窗口修改，请核对最新消息后重试；本机草稿已保留");
         }

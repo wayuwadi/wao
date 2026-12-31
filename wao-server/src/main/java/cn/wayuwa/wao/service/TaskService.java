@@ -116,6 +116,58 @@ public class TaskService {
                 .toList());
     }
 
+    /** 区分真实服务实例与仅 stub list() 的历史单测 mock。 */
+    boolean supportsLightweightQueries() {
+        return true;
+    }
+
+    /** 仅查询当前成员可见的任务标量 id，绝不读取 detail_json/description LOB 列。 */
+    public Set<String> visibleTaskIds(String memberId) {
+        Set<String> visibleProjectIds = projects.visibleProjectIds(memberId);
+        Set<String> sharedIds = sharedTaskIds(memberId);
+        QueryWrapper<TaskEntity> scope = listScope(memberId, visibleProjectIds, sharedIds, true, null)
+                .select("id");
+        return taskMapper.selectList(scope).stream()
+                .map(TaskEntity::getId)
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /** 按指定候选 id 批量加载当前成员可见任务，避免 TodoDayService 全表拉取与解析 detail_json。 */
+    public java.util.Map<String, TaskDto> visibleTasksByIds(String memberId, java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return java.util.Map.of();
+        List<String> distinctIds = ids.stream().filter(StringUtils::hasText).distinct().toList();
+        if (distinctIds.isEmpty()) return java.util.Map.of();
+        Set<String> visibleProjectIds = projects.visibleProjectIds(memberId);
+        Set<String> sharedIds = sharedTaskIds(memberId);
+        QueryWrapper<TaskEntity> scope = listScope(memberId, visibleProjectIds, sharedIds, true, null)
+                .in("id", distinctIds);
+        List<TaskEntity> entities = orderChildEntities(taskMapper.selectList(scope));
+        if (entities.isEmpty()) return java.util.Map.of();
+        List<String> inboxIds = entities.stream()
+                .filter(e -> !StringUtils.hasText(e.getProjectId()))
+                .map(TaskEntity::getId)
+                .toList();
+        var sharedByTask = sharedMembersByTaskIds(inboxIds);
+        List<TaskDto> attached = numbers.attach(entities.stream()
+                .map(e -> {
+                    TaskDto dto = rawDto(e);
+                    List<String> shared = sharedByTask.get(e.getId());
+                    return shared == null || shared.isEmpty() ? dto : dto.withSharedMembers(shared);
+                })
+                .toList());
+        java.util.Map<String, TaskDto> out = new java.util.LinkedHashMap<>();
+        for (TaskDto dto : attached) out.put(dto.id(), dto);
+        return out;
+    }
+
+    /** 计算当前成员任务的轻量同步水印（纯标量列，绝不读取 detail_json），供 MacSync.fingerprints() 使用。 */
+    public String syncWatermark(String memberId) {
+        String etag = listEtag(memberId, true, null, "");
+        return etag.length() >= 2 && etag.startsWith("\"") && etag.endsWith("\"")
+                ? etag.substring(1, etag.length() - 1)
+                : etag;
+    }
+
     /**
      * 计算任务列表轻量强 ETag（绝不读取 {@code detail_json}/{@code description} LOB 列）。
      *

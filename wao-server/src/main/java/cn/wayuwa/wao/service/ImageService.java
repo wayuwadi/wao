@@ -248,10 +248,48 @@ public class ImageService {
 
     /** 列出当前成员可见的全局/项目图片；项目列表不混入历史演示条目。 */
     public List<ImageItemDto> list(Set<String> visibleProjectIds, String projectId) {
+        return list(visibleProjectIds, projectId, null, null);
+    }
+
+    /** 列出当前成员可见的全局/项目图片，支持向后兼容可选 limit/offset 分页。 */
+    public List<ImageItemDto> list(Set<String> visibleProjectIds, String projectId, Integer limit, Integer offset) {
+        ListPageSupport.validate(limit, offset);
         List<ImageItemDto> out = new ArrayList<>(visibleMetadata(mapper.listVisibleMeta(visibleProjectIds, projectId)).stream()
                 .map(this::toDto).toList());
         if (projectId == null) content.images().forEach(node -> out.add(fromSeed(node)));
-        return out;
+        return ListPageSupport.slice(out, limit, offset);
+    }
+
+    /** 计算图床列表轻量强 ETag（绝不读取二进制正文，纳入成员、可见项目、隐藏资产、过滤/分页参数与标量元数据）。 */
+    public String listEtag(String memberId, Set<String> visibleProjectIds, String projectId, Integer limit, Integer offset) {
+        ListPageSupport.validate(limit, offset);
+        List<ImageBlobEntity> visible = visibleMetadata(mapper.listVisibleMeta(visibleProjectIds, projectId));
+        var md = ListPageSupport.sha256();
+        ListPageSupport.feed(md, "images-v1");
+        ListPageSupport.feed(md, memberId);
+        ListPageSupport.feed(md, projectId);
+        ListPageSupport.feed(md, limit);
+        ListPageSupport.feed(md, offset);
+        if (visibleProjectIds != null) {
+            for (String pid : visibleProjectIds.stream().sorted().toList()) ListPageSupport.feed(md, "p:" + pid);
+        }
+        ListPageSupport.feed(md, visible.size());
+        for (ImageBlobEntity e : visible) {
+            ListPageSupport.feed(md, e.getId());
+            ListPageSupport.feed(md, e.getName());
+            ListPageSupport.feed(md, e.getContentType());
+            ListPageSupport.feed(md, e.getByteSize());
+            ListPageSupport.feed(md, e.getSource());
+            ListPageSupport.feed(md, e.getProjectId());
+            ListPageSupport.feed(md, e.getContentHash());
+            ListPageSupport.feed(md, e.getCreatedAt());
+        }
+        if (projectId == null) {
+            var seeds = content.images();
+            ListPageSupport.feed(md, "seeds:" + seeds.size());
+            seeds.forEach(node -> ListPageSupport.feed(md, text(node, "url")));
+        }
+        return ListPageSupport.finishEtag(md);
     }
 
     /**

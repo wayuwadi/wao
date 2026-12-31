@@ -257,19 +257,17 @@ public class VoiceRecordingService {
     // ---------------- 录音纪要 CRUD ----------------
 
     public List<VoiceRecordingSummaryDto> listRecordings(String memberId, String folderId, String keyword) {
-        boolean uncategorizedOnly = "uncategorized".equalsIgnoreCase(folderId) || "__uncategorized__".equalsIgnoreCase(folderId);
-        String resolvedFolderId = null;
-        if (!uncategorizedOnly && StringUtils.hasText(folderId) && !"all".equalsIgnoreCase(folderId)) {
-            requireOwnedFolder(memberId, folderId.trim());
-            resolvedFolderId = folderId.trim();
-        }
-        String keywordPattern = null;
-        if (StringUtils.hasText(keyword)) {
-            String trimmed = keyword.trim().toLowerCase(Locale.ROOT);
-            if (trimmed.length() > 120) trimmed = trimmed.substring(0, 120);
-            keywordPattern = "%" + trimmed + "%";
-        }
-        return recordingMapper.listSummaries(memberId, uncategorizedOnly, resolvedFolderId, keywordPattern)
+        return listRecordings(memberId, folderId, keyword, null, null);
+    }
+
+    /** 列出当前成员的录音纪要摘要，支持向后兼容可选 limit/offset 分页。 */
+    public List<VoiceRecordingSummaryDto> listRecordings(
+            String memberId, String folderId, String keyword, Integer limit, Integer offset) {
+        ListPageSupport.validate(limit, offset);
+        ListFilter filter = resolveListFilter(memberId, folderId, keyword);
+        List<VoiceRecordingMapper.ListRow> rows = recordingMapper.listSummaries(
+                memberId, filter.uncategorizedOnly(), filter.resolvedFolderId(), filter.keywordPattern());
+        return ListPageSupport.slice(rows, limit, offset)
                 .stream()
                 .map(row -> new VoiceRecordingSummaryDto(
                         row.id(),
@@ -289,6 +287,61 @@ public class VoiceRecordingService {
                         row.createdAt(),
                         row.updatedAt()))
                 .toList();
+    }
+
+    /** 计算录音纪要列表轻量强 ETag（不截取转写正文，纳入成员、文件夹、关键词、分页参数及行标量水印）。 */
+    public String listRecordingsEtag(
+            String memberId, String folderId, String keyword, Integer limit, Integer offset) {
+        ListPageSupport.validate(limit, offset);
+        ListFilter filter = resolveListFilter(memberId, folderId, keyword);
+        List<VoiceRecordingMapper.StampRow> rows = recordingMapper.listStampRows(
+                memberId, filter.uncategorizedOnly(), filter.resolvedFolderId(), filter.keywordPattern());
+        List<VoiceRecordingMapper.StampRow> page = ListPageSupport.slice(rows, limit, offset);
+        var md = ListPageSupport.sha256();
+        ListPageSupport.feed(md, "voice-recordings-v1");
+        ListPageSupport.feed(md, memberId);
+        ListPageSupport.feed(md, folderId);
+        ListPageSupport.feed(md, keyword);
+        ListPageSupport.feed(md, limit);
+        ListPageSupport.feed(md, offset);
+        ListPageSupport.feed(md, rows == null ? 0 : rows.size());
+        for (VoiceRecordingMapper.StampRow row : page) {
+            ListPageSupport.feed(md, row.id());
+            ListPageSupport.feed(md, row.folderId());
+            ListPageSupport.feed(md, row.source());
+            ListPageSupport.feed(md, row.externalVoiceId());
+            ListPageSupport.feed(md, row.externalVersion());
+            ListPageSupport.feed(md, row.title());
+            ListPageSupport.feed(md, row.recordedAt());
+            ListPageSupport.feed(md, row.durationMs());
+            ListPageSupport.feed(md, row.hasRawHtml());
+            ListPageSupport.feed(md, row.hasAnalysis());
+            ListPageSupport.feed(md, row.userEdited());
+            ListPageSupport.feed(md, row.waoTemplateId());
+            ListPageSupport.feed(md, row.archivedDocId());
+            ListPageSupport.feed(md, row.createdAt());
+            ListPageSupport.feed(md, row.updatedAt());
+            ListPageSupport.feed(md, row.transcriptLen());
+        }
+        return ListPageSupport.finishEtag(md);
+    }
+
+    private record ListFilter(boolean uncategorizedOnly, String resolvedFolderId, String keywordPattern) { }
+
+    private ListFilter resolveListFilter(String memberId, String folderId, String keyword) {
+        boolean uncategorizedOnly = "uncategorized".equalsIgnoreCase(folderId) || "__uncategorized__".equalsIgnoreCase(folderId);
+        String resolvedFolderId = null;
+        if (!uncategorizedOnly && StringUtils.hasText(folderId) && !"all".equalsIgnoreCase(folderId)) {
+            requireOwnedFolder(memberId, folderId.trim());
+            resolvedFolderId = folderId.trim();
+        }
+        String keywordPattern = null;
+        if (StringUtils.hasText(keyword)) {
+            String trimmed = keyword.trim().toLowerCase(Locale.ROOT);
+            if (trimmed.length() > 120) trimmed = trimmed.substring(0, 120);
+            keywordPattern = "%" + trimmed + "%";
+        }
+        return new ListFilter(uncategorizedOnly, resolvedFolderId, keywordPattern);
     }
 
     public VoiceRecordingDetailDto getRecording(String memberId, String id) {

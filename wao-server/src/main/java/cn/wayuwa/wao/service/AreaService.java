@@ -26,4 +26,19 @@ public class AreaService {
                 .map(e -> new AreaDto(e.getId(), e.getName(), e.getColor()))
                 .toList();
     }
+
+    /** 计算人生领域列表轻量强 ETag（纳入全部领域 id/name/color）。 */
+    public String listEtag(List<AreaDto> areas) {
+        var md = ListPageSupport.sha256();
+        ListPageSupport.feed(md, "areas-v1");
+        ListPageSupport.feed(md, areas == null ? 0 : areas.size());
+        if (areas != null) {
+            for (AreaDto a : areas) {
+                ListPageSupport.feed(md, a.id());
+                ListPageSupport.feed(md, a.name());
+                ListPageSupport.feed(md, a.color());
+            }
+        }
+        return ListPageSupport.finishEtag(md);
+    }
 }

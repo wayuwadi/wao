@@ -14,6 +14,10 @@ import cn.wayuwa.wao.service.DrawingFileService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.util.List;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -41,8 +45,26 @@ public class DrawingFileController {
     }
 
     @GetMapping
-    public ApiResponse<List<DrawingFileSummaryDto>> list(HttpServletRequest http) {
-        return ApiResponse.ok(drawings.list(member(http)));
+    public ResponseEntity<ApiResponse<List<DrawingFileSummaryDto>>> list(
+            @RequestParam(required = false) Integer limit,
+            @RequestParam(required = false) Integer offset,
+            HttpServletRequest http) {
+        String memberId = member(http);
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = http.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = drawings.listEtag(memberId, limit, offset);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        List<DrawingFileSummaryDto> body = (limit == null && offset == null)
+                ? drawings.list(memberId)
+                : drawings.list(memberId, limit, offset);
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(body));
     }
 
     @PostMapping

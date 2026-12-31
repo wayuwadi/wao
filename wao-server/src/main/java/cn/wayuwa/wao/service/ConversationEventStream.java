@@ -5,18 +5,25 @@ import cn.wayuwa.wao.mapper.ConversationMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,7 +42,10 @@ public class ConversationEventStream {
     private static final Logger log = LoggerFactory.getLogger(ConversationEventStream.class);
     public static final long DEFAULT_TIMEOUT_MS = 1_800_000L;
     private static final int MAX_CONNECTIONS_PER_MEMBER = 12;
+    static final int DEFAULT_DISPATCH_QUEUE_CAPACITY = 2048;
     private final long timeoutMs;
+    private final ExecutorService dispatchExecutor;
+    private final boolean ownsDispatchExecutor;
     private final ConcurrentHashMap<String, Set<SseEmitter>> clients = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<SseEmitter, EmitterMeta> emitterMeta = new ConcurrentHashMap<>();
     private final ConversationConversionMapper conversions;
@@ -57,27 +67,65 @@ public class ConversationEventStream {
     private record EmitterMeta(String member, String connectionId, AtomicBoolean notified) {}
 
     public ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json) {
-        this(conversions, json, DEFAULT_TIMEOUT_MS);
+        this(conversions, json, DEFAULT_TIMEOUT_MS, false);
+    }
+
+    public ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json, long timeoutMs) {
+        this(conversions, json, timeoutMs, false);
     }
 
     @Autowired
     public ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json,
-            @Value("${wao.sse.timeout-ms:1800000}") long timeoutMs) {
+            @Value("${wao.sse.timeout-ms:1800000}") long timeoutMs,
+            @Value("${wao.sse.async-dispatch:true}") boolean asyncDispatch) {
+        this(conversions, json, timeoutMs, asyncDispatch ? createBoundedDispatchExecutor(DEFAULT_DISPATCH_QUEUE_CAPACITY) : null, asyncDispatch);
+    }
+
+    ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json,
+            long timeoutMs, ExecutorService dispatchExecutor) {
+        this(conversions, json, timeoutMs, dispatchExecutor, false);
+    }
+
+    private ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json,
+            long timeoutMs, ExecutorService dispatchExecutor, boolean ownsDispatchExecutor) {
         this.conversions = conversions;
         this.json = json;
         this.timeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
+        this.dispatchExecutor = dispatchExecutor;
+        this.ownsDispatchExecutor = ownsDispatchExecutor;
         heartbeat.scheduleWithFixedDelay(this::heartbeat, 15, 15, TimeUnit.SECONDS);
     }
 
     ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json,
             ConversationMapper conversationMapper, ConversationPresence presence) {
-        this(conversions, json, DEFAULT_TIMEOUT_MS);
+        this(conversions, json, DEFAULT_TIMEOUT_MS, false);
         this.conversationMapper = conversationMapper;
         this.presenceProvider = presence == null ? null : new SimpleObjectProvider<>(presence);
     }
 
+    private static ExecutorService createBoundedDispatchExecutor(int queueCapacity) {
+        AtomicInteger seq = new AtomicInteger(1);
+        return new ThreadPoolExecutor(
+                2,
+                4,
+                60L,
+                TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(Math.max(16, queueCapacity)),
+                r -> {
+                    Thread thread = new Thread(r, "conversation-sse-dispatch-" + seq.getAndIncrement());
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                (task, executor) -> log.warn("Conversation SSE async dispatch queue full ({}), dropping event to protect HTTP thread",
+                        queueCapacity));
+    }
+
     public long timeoutMs() {
         return timeoutMs;
+    }
+
+    boolean isAsyncDispatchEnabled() {
+        return dispatchExecutor != null;
     }
 
     private static final class SimpleObjectProvider<T> implements ObjectProvider<T> {
@@ -96,6 +144,9 @@ public class ConversationEventStream {
     @PreDestroy
     public void close() {
         heartbeat.shutdownNow();
+        if (ownsDispatchExecutor && dispatchExecutor != null) {
+            dispatchExecutor.shutdownNow();
+        }
         clients.values().forEach(group -> group.forEach(ConversationEventStream::completeQuietly));
         clients.clear();
         emitterMeta.clear();
@@ -163,7 +214,7 @@ public class ConversationEventStream {
             Set<SseEmitter> group = clients.get(peer);
             if (group == null || group.isEmpty()) continue;
             for (SseEmitter emitter : group) {
-                send(peer, emitter, "presence_changed", payload);
+                dispatchSend(peer, emitter, "presence_changed", payload);
             }
         }
     }
@@ -183,7 +234,7 @@ public class ConversationEventStream {
             Set<SseEmitter> group = clients.get(member);
             if (group == null || group.isEmpty()) continue;
             for (SseEmitter emitter : group) {
-                send(member, emitter, "conversion_changed", payload);
+                dispatchSend(member, emitter, "conversion_changed", payload);
             }
         }
     }
@@ -201,7 +252,7 @@ public class ConversationEventStream {
             Set<SseEmitter> group = clients.get(member);
             if (group == null || group.isEmpty()) continue;
             for (SseEmitter emitter : group) {
-                send(member, emitter, "message_updated", payload);
+                dispatchSend(member, emitter, "message_updated", payload);
             }
         }
     }
@@ -216,43 +267,72 @@ public class ConversationEventStream {
                 : conversions.eligibleRecipients(event.roomId(), event.rootSeq());
         if (recipients == null || recipients.isEmpty()) return;
 
+        // 先过滤本节点有活跃 SSE 连接的接收方；无人在线时立即返回，避免无谓查库。
+        List<String> onlineRecipients = new ArrayList<>(recipients.size());
+        Map<String, Set<SseEmitter>> onlineGroups = new LinkedHashMap<>();
+        for (String member : recipients) {
+            Set<SseEmitter> group = clients.get(member);
+            if (group != null && !group.isEmpty()) {
+                onlineRecipients.add(member);
+                onlineGroups.put(member, group);
+            }
+        }
+        if (onlineRecipients.isEmpty()) return;
+
         ConversationService convService = conversationServiceProvider == null
                 ? null : conversationServiceProvider.getIfAvailable();
         ChatAskAiService askService = chatAskAiServiceProvider == null
                 ? null : chatAskAiServiceProvider.getIfAvailable();
 
-        for (String member : recipients) {
-            Set<SseEmitter> group = clients.get(member);
+        // messageBySeq 与 askService.hydrateForPage 按 (roomId, messageSeq) 只查一次。
+        ConversationMapper.Message sharedMessage = null;
+        cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto sharedAiAsk = null;
+        if (event.messageSeq() != null && event.messageSeq() > 0 && conversationMapper != null) {
+            String probeMember = onlineRecipients.get(0);
+            sharedMessage = conversationMapper.messageBySeq(event.roomId(), probeMember, event.messageSeq());
+            if (sharedMessage != null && askService != null
+                    && ("bot:" + ChatAskAiService.BOT_ID).equals(sharedMessage.senderId())) {
+                List<cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto> hydrated =
+                        askService.hydrateForPage(probeMember, event.roomId(), List.of(sharedMessage.seq()));
+                if (hydrated != null && !hydrated.isEmpty()) {
+                    sharedAiAsk = hydrated.get(0);
+                }
+            }
+        }
+
+        // computeThreadSummary 与序列化载荷按相同 joinedSeq 分组缓存复用。
+        Map<Long, String> summaryPayloadByJoinedSeq = new HashMap<>();
+        Map<String, String> msgPayloadCache = new HashMap<>();
+
+        for (String member : onlineRecipients) {
+            Set<SseEmitter> group = onlineGroups.get(member);
             if (group == null || group.isEmpty()) continue;
 
             ConversationMapper.Access access = conversationMapper == null
                     ? null : conversationMapper.access(event.roomId(), member);
             long joinedSeq = access == null ? 0L : access.joinedSeq();
 
-            if (event.messageSeq() != null && event.messageSeq() > 0 && conversationMapper != null) {
-                ConversationMapper.Message message =
-                        conversationMapper.messageBySeq(event.roomId(), member, event.messageSeq());
-                if (message != null) {
-                    cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto aiAsk = null;
-                    if (askService != null && ("bot:" + ChatAskAiService.BOT_ID).equals(message.senderId())) {
-                        List<cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto> hydrated =
-                                askService.hydrateForPage(member, event.roomId(), List.of(message.seq()));
-                        if (hydrated != null && !hydrated.isEmpty()) {
-                            aiAsk = hydrated.get(0);
-                        }
-                    }
-                    String msgPayload = encodeThreadMessagePayload(event, message, aiAsk);
-                    for (SseEmitter emitter : group) {
-                        send(member, emitter, "thread_message", msgPayload);
-                    }
+            if (sharedMessage != null) {
+                boolean showNonce = sharedMessage.nonce() != null && member.equals(sharedMessage.senderId());
+                cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto recipientAiAsk =
+                        aiAskForRecipient(sharedAiAsk, member, access);
+                boolean canCancel = recipientAiAsk != null && recipientAiAsk.canCancel();
+                String cacheKey = showNonce + ":" + canCancel;
+                ConversationMapper.Message msg = showNonce ? sharedMessage : stripNonce(sharedMessage);
+                String msgPayload = msgPayloadCache.computeIfAbsent(cacheKey,
+                        ignored -> encodeThreadMessagePayload(event, msg, recipientAiAsk));
+                for (SseEmitter emitter : group) {
+                    dispatchSend(member, emitter, "thread_message", msgPayload);
                 }
             }
 
-            cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary summary = convService == null
-                    ? null : convService.computeThreadSummary(event.roomId(), joinedSeq, event.rootSeq());
-            String summaryPayload = encodeThreadSummaryPayload(event, summary);
+            String summaryPayload = summaryPayloadByJoinedSeq.computeIfAbsent(joinedSeq, js -> {
+                cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary summary = convService == null
+                        ? null : convService.computeThreadSummary(event.roomId(), js, event.rootSeq());
+                return encodeThreadSummaryPayload(event, summary);
+            });
             for (SseEmitter emitter : group) {
-                send(member, emitter, "thread_summary", summaryPayload);
+                dispatchSend(member, emitter, "thread_summary", summaryPayload);
             }
         }
     }
@@ -264,7 +344,7 @@ public class ConversationEventStream {
         if (group == null || group.isEmpty()) return;
         String payload = encodeOrcaDispatchPayload(event);
         for (SseEmitter emitter : group) {
-            send(event.memberId(), emitter, "orca_dispatch_queued", payload);
+            dispatchSend(event.memberId(), emitter, "orca_dispatch_queued", payload);
         }
     }
 
@@ -288,7 +368,7 @@ public class ConversationEventStream {
             payload = "{\"runId\":\"" + event.runId() + "\",\"status\":\"" + event.status() + "\"}";
         }
         for (SseEmitter emitter : group) {
-            send(event.memberId(), emitter, "auto_evolve_updated", payload);
+            dispatchSend(event.memberId(), emitter, "auto_evolve_updated", payload);
         }
     }
 
@@ -312,7 +392,7 @@ public class ConversationEventStream {
         }
         int delivered = 0;
         for (SseEmitter emitter : group) {
-            send(member, emitter, "direct-media", payload);
+            dispatchSend(member, emitter, "direct-media", payload);
             delivered++;
         }
         return delivered;
@@ -338,7 +418,7 @@ public class ConversationEventStream {
         }
         int delivered = 0;
         for (SseEmitter emitter : group) {
-            send(member, emitter, "typing", encoded);
+            dispatchSend(member, emitter, "typing", encoded);
             delivered++;
         }
         return delivered;
@@ -348,7 +428,7 @@ public class ConversationEventStream {
         try {
             clients.forEach((member, group) -> {
                 for (SseEmitter emitter : group) {
-                    send(member, emitter, "heartbeat", "ok");
+                    dispatchSend(member, emitter, "heartbeat", "ok");
                 }
             });
         } catch (RuntimeException ex) {
@@ -468,6 +548,47 @@ public class ConversationEventStream {
             return json.writeValueAsString(body);
         } catch (Exception ex) {
             return "{\"dispatchId\":\"" + event.dispatchId() + "\"}";
+        }
+    }
+
+    private static ConversationMapper.Message stripNonce(ConversationMapper.Message message) {
+        if (message == null || message.nonce() == null) return message;
+        return new ConversationMapper.Message(
+                message.seq(), message.senderId(), message.author(), message.body(),
+                message.replySeq(), message.quote(), message.fileName(), message.mediaType(),
+                message.createdAt(), message.revision(), message.recalled(), null,
+                message.richBody(), message.quoteAuthor(), message.quoteFileName(),
+                message.quoteMediaType(), message.urgent(), message.taskCommentMention(),
+                message.nextAttachmentIdx(), message.quoteFileIdx(), message.metaJson(),
+                message.quoteDeleted(), message.threadRootSeq(), message.threadSummary());
+    }
+
+    private static cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto aiAskForRecipient(
+            cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto base,
+            String member,
+            ConversationMapper.Access access) {
+        if (base == null) return null;
+        boolean active = "queued".equals(base.status()) || "running".equals(base.status());
+        boolean manager = access != null && (member.equals(access.ownerId()) || access.groupAdmin());
+        boolean canCancel = active && (member.equals(base.requesterId()) || manager);
+        if (canCancel == base.canCancel()) return base;
+        return new cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto(
+                base.id(), base.targetSeq(), base.answerSeq(), base.requesterId(), base.requesterName(),
+                base.status(), base.webSearch(), base.modelLabel(), base.errorMessage(), base.attemptCount(),
+                base.canRetry(), canCancel, base.updatedAt(), base.requestedModel(), base.usedAgent(),
+                base.usedModel(), base.usedModelLabel(), base.fallbackTriggered(), base.fallbackReason(),
+                base.fallbackNotice());
+    }
+
+    private void dispatchSend(String member, SseEmitter emitter, String event, String data) {
+        if (dispatchExecutor == null) {
+            send(member, emitter, event, data);
+            return;
+        }
+        try {
+            dispatchExecutor.execute(() -> send(member, emitter, event, data));
+        } catch (RejectedExecutionException ex) {
+            log.warn("Conversation SSE async dispatch rejected for {} ({}): {}", member, event, ex.getMessage());
         }
     }
 

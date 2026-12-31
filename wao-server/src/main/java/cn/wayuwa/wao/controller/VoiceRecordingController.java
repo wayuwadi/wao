@@ -21,6 +21,10 @@ import cn.wayuwa.wao.dto.VoiceRecordingDtos.VoiceRecordingSyncResponse;
 import cn.wayuwa.wao.service.VoiceRecordingService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -77,11 +81,28 @@ public class VoiceRecordingController {
     }
 
     @GetMapping
-    public ApiResponse<List<VoiceRecordingSummaryDto>> list(
+    public ResponseEntity<ApiResponse<List<VoiceRecordingSummaryDto>>> list(
             @RequestParam(required = false) String folderId,
             @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) Integer limit,
+            @RequestParam(required = false) Integer offset,
             HttpServletRequest http) {
-        return ApiResponse.ok(service.listRecordings(requireMember(http), folderId, keyword));
+        String memberId = requireMember(http);
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = http.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = service.listRecordingsEtag(memberId, folderId, keyword, limit, offset);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        List<VoiceRecordingSummaryDto> body = (limit == null && offset == null)
+                ? service.listRecordings(memberId, folderId, keyword)
+                : service.listRecordings(memberId, folderId, keyword, limit, offset);
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(body));
     }
 
     @PostMapping

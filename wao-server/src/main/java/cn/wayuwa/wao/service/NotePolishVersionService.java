@@ -37,10 +37,51 @@ public class NotePolishVersionService {
     }
 
     public record ReadingVersion(String docId,Integer sourceRev,String polishedMarkdown){}
-    /** 只返回仍有效的阅读结果与当前版本，不全量传输私人来源正文。 */
+    /** 只返回仍有效的阅读结果与当前版本，单条 JOIN doc SQL 完成，不再循环调用 knowledge.getDoc()。 */
     public List<ReadingVersion> reading(String member){
         if(member==null)throw new cn.wayuwa.wao.common.UnauthorizedException("请先登录");
-        return versions.listOwned(member).stream().map(v->{DocDto doc=knowledge.getDoc(v.docId());return doc.content()!=null&&Objects.equals(v.sourceMarkdown(),doc.content().markdown())?new ReadingVersion(v.docId(),doc.rev(),v.polishedMarkdown()):null;}).filter(Objects::nonNull).toList();
+        return versions.listOwnedForReading(member).stream()
+                .filter(row -> Boolean.TRUE.equals(row.hasContent())
+                        && Objects.equals(row.sourceMarkdown(), row.contentMarkdown() == null ? "" : row.contentMarkdown()))
+                .map(row -> new ReadingVersion(row.docId(), row.rev() == null ? 1 : row.rev(), row.polishedMarkdown()))
+                .toList();
+    }
+
+    /** 计算小记润色版列表与阅读版接口的轻量强 ETag（纳入 memberId、polish 行数/更新时间及关联 doc.rev/updated_at/deleted_at）。 */
+    public String listEtag(String memberId, boolean readingVariant) {
+        if (memberId == null) throw new cn.wayuwa.wao.common.UnauthorizedException("请先登录");
+        List<NotePolishVersionMapper.StampRow> rows = versions.listStampRows(memberId);
+        try {
+            var md = java.security.MessageDigest.getInstance("SHA-256");
+            feed(md, readingVariant ? "note-polish-reading-v1" : "note-polish-list-v1");
+            feed(md, memberId);
+            feed(md, Integer.toString(rows == null ? 0 : rows.size()));
+            if (rows != null) {
+                for (NotePolishVersionMapper.StampRow row : rows) {
+                    feed(md, row.docId());
+                    feed(md, row.polishUpdatedAt() == null ? "" : row.polishUpdatedAt().toString());
+                    feed(md, Integer.toString(row.sourceLen()));
+                    feed(md, Integer.toString(row.polishedLen()));
+                    feed(md, row.kbId());
+                    feed(md, row.authorId());
+                    feed(md, row.docRev() == null ? "" : row.docRev().toString());
+                    feed(md, row.docUpdatedAt() == null ? "" : row.docUpdatedAt().toString());
+                    feed(md, row.docDeletedAt() == null ? "" : row.docDeletedAt().toString());
+                    feed(md, Boolean.toString(Boolean.TRUE.equals(row.hasContent())));
+                    feed(md, Integer.toString(row.docMarkdownLen()));
+                }
+            }
+            return "\"" + java.util.HexFormat.of().formatHex(md.digest()).substring(0, 32) + "\"";
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    private static void feed(java.security.MessageDigest md, String value) {
+        if (value != null && !value.isEmpty()) {
+            md.update(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        md.update((byte) 0x1f);
     }
     /** 只有源正文仍与已保存文档一致时才接受 AI 结果，重复提交相同结果可安全覆盖。 */
     @Transactional

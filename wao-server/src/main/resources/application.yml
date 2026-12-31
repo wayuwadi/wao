@@ -88,6 +88,7 @@ mybatis-plus:
 wao:
   sse:
     timeout-ms: ${WAO_SSE_TIMEOUT_MS:1800000}
+    async-dispatch: ${WAO_SSE_ASYNC_DISPATCH:true}
   apns:
     environment: ${WAO_APNS_ENVIRONMENT:}
     team: ${WAO_APNS_TEAM:}
