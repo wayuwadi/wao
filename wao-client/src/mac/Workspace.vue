@@ -235,7 +235,7 @@ async function clearMediaCache() {
 async function evictMedia(paths: string[]) {
   if (!paths.length || !isTauri() || !session.value) return;
   await call("media_cache_evict", { paths }).catch(() => {});
-  void refreshMediaStats();
+  if (settings.value) void refreshMediaStats();
 }
 const recovery = ref(""),
   restoreKey = ref(""),
@@ -471,7 +471,7 @@ watch(settings, open => {
     stopShortcutRecord();
     return;
   }
-  void refreshScreenshotPermissions();
+  void refreshScreenshotPermissions(true);
   void refreshMediaStats();
   void refreshDesktopHealth();
   if (!shotPreferences.value) void invoke<ShotPreferences>("screenshot_preferences")
@@ -485,14 +485,27 @@ async function manageShots(action: string) {
   managingShots.value = true;
   try {
     await invoke("screenshot_manage", { action });
-    await refreshScreenshotPermissions();
+    await refreshScreenshotPermissions(true);
     screenshotStatusMsg.value = "已更新";
   } catch (err) {
     screenshotStatusMsg.value = String(err);
   } finally { managingShots.value = false; }
 }
-async function refreshScreenshotPermissions() {
+const SCREENSHOT_PERM_FOCUS_COOLDOWN_MS = 30_000;
+let lastScreenshotPermCheckAt = 0;
+async function refreshScreenshotPermissions(force = false) {
   if (!isTauri()) return;
+  if (
+    !force &&
+    lastScreenshotPermCheckAt > 0 &&
+    Date.now() - lastScreenshotPermCheckAt < SCREENSHOT_PERM_FOCUS_COOLDOWN_MS &&
+    !settings.value &&
+    !awaitingLookupPermission.value &&
+    screenshotPerms.value
+  ) {
+    return;
+  }
+  lastScreenshotPermCheckAt = Date.now();
   try {
     const current = session.value;
     const permissions = await getDesktopScreenshotPermissions();
@@ -691,16 +704,46 @@ function replaceHydratedRow(row: Row) {
   rows.value = next;
 }
 
+let searchDocsCache: Record<string, unknown>[] | null = null;
+let searchDocsInFlight: Promise<Record<string, unknown>[] | null> | null = null;
+
+function invalidateSearchDocsCache() {
+  searchDocsCache = null;
+  searchDocsInFlight = null;
+}
+
 async function readSearchDocs(): Promise<Record<string, unknown>[] | null> {
   if (!session.value || !isTauri()) return null;
+  if (searchDocsCache !== null) {
+    return searchDocsCache.map((d) => ({ ...d }));
+  }
+  if (searchDocsInFlight) {
+    const shared = await searchDocsInFlight;
+    return shared ? shared.map((d) => ({ ...d })) : null;
+  }
   const run = generation;
-  const docs = await call<Record<string, unknown>[]>("search_docs_snapshot");
-  if (run !== generation || !Array.isArray(docs)) return null;
-  return docs;
+  const promise = (async () => {
+    const docs = await call<Record<string, unknown>[]>("search_docs_snapshot");
+    if (run !== generation || !Array.isArray(docs)) return null;
+    searchDocsCache = docs;
+    return docs;
+  })();
+  searchDocsInFlight = promise;
+  try {
+    const result = await promise;
+    return result ? result.map((d) => ({ ...d })) : null;
+  } finally {
+    if (searchDocsInFlight === promise) {
+      searchDocsInFlight = null;
+    }
+  }
 }
 
 function store(batch: Row[]) {
   if (!batch.length) return writes;
+  if (batch.some((r) => r.purge || r.value.kind === "doc" || r.value.kind === "note")) {
+    invalidateSearchDocsCache();
+  }
   const run = generation;
   const snapshots = clone(batch);
   const byKey = new Map(batch.map((r) => [r.key, r]));
@@ -992,6 +1035,8 @@ async function open(args: object) {
     offline.value = localFirst.value ? !navigator.onLine : !s.online;
     rows.value = [];
     hydratedRowCache.clear();
+    invalidateSearchDocsCache();
+    lastScreenshotPermCheckAt = 0;
     preview.value = [];
     backups.value = [];
     recovery.value = "";
@@ -1087,6 +1132,8 @@ async function lock() {
   drawingGroups = undefined;
   domainStore.reset();
   hydratedRowCache.clear();
+  invalidateSearchDocsCache();
+  lastScreenshotPermCheckAt = 0;
   clearNotifyWorkspace();
   connectBlockedUntil = 0;
   mediaCacheStats.value = { count: 0, totalBytes: 0, diskBytes: 0 };
@@ -1919,7 +1966,7 @@ async function sync(trigger: SyncTrigger = "write") {
     lastSyncAt = seconds();
     nowTick.value = lastSyncAt;
     message.value = "上次同步 " + new Date().toLocaleTimeString();
-    void refreshMediaStats();
+    if (settings.value) void refreshMediaStats();
   } catch (e) {
     if (run === generation) {
       offline.value =
@@ -3484,6 +3531,9 @@ onMounted(() => {
       (r) => r.deadline && r.deadline <= nowSec,
     );
     if (expired.length) {
+      if (expired.some((r) => r.value.kind === "doc" || r.value.kind === "note")) {
+        invalidateSearchDocsCache();
+      }
       rows.value = rows.value.filter(
         (r) => !r.deadline || r.deadline > nowSec,
       );

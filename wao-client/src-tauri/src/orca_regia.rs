@@ -18,8 +18,8 @@ use super::orca_monitor::{
     RemoteEnvBackoffTracker, CLI_TIMEOUT, MAX_CONCURRENT_ITEM_LISTS, REMOTE_CLI_TIMEOUT,
 };
 
-const REGIA_CACHE_TTL: Duration = Duration::from_secs(5);
-const REGIA_INACTIVE_CACHE_TTL: Duration = Duration::from_secs(60);
+pub(super) const REGIA_CACHE_TTL: Duration = Duration::from_secs(5);
+pub(super) const REGIA_INACTIVE_CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_BOTS: usize = 20;
 const MAX_WORKERS_PER_BOT: usize = 6;
 const MAX_WORKERS_TOTAL: usize = 40;
@@ -143,7 +143,8 @@ impl RegiaSnapshotCacheState {
         self.get_or_fetch_with_ttl(force, now, REGIA_CACHE_TTL, fetcher)
     }
 
-    fn get_or_fetch_with_ttl<F>(
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn get_or_fetch_with_ttl<F>(
         &self,
         force: bool,
         now: Instant,

@@ -22,9 +22,9 @@ const MAX_BUCKETS_PER_GROUP: usize = 6;
 const MAX_EPOCH_SECONDS: i64 = 253_402_300_799;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 const REPORT_TIMEOUT: Duration = Duration::from_secs(15);
-const POLL_INTERVAL: Duration = Duration::from_secs(30);
+pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const SYNC_INTERVAL: Duration = Duration::from_secs(300);
-const RETRY_BACKOFF_SECS: &[u64] = &[60, 180, 600];
+pub(super) const RETRY_BACKOFF_SECS: &[u64] = &[60, 180, 600];
 
 pub(crate) fn retry_backoff_for_failures(consecutive_failures: u32) -> Duration {
     if consecutive_failures == 0 {
