@@ -78,6 +78,9 @@ public class HolidayCalendarService {
         Set<String> selected = selectedCategories(memberId);
         Map<String, HolidayReminderEntity> byCode = new HashMap<>();
         reminders.selectList(new LambdaQueryWrapper<HolidayReminderEntity>()
+                        .select(HolidayReminderEntity::getHolidayCode,
+                                HolidayReminderEntity::getEnabled,
+                                HolidayReminderEntity::getReminderTime)
                         .eq(HolidayReminderEntity::getMemberId, memberId))
                 .forEach(reminder -> byCode.put(reminder.getHolidayCode(), reminder));
         List<HolidayEventDto> events = holidays.events(from, to, selected).stream().map(event -> {
@@ -110,6 +113,7 @@ public class HolidayCalendarService {
         }
         LocalDateTime now = LocalDateTime.now(ZONE);
         reminders.selectList(new LambdaQueryWrapper<HolidayReminderEntity>()
+                        .select(HolidayReminderEntity::getId, HolidayReminderEntity::getHolidayCode)
                         .eq(HolidayReminderEntity::getMemberId, memberId)
                         .eq(HolidayReminderEntity::getEnabled, true))
                 .forEach(reminder -> {
@@ -164,6 +168,9 @@ public class HolidayCalendarService {
         holidays.allEvents(date, date).stream().filter(HolidayEventDto::remindable)
                 .forEach(event -> today.put(event.code(), event));
         reminders.selectList(new LambdaQueryWrapper<HolidayReminderEntity>()
+                        .select(HolidayReminderEntity::getId,
+                                HolidayReminderEntity::getMemberId,
+                                HolidayReminderEntity::getHolidayCode)
                         .eq(HolidayReminderEntity::getEnabled, true)
                         .le(HolidayReminderEntity::getReminderTime, now.toLocalTime()))
                 .forEach(reminder -> {
@@ -228,6 +235,10 @@ public class HolidayCalendarService {
 
     private HolidayReminderDeliveryEntity findDelivery(String reminderId, LocalDate date) {
         return deliveries.selectOne(new LambdaQueryWrapper<HolidayReminderDeliveryEntity>()
+                .select(HolidayReminderDeliveryEntity::getId,
+                        HolidayReminderDeliveryEntity::getStatus,
+                        HolidayReminderDeliveryEntity::getAttempts,
+                        HolidayReminderDeliveryEntity::getAttemptedAt)
                 .eq(HolidayReminderDeliveryEntity::getReminderId, reminderId)
                 .eq(HolidayReminderDeliveryEntity::getEventDate, date).last("LIMIT 1"));
     }

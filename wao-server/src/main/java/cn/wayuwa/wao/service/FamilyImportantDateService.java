@@ -62,6 +62,23 @@ public class FamilyImportantDateService {
     public FamilyImportantDateCalendarDto calendar(String memberId, LocalDate from, LocalDate to) {
         List<FamilyImportantDateEntity> entities = dates.selectList(
                 new LambdaQueryWrapper<FamilyImportantDateEntity>()
+                        .select(FamilyImportantDateEntity::getId,
+                                FamilyImportantDateEntity::getName,
+                                FamilyImportantDateEntity::getEventDate,
+                                FamilyImportantDateEntity::getCalendarType,
+                                FamilyImportantDateEntity::getLunarMonth,
+                                FamilyImportantDateEntity::getLunarDay,
+                                FamilyImportantDateEntity::getLunarLeapMonth,
+                                FamilyImportantDateEntity::getNote,
+                                FamilyImportantDateEntity::getEventKind,
+                                FamilyImportantDateEntity::getBirthdaySubject,
+                                FamilyImportantDateEntity::getHomeReminderEnabled,
+                                FamilyImportantDateEntity::getReminderEnabled,
+                                FamilyImportantDateEntity::getReminderDaysBefore,
+                                FamilyImportantDateEntity::getReminderTime,
+                                FamilyImportantDateEntity::getNotificationType,
+                                FamilyImportantDateEntity::getChatId,
+                                FamilyImportantDateEntity::getChatName)
                         .eq(FamilyImportantDateEntity::getMemberId, memberId)
                         .orderByAsc(FamilyImportantDateEntity::getEventDate)
                         .orderByAsc(FamilyImportantDateEntity::getName));
@@ -140,6 +157,17 @@ public class FamilyImportantDateService {
     public void sendDueReminders(LocalDateTime now) {
         LocalDate reminderDate = now.toLocalDate();
         dates.selectList(new LambdaQueryWrapper<FamilyImportantDateEntity>()
+                        .select(FamilyImportantDateEntity::getId,
+                                FamilyImportantDateEntity::getMemberId,
+                                FamilyImportantDateEntity::getName,
+                                FamilyImportantDateEntity::getEventDate,
+                                FamilyImportantDateEntity::getCalendarType,
+                                FamilyImportantDateEntity::getLunarMonth,
+                                FamilyImportantDateEntity::getLunarDay,
+                                FamilyImportantDateEntity::getLunarLeapMonth,
+                                FamilyImportantDateEntity::getNote,
+                                FamilyImportantDateEntity::getReminderDaysBefore,
+                                FamilyImportantDateEntity::getNotificationType)
                         .eq(FamilyImportantDateEntity::getReminderEnabled, true)
                         .le(FamilyImportantDateEntity::getReminderTime, now.toLocalTime()))
                 .forEach(entity -> {
@@ -261,6 +289,10 @@ public class FamilyImportantDateService {
 
     private FamilyImportantDateDeliveryEntity findDelivery(String id, LocalDate occurrence) {
         return deliveries.selectOne(new LambdaQueryWrapper<FamilyImportantDateDeliveryEntity>()
+                .select(FamilyImportantDateDeliveryEntity::getId,
+                        FamilyImportantDateDeliveryEntity::getStatus,
+                        FamilyImportantDateDeliveryEntity::getAttempts,
+                        FamilyImportantDateDeliveryEntity::getAttemptedAt)
                 .eq(FamilyImportantDateDeliveryEntity::getImportantDateId, id)
                 .eq(FamilyImportantDateDeliveryEntity::getOccurrenceDate, occurrence).last("LIMIT 1"));
     }

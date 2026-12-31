@@ -100,7 +100,7 @@ public class TianrenReadingService {
     public List<TianrenReadingDto> history(String memberId, int limit) {
         requireMember(memberId);
         int bounded = Math.max(1, Math.min(limit, 60));
-        return mapper.selectList(new LambdaQueryWrapper<TianrenDailyReadingEntity>()
+        return mapper.selectList(viewQuery()
                         .eq(TianrenDailyReadingEntity::getMemberId, memberId)
                         .orderByDesc(TianrenDailyReadingEntity::getReadingDate)
                         .last("LIMIT " + bounded))
@@ -112,7 +112,7 @@ public class TianrenReadingService {
         requireMember(memberId);
         if (from == null || to == null || to.isBefore(from) || java.time.temporal.ChronoUnit.DAYS.between(from, to) > 365)
             throw new BadRequestException("卦象查询日期范围应为 1–366 天");
-        return mapper.selectList(new LambdaQueryWrapper<TianrenDailyReadingEntity>()
+        return mapper.selectList(viewQuery()
                 .eq(TianrenDailyReadingEntity::getMemberId, memberId)
                 .between(TianrenDailyReadingEntity::getReadingDate, from, to)
                 .orderByDesc(TianrenDailyReadingEntity::getReadingDate)).stream().map(this::view).toList();
@@ -130,7 +130,7 @@ public class TianrenReadingService {
     public String createShareToken(String memberId, String readingId) {
         requireMember(memberId);
         if (readingId == null || readingId.isBlank()) throw new BadRequestException("卦象标识不能为空");
-        TianrenDailyReadingEntity row = findOwned(memberId, readingId);
+        TianrenDailyReadingEntity row = findOwnedShareToken(memberId, readingId);
         if (row == null) throw new NotFoundException("卦象不存在");
         if (row.getShareToken() != null && !row.getShareToken().isBlank()) return row.getShareToken();
 
@@ -147,7 +147,7 @@ public class TianrenReadingService {
             } catch (DuplicateKeyException ignored) {
                 // 极低概率的随机串冲突，直接换一个；不得覆盖别的卦象已经发出的链接。
             }
-            TianrenDailyReadingEntity latest = findOwned(memberId, readingId);
+            TianrenDailyReadingEntity latest = findOwnedShareToken(memberId, readingId);
             if (latest != null && latest.getShareToken() != null && !latest.getShareToken().isBlank()) {
                 return latest.getShareToken();
             }
@@ -173,6 +173,14 @@ public class TianrenReadingService {
     public SharedTianrenReadingDto shared(String token) {
         if (token == null || !token.matches("[0-9a-f]{32}")) throw new NotFoundException("分享链接无效");
         TianrenDailyReadingEntity row = mapper.selectOne(new LambdaQueryWrapper<TianrenDailyReadingEntity>()
+                .select(TianrenDailyReadingEntity::getId,
+                        TianrenDailyReadingEntity::getMemberId,
+                        TianrenDailyReadingEntity::getReadingDate,
+                        TianrenDailyReadingEntity::getLinesJson,
+                        TianrenDailyReadingEntity::getPrimaryNumber,
+                        TianrenDailyReadingEntity::getRelatingNumber,
+                        TianrenDailyReadingEntity::getConversationId,
+                        TianrenDailyReadingEntity::getCreatedAt)
                 .eq(TianrenDailyReadingEntity::getShareToken, token)
                 .last("LIMIT 1"));
         if (row == null) throw new NotFoundException("分享链接无效");
@@ -214,7 +222,7 @@ public class TianrenReadingService {
 
     private TianrenDailyReadingEntity find(String memberId, LocalDate date) {
         requireMember(memberId);
-        return mapper.selectOne(new LambdaQueryWrapper<TianrenDailyReadingEntity>()
+        return mapper.selectOne(viewQuery()
                 .eq(TianrenDailyReadingEntity::getMemberId, memberId)
                 .eq(TianrenDailyReadingEntity::getReadingDate, date)
                 .last("LIMIT 1"));
@@ -229,10 +237,29 @@ public class TianrenReadingService {
     }
 
     private TianrenDailyReadingEntity findOwned(String memberId, String readingId) {
-        return mapper.selectOne(new LambdaQueryWrapper<TianrenDailyReadingEntity>()
+        return mapper.selectOne(viewQuery()
                 .eq(TianrenDailyReadingEntity::getId, readingId)
                 .eq(TianrenDailyReadingEntity::getMemberId, memberId)
                 .last("LIMIT 1"));
+    }
+
+    private TianrenDailyReadingEntity findOwnedShareToken(String memberId, String readingId) {
+        return mapper.selectOne(new LambdaQueryWrapper<TianrenDailyReadingEntity>()
+                .select(TianrenDailyReadingEntity::getId, TianrenDailyReadingEntity::getShareToken)
+                .eq(TianrenDailyReadingEntity::getId, readingId)
+                .eq(TianrenDailyReadingEntity::getMemberId, memberId)
+                .last("LIMIT 1"));
+    }
+
+    private static LambdaQueryWrapper<TianrenDailyReadingEntity> viewQuery() {
+        return new LambdaQueryWrapper<TianrenDailyReadingEntity>()
+                .select(TianrenDailyReadingEntity::getId,
+                        TianrenDailyReadingEntity::getReadingDate,
+                        TianrenDailyReadingEntity::getLinesJson,
+                        TianrenDailyReadingEntity::getPrimaryNumber,
+                        TianrenDailyReadingEntity::getRelatingNumber,
+                        TianrenDailyReadingEntity::getConversationId,
+                        TianrenDailyReadingEntity::getCreatedAt);
     }
 
     private TianrenReadingDto view(TianrenDailyReadingEntity row) {

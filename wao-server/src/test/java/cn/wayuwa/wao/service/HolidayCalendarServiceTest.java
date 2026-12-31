@@ -14,21 +14,34 @@ import cn.wayuwa.wao.domain.AccountIdentityEntity;
 import cn.wayuwa.wao.domain.HolidayReminderDeliveryEntity;
 import cn.wayuwa.wao.domain.HolidayReminderEntity;
 import cn.wayuwa.wao.dto.SaveHolidayReminderRequest;
+import cn.wayuwa.wao.dto.SaveHolidaySettingsRequest;
 import cn.wayuwa.wao.feishu.FeishuOpenApiClient;
 import cn.wayuwa.wao.mapper.AccountIdentityMapper;
 import cn.wayuwa.wao.mapper.AccountMapper;
 import cn.wayuwa.wao.mapper.HolidayReminderDeliveryMapper;
 import cn.wayuwa.wao.mapper.HolidayReminderMapper;
 import cn.wayuwa.wao.mapper.MemberPreferenceMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class HolidayCalendarServiceTest {
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, HolidayReminderEntity.class);
+        TableInfoHelper.initTableInfo(assistant, HolidayReminderDeliveryEntity.class);
+    }
     private final MemberPreferenceMapper preferences = mock(MemberPreferenceMapper.class);
     private final HolidayReminderMapper reminders = mock(HolidayReminderMapper.class);
     private final HolidayReminderDeliveryMapper deliveries = mock(HolidayReminderDeliveryMapper.class);
@@ -126,5 +139,58 @@ class HolidayCalendarServiceTest {
         verify(deliveries).updateById(updated.capture());
         assertThat(updated.getValue().getStatus()).isEqualTo("SENT");
         assertThat(updated.getValue().getAttempts()).isEqualTo(1);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void calendarSaveSettingsAndSendDueRemindersUseMinimalColumnProjections() {
+        when(preferences.find("wg", "holiday-international-categories")).thenReturn("[\"FAMILY\"]");
+        HolidayReminderEntity calendarReminder = new HolidayReminderEntity();
+        calendarReminder.setHolidayCode("international.mothers-day");
+        calendarReminder.setEnabled(true);
+        calendarReminder.setReminderTime(LocalTime.of(8, 30));
+
+        HolidayReminderEntity settingsReminder = new HolidayReminderEntity();
+        settingsReminder.setId("hr-disable");
+        settingsReminder.setHolidayCode("international.mothers-day");
+
+        HolidayReminderEntity dueReminder = new HolidayReminderEntity();
+        dueReminder.setId("hr-due");
+        dueReminder.setMemberId("wg");
+        dueReminder.setHolidayCode("international.mothers-day");
+
+        when(reminders.selectList(any())).thenReturn(
+                List.of(calendarReminder),
+                List.of(settingsReminder),
+                List.of(dueReminder));
+        when(deliveries.selectOne(any())).thenReturn(null);
+        when(feishu.tenantAccessToken("app-id", "secret")).thenReturn("token");
+
+        var calendar = service.calendar("wg", LocalDate.of(2026, 5, 1), LocalDate.of(2026, 5, 31));
+        assertThat(calendar.events()).anySatisfy(event -> {
+            assertThat(event.code()).isEqualTo("international.mothers-day");
+            assertThat(event.reminderEnabled()).isTrue();
+            assertThat(event.reminderTime()).isEqualTo("08:30");
+        });
+
+        service.saveSettings("wg", new SaveHolidaySettingsRequest(List.of()));
+        service.sendDueReminders(LocalDateTime.of(2026, 5, 10, 8, 30));
+
+        ArgumentCaptor<LambdaQueryWrapper<HolidayReminderEntity>> reminderCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(reminders, org.mockito.Mockito.times(3)).selectList(reminderCaptor.capture());
+        List<String> reminderSelects = reminderCaptor.getAllValues().stream()
+                .map(LambdaQueryWrapper::getSqlSelect).toList();
+        assertThat(reminderSelects.get(0)).isEqualTo("holiday_code,enabled,reminder_time");
+        assertThat(reminderSelects.get(1)).isEqualTo("id,holiday_code");
+        assertThat(reminderSelects.get(2)).isEqualTo("id,member_id,holiday_code");
+
+        ArgumentCaptor<LambdaQueryWrapper<HolidayReminderDeliveryEntity>> deliveryCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(deliveries, org.mockito.Mockito.times(2)).selectOne(deliveryCaptor.capture());
+        for (LambdaQueryWrapper<HolidayReminderDeliveryEntity> wrapper : deliveryCaptor.getAllValues()) {
+            assertThat(wrapper.getSqlSelect()).isEqualTo("id,status,attempts,attempted_at");
+            assertThat(wrapper.getSqlSelect()).doesNotContain("error_message", "sent_at");
+        }
     }
 }

@@ -19,15 +19,26 @@ import cn.wayuwa.wao.mapper.AccountIdentityMapper;
 import cn.wayuwa.wao.mapper.AccountMapper;
 import cn.wayuwa.wao.mapper.FamilyImportantDateDeliveryMapper;
 import cn.wayuwa.wao.mapper.FamilyImportantDateMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class FamilyImportantDateServiceTest {
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, FamilyImportantDateEntity.class);
+        TableInfoHelper.initTableInfo(assistant, FamilyImportantDateDeliveryEntity.class);
+    }
     private final FamilyImportantDateMapper dates = mock(FamilyImportantDateMapper.class);
     private final FamilyImportantDateDeliveryMapper deliveries = mock(FamilyImportantDateDeliveryMapper.class);
     private final AccountMapper accounts = mock(AccountMapper.class);
@@ -171,6 +182,76 @@ class FamilyImportantDateServiceTest {
         assertThat(saved.getValue().getChatId()).isNull();
         assertThat(saved.getValue().getChatName()).isEqualTo("WAO 通知中心");
         org.mockito.Mockito.verifyNoInteractions(feishu);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void calendarAndSendDueRemindersUseMinimalColumnProjections() {
+        FamilyImportantDateEntity calendarRow = new FamilyImportantDateEntity();
+        calendarRow.setId("fid-cal");
+        calendarRow.setName("妈妈生日");
+        calendarRow.setEventDate(LocalDate.of(1990, 5, 10));
+        calendarRow.setCalendarType("SOLAR");
+        calendarRow.setNote("喜欢百合");
+        calendarRow.setEventKind("BIRTHDAY");
+        calendarRow.setBirthdaySubject("FAMILY");
+        calendarRow.setHomeReminderEnabled(true);
+        calendarRow.setReminderEnabled(true);
+        calendarRow.setReminderDaysBefore(3);
+        calendarRow.setReminderTime(LocalTime.of(8, 30));
+        calendarRow.setNotificationType("DIRECT");
+
+        FamilyImportantDateEntity dueRow = new FamilyImportantDateEntity();
+        dueRow.setId("fid-due");
+        dueRow.setMemberId("wg");
+        dueRow.setName("妈妈生日");
+        dueRow.setEventDate(LocalDate.of(1990, 5, 10));
+        dueRow.setCalendarType("SOLAR");
+        dueRow.setNote("记得订花");
+        dueRow.setReminderDaysBefore(3);
+        dueRow.setNotificationType("DIRECT");
+
+        when(dates.selectList(any())).thenReturn(List.of(calendarRow), List.of(dueRow));
+        when(deliveries.selectOne(any())).thenReturn(null);
+        when(feishu.tenantAccessToken("app-id", "secret")).thenReturn("token");
+
+        var calendar = service.calendar("wg", LocalDate.of(2026, 5, 1), LocalDate.of(2026, 5, 31));
+        assertThat(calendar.items()).singleElement().satisfies(item -> {
+            assertThat(item.id()).isEqualTo("fid-cal");
+            assertThat(item.name()).isEqualTo("妈妈生日");
+            assertThat(item.eventKind()).isEqualTo("BIRTHDAY");
+            assertThat(item.birthdaySubject()).isEqualTo("FAMILY");
+            assertThat(item.homeReminderEnabled()).isTrue();
+            assertThat(item.reminderTime()).isEqualTo("08:30");
+        });
+        assertThat(calendar.events()).singleElement()
+                .satisfies(event -> assertThat(event.date()).isEqualTo("2026-05-10"));
+
+        service.sendDueReminders(LocalDateTime.of(2026, 5, 7, 8, 30));
+
+        ArgumentCaptor<LambdaQueryWrapper<FamilyImportantDateEntity>> dateCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(dates, org.mockito.Mockito.times(2)).selectList(dateCaptor.capture());
+        String calendarSelect = dateCaptor.getAllValues().get(0).getSqlSelect();
+        assertThat(calendarSelect).isEqualTo(
+                "id,name,event_date,calendar_type,lunar_month,lunar_day,lunar_leap_month,note,"
+                        + "event_kind,birthday_subject,home_reminder_enabled,reminder_enabled,"
+                        + "reminder_days_before,reminder_time,notification_type,chat_id,chat_name");
+        assertThat(calendarSelect).doesNotContain("member_id", "created_at", "updated_at");
+
+        String dueSelect = dateCaptor.getAllValues().get(1).getSqlSelect();
+        assertThat(dueSelect).isEqualTo(
+                "id,member_id,name,event_date,calendar_type,lunar_month,lunar_day,"
+                        + "lunar_leap_month,note,reminder_days_before,notification_type");
+        assertThat(dueSelect).doesNotContain("event_kind", "chat_id", "created_at", "updated_at");
+
+        ArgumentCaptor<LambdaQueryWrapper<FamilyImportantDateDeliveryEntity>> deliveryCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(deliveries, org.mockito.Mockito.times(2)).selectOne(deliveryCaptor.capture());
+        for (LambdaQueryWrapper<FamilyImportantDateDeliveryEntity> wrapper : deliveryCaptor.getAllValues()) {
+            assertThat(wrapper.getSqlSelect()).isEqualTo("id,status,attempts,attempted_at");
+            assertThat(wrapper.getSqlSelect()).doesNotContain("error_message", "sent_at");
+        }
     }
 
     private static FamilyImportantDateEntity date(String id, LocalDate eventDate) {
