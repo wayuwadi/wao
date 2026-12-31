@@ -127,7 +127,7 @@ public class WorkspaceMcpTools {
         for (JsonNode tool : list(token).path("tools"))
             if (name.equals(tool.path("name").asText())) definition = tool;
         if (definition == null) throw new BadRequestException("当前令牌没有工具：" + name);
-        validateArguments(arguments, definition.path("inputSchema"));
+        validateArguments(name, arguments, definition.path("inputSchema"));
         if (operations != null) operations.requireScope(name, arguments, token);
         return switch (name) {
             case "list_projects" -> projects.list(member).stream().filter(project -> token.permitsProject(project.id())).map(ProjectSummary::from).toList();
@@ -327,7 +327,7 @@ public class WorkspaceMcpTools {
     }
     private static String or(String value, String fallback) { return value == null ? fallback : value; }
 
-    private static void validateArguments(JsonNode a, JsonNode schema) {
+    private static void validateArguments(String toolName, JsonNode a, JsonNode schema) {
         for (JsonNode key : schema.path("required")) if (!a.has(key.asText())) throw new BadRequestException("缺少 " + key.asText());
         a.fields().forEachRemaining(entry -> {
             JsonNode spec = schema.path("properties").get(entry.getKey());
@@ -347,7 +347,8 @@ public class WorkspaceMcpTools {
                     || value.asText().length() < spec.path("minLength").asInt(0))) throw new BadRequestException(entry.getKey() + " 长度无效");
             if (value.isArray() && value.size() > spec.path("maxItems").asInt(5000)) throw new BadRequestException(entry.getKey() + " 数组超限");
         });
-        if (a.toString().length() > 2000000) throw new BadRequestException("工具请求大小超限");
+        int maxPayload = Set.of("create_drawing", "update_drawing").contains(toolName) ? 10_000_000 : 2_000_000;
+        if (a.toString().length() > maxPayload) throw new BadRequestException("工具请求大小超限");
     }
 
     private DocDto accessibleDoc(String id, String member) {
@@ -373,7 +374,8 @@ public class WorkspaceMcpTools {
         return Set.of("list_projects", "get_project", "list_open_tasks", "get_task",
                 "list_knowledge_bases", "get_knowledge_base", "list_documents", "get_document", "get_workspace_info",
                 "list_members", "list_tasks", "list_notes", "list_note_tags", "list_doc_templates", "list_archived_documents",
-                "search_workspace", "get_todo_day", "list_todo_days", "get_daily_operation", "search_agent_memories").contains(name);
+                "search_workspace", "get_todo_day", "list_todo_days", "get_daily_operation", "search_agent_memories",
+                "list_drawings", "get_drawing").contains(name);
     }
 
     /** 列表只返回定位和排序所需的字段；详情由 get_project 获取。 */

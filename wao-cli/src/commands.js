@@ -61,4 +61,9 @@ export const COMMANDS = new Map([
   ['todo days', ['list_todo_days']],
   ['daily record', ['record_daily_note']],
   ['daily operation', ['get_daily_operation', 'operation_id']],
+  ['drawings list', ['list_drawings']],
+  ['drawings get', ['get_drawing', 'drawing_id']],
+  ['drawings create', ['create_drawing']],
+  ['drawings update', ['update_drawing', 'drawing_id']],
+  ['drawings share', ['share_drawing', 'drawing_id']],
 ])

@@ -4,10 +4,11 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline/promises'
 import { createClient, endpoint, hostedPageUrl } from './client.js'
-import { macPagesToken, getToken, normalizeWorkspaceToken, readToken, removeToken, storeToken } from './auth.js'
-import { loginMac, pagesConnection, MAC_ENDPOINT } from './mac-login.js'
+import { macDrawingsToken, macPagesToken, getToken, normalizeWorkspaceToken, readToken, removeToken, storeToken } from './auth.js'
+import { drawingsConnection, loginMac, pagesConnection, MAC_ENDPOINT } from './mac-login.js'
 import { COMMANDS } from './commands.js'
 import { readUtf8, exportDocument } from './content.js'
+import { confirmDrawingShare, runDrawings } from './drawings.js'
 import { runPets, confirmPetShare } from './pets.js'
 import { codeupStatus } from './codeup.js'
 import { serveConnections } from './connections-mcp.js'
@@ -33,7 +34,8 @@ const HELP = `WAO 工作区 CLI
   wao auth login                 安全输入令牌，存入 Windows DPAPI 或 macOS 钥匙串
   wao auth login --mac           通过已登录的 WAO Mac 签发小记与待办连接，首次需系统验证
   wao auth login --mac --scope pages  独立签发或复用 HTML 公开发布授权，可显式改用 --mac-dev
-  wao auth logout --scope pages  仅移除 Mac 页面发布凭据
+  wao auth login --mac --scope drawings  独立签发或复用 WAO 画板授权，可显式改用 --mac-dev
+  wao auth logout --scope pages|drawings  仅移除 Mac 页面发布或画板专用凭据
   wao auth login --token-stdin   从标准输入读取令牌（不会出现在命令参数中）
   wao auth status                检查令牌及可用工具数
   wao auth revoke-self           吊销这次安全输入的工作区令牌
@@ -63,6 +65,11 @@ const HELP = `WAO 工作区 CLI
   wao folders create | rename
   wao pages status [--project-id ID]  只检查发布权限，不签发、不上传（也可用 auth status --scope pages）
   wao pages publish [--mac | --mac-dev] --file index.html --title 标题 --slug public-name [--project-id ID] [--yes]
+  wao drawings list [--keyword 关键词] [--project-id ID] [--limit N]
+  wao drawings get ID [--include-scene]
+  wao drawings create --title 标题 [--scene-file scene.json] [--project-id ID]
+  wao drawings update ID --expected-revision REV --scene-file scene.json [--title 标题]
+  wao drawings share ID [--validity 1h|1d|7d|permanent] [--yes]
   wao pets list
   wao pets upload --file PET.zip --source 素材来源 [--license ALL-RIGHTS-RESERVED]
   wao pets share ID [--yes] | unshare ID
@@ -95,6 +102,9 @@ const HELP = `WAO 工作区 CLI
   wao notes create --title "系统功能介绍" --file article.md --system-generated true --tags '["新功能介绍"]'
   wao notes list --include-system false
   wao pages publish --file dist/index.html --title "分享稿" --slug share-draft
+  wao drawings list --keyword "架构" --limit 10 --output json
+  wao drawings create --title "架构图" --scene-file board.excalidraw --output json
+  wao drawings update DR_ID --expected-revision 1 --scene-file board.json --output json
   wao pets upload --file curly-trio.zip --source "本人创作"
   wao pets share PET_ID --yes
 
@@ -408,24 +418,29 @@ async function prepareReceipt(toolName, args, receiptFile, receiptDirectory, std
 
 export async function run(argv, { stdout = process.stdout, stderr = process.stderr, stdin = process.stdin,
   tokenProvider, clientFactory = createClient, tokenStore = storeToken,
-  pagesTokenProvider = macPagesToken, requestMac, platform = process.platform, env = process.env,
+  pagesTokenProvider = macPagesToken, drawingsTokenProvider = macDrawingsToken,
+  requestMac, platform = process.platform, env = process.env,
   tokenRemover = removeToken,
-  confirmHostedPage = confirmHostedHtml, confirmShare = confirmPetShare, receiptDirectory = defaultReceiptDirectory(),
+  confirmHostedPage = confirmHostedHtml, confirmShare = confirmPetShare,
+  confirmDrawing = confirmDrawingShare, receiptDirectory = defaultReceiptDirectory(),
   memoryTokenProvider = (url) => deviceWorkspaceToken('agent-memory', url, tokenProvider),
   memoryTokenStore = (url, token) => storeDeviceGrant('agent-memory', url, token) } = {}) {
   const { rest, globals } = removeGlobalOptions(argv)
   const path = rest.slice(0, 2).join(' ')
   const macLogin = path === 'auth login' && ['--mac', '--mac-dev'].includes(rest[2])
   const pageScope = rest.length === 4 && rest[2] === '--scope' && rest[3] === 'pages'
+  const drawingsScope = rest.length === 4 && rest[2] === '--scope' && rest[3] === 'drawings'
   const pagesStatus = path === 'auth status' && pageScope
+  const drawingsStatus = path === 'auth status' && drawingsScope
   const pagesLogin = macLogin && rest.length === 5 && rest[3] === '--scope' && rest[4] === 'pages'
+  const drawingsLogin = macLogin && rest.length === 5 && rest[3] === '--scope' && rest[4] === 'drawings'
   const publication = path === 'pages publish' && !rest.includes('--help') && !rest.includes('-h')
     ? parseHostedPageFlags(rest.slice(2)) : null
   if (rest[0] === 'pages' && (rest.length === 1 || rest.includes('--help') || rest.includes('-h'))) {
     stdout.write(HELP.split('\n').filter(line => /wao pages |--scope pages|托管页发布|--yes 只确认/.test(line)).join('\n') + '\n')
     return
   }
-  const macOnly = macLogin || publication?.mac || (path === 'auth logout' && pageScope)
+  const macOnly = macLogin || publication?.mac || (path === 'auth logout' && (pageScope || drawingsScope))
   if (macOnly && !globals.url && !env.WAO_URL) globals.url = MAC_ENDPOINT
   tokenProvider ??= () => getToken({ url: endpoint(globals.url) })
   if (rest.length === 1 && (rest[0] === '--version' || rest[0] === '-v')) { stdout.write(VERSION + '\n'); return }
@@ -486,14 +501,25 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   }
   const url = endpoint(globals.url)
   if (path === 'auth logout') {
-    if (rest.length !== 2 && !pageScope) throw new Error('用法：wao auth logout [--scope pages]')
-    if (pageScope && (platform !== 'darwin' || url !== MAC_ENDPOINT)) throw new Error('页面专用凭据仅用于 Mac 官方工作区。')
-    await tokenRemover({ url, pages: pageScope })
-    stdout.write(pageScope ? '已移除本机页面发布凭据，服务端连接仍有效。\n' : '已移除本机安全凭据库中的 WAO 令牌。\n')
+    if (rest.length !== 2 && !pageScope && !drawingsScope) throw new Error('用法：wao auth logout [--scope pages|drawings]')
+    if ((pageScope || drawingsScope) && (platform !== 'darwin' || url !== MAC_ENDPOINT)) {
+      throw new Error(drawingsScope ? '画板专用凭据仅用于 Mac 官方工作区。' : '页面专用凭据仅用于 Mac 官方工作区。')
+    }
+    await tokenRemover(drawingsScope ? { url, scope: 'drawings' } : { url, pages: pageScope })
+    stdout.write(drawingsScope
+      ? '已移除本机画板专用凭据，服务端连接仍有效。\n'
+      : pageScope ? '已移除本机页面发布凭据，服务端连接仍有效。\n' : '已移除本机安全凭据库中的 WAO 令牌。\n')
     return
   }
   const connectPages = (mac, projectId) => pagesConnection({ url, mac, projectId, tokenProvider,
     pagesTokenProvider, clientFactory, request: requestMac, platform, env })
+  if (drawingsLogin || drawingsStatus) {
+    const { status } = await drawingsConnection({ url, mac: drawingsLogin ? rest[2] : undefined, tokenProvider,
+      drawingsTokenProvider, clientFactory, request: requestMac, platform, env })
+    stdout.write(globals.output === 'json' ? JSON.stringify(status) + '\n'
+      : '已验证 WAO 画板权限（' + (status.member?.name || status.member?.id || '工作区令牌') + '，' + status.drawingsTools.length + ' 项画板操作）。\n')
+    return
+  }
   if (pagesLogin || pagesStatus || path === 'pages status') {
     const { flags, positional } = parseFlags(pagesLogin || pagesStatus ? [] : rest.slice(2))
     const projectId = flags.get('project-id')
@@ -566,8 +592,12 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     await runPets(rest, { url, stdout, stderr, stdin, tokenProvider, clientFactory, receiptDirectory, confirmShare, formatOutput, output: globals.output })
     return
   }
+  if (rest[0] === 'drawings') {
+    await runDrawings(rest, { url, stdout, stderr, stdin, tokenProvider, drawingsTokenProvider, clientFactory, formatOutput, output: globals.output, platform, env, confirmShare: confirmDrawing })
+    return
+  }
   if (path === 'auth login') {
-    if (rest.length > 3 || (rest[2] && rest[2] !== '--token-stdin' && !macLogin)) throw new Error('用法：wao auth login [--token-stdin | --mac | --mac-dev] [--scope pages]')
+    if (rest.length > 3 || (rest[2] && rest[2] !== '--token-stdin' && !macLogin)) throw new Error('用法：wao auth login [--token-stdin | --mac | --mac-dev] [--scope pages|drawings]')
     if (macLogin) {
       const result = await loginMac({ url, dev: rest[2] === '--mac-dev', tokenProvider, clientFactory, request: requestMac, platform })
       stdout.write(globals.output === 'json' ? JSON.stringify(result) + '\n'

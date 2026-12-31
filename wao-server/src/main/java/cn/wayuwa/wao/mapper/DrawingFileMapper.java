@@ -47,6 +47,27 @@ public interface DrawingFileMapper extends BaseMapper<DrawingFileEntity> {
         return findKnowledgeAtRevision(id, null);
     }
 
+    /** 仅读取当前成员拥有的画板元数据，不读取 scene_json。 */
+    @Select("""
+            SELECT f.id, f.owner_member_id, COALESCE(d.title, f.title) AS title, f.engine, d.id AS doc_id, d.kb_id,
+            f.revision, f.created_at, f.updated_at
+            FROM drawing_file f LEFT JOIN doc d ON d.id = f.knowledge_doc_id
+            WHERE f.id = #{id} AND f.owner_member_id = #{ownerMemberId} AND f.deleted_at IS NULL
+                AND (f.knowledge_doc_id IS NULL OR (d.id IS NOT NULL AND d.deleted_at IS NULL))
+            LIMIT 1
+            """)
+    DrawingFileEntity findOwnedSummary(@Param("id") String id, @Param("ownerMemberId") String ownerMemberId);
+
+    /** 仅读取关联知识库画板的元数据，不读取 scene_json；调用方需校验知识库可见性。 */
+    @Select("""
+            SELECT f.id, f.owner_member_id, d.title, f.engine, d.id AS doc_id, d.kb_id,
+            f.revision, f.created_at, f.updated_at
+            FROM drawing_file f JOIN doc d ON d.id = f.knowledge_doc_id JOIN kb k ON k.id = d.kb_id
+            WHERE f.id = #{id} AND f.deleted_at IS NULL AND d.deleted_at IS NULL AND k.deleted_at IS NULL
+            LIMIT 1
+            """)
+    DrawingFileEntity findKnowledgeSummary(@Param("id") String id);
+
     /** Service must apply knowledge-base access before returning this linked drawing. */
     @Select("""
             SELECT f.id, f.owner_member_id, d.title, f.engine, d.id AS doc_id, d.kb_id,

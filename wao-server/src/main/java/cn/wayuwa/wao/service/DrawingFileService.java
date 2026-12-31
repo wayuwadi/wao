@@ -168,6 +168,13 @@ public class DrawingFileService {
         return dto(required(id, memberId), memberId);
     }
 
+    /** 仅读取当前成员可见草图的元信息，不加载 scene_json。 */
+    public DrawingFileSummaryDto getSummary(String id, String memberId) {
+        DrawingFileEntity entity = mapper.findOwnedSummary(id, memberId);
+        if (entity == null && knowledgeAccess != null) entity = mapper.findKnowledgeSummary(id);
+        return summary(requireAccessible(entity, memberId));
+    }
+
     public DrawingFileDto get(String id, String memberId, int knownRevision) {
         DrawingFileEntity file = mapper.findOwnedAtRevision(id, memberId, knownRevision);
         if (file == null && knowledgeAccess != null) file = mapper.findKnowledgeAtRevision(id, knownRevision);

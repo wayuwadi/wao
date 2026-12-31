@@ -49,7 +49,10 @@ public class CapabilityCenterController {
             Map.entry("get_todo_day", "wao todo day DATE"), Map.entry("list_todo_days", "wao todo days"),
             Map.entry("search_agent_memories", "wao memories search"),
             Map.entry("propose_agent_memory", "wao memories propose"),
-            Map.entry("record_daily_note", "wao daily record"), Map.entry("get_daily_operation", "wao daily operation ID"));
+            Map.entry("record_daily_note", "wao daily record"), Map.entry("get_daily_operation", "wao daily operation ID"),
+            Map.entry("list_drawings", "wao drawings list"), Map.entry("get_drawing", "wao drawings get ID"),
+            Map.entry("create_drawing", "wao drawings create"), Map.entry("update_drawing", "wao drawings update ID"),
+            Map.entry("share_drawing", "wao drawings share ID"));
     private final WorkspaceMcpTools tools;
     private final CurrentMember members;
     private final ObjectMapper json;
@@ -117,6 +120,7 @@ public class CapabilityCenterController {
 
     private static String group(String name) {
         if (Set.of("search_agent_memories", "propose_agent_memory").contains(name)) return "memories";
+        if (name.contains("drawing")) return "drawings";
         if (name.contains("project")) return "projects";
         if (name.contains("task") || name.contains("todo") || name.contains("daily")) return "tasks";
         if (name.contains("document") || name.contains("note") || name.contains("template")) return "documents";

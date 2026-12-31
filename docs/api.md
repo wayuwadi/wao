@@ -376,7 +376,12 @@ CLI 位于 `wao-cli/`，能力说明见 [CLI](specs/wao-cli.md)。新增接口�
 
 独立草图和知识库画板的所有者可通过 `GET/POST /api/drawings/{id}/public-shares` 列举有效链接或创建链接，通过 `DELETE /api/drawings/{id}/public-shares/{shareId}` 撤销。草图详情返回 `canShare` 表示当前成员能否管理分享。知识库画板还要求所有者当前能访问所属知识库。创建参数为 `validity`（`1h`、`1d`、`7d` 默认、`permanent`）。创建与所有者的有效列表响应返回相同的 `token`，仅存有摘要的历史链接返回空值。匿名 `GET /api/share/drawings/current?knownRevision=...` 通过 `X-Drawing-Share-Token` 验证访问，返回标题、修订、更新时间、到期时间及场景。修订相同时场景为空，标题仍可更新。权限失效返回 404。可选参数 `preview=true` 允许在大场景中以缩略图或等尺寸占位图代替原图。`partial=true` 时使用同一请求头、不带预览参数且 `knownRevision=0` 取完整场景，仅在修订号一致时替换。未指定预览参数时仍返回完整内容。
 
-工作区 MCP/CLI 沿用既有文档正文接口与令牌范围。分享管理使用浏览器会话，不授予工作区令牌。草图的保存、草稿和分享行为见 [草图工作区](specs/drawings.md)。
+工作区 MCP/CLI 新增独立 `drawings` 能力组（不自动授予旧令牌，需在「能力中心 → 我的连接」勾选画板操作或通过 `wao auth login --mac --scope drawings` 独立授权）：
+- `list_drawings` / `wao drawings list [--keyword ...] [--project-id ...] [--limit N] [--output json]`：仅返回当前成员可见私有/所属项目画板摘要（`id`、`title`、`engine`、`revision`、`updatedAt`、`url`），不读取全量 `scene` 且无 N+1 查询。
+- `get_drawing` / `wao drawings get <ID> [--include-scene] [--output json]`：默认仅返回元信息；显式传入 `include_scene=true` / `--include-scene` 时返回完整 `{ elements, files, appState }` 供增量合并。
+- `create_drawing` / `wao drawings create --title '...' [--scene-file scene.json] [--project-id ...] [--output json]`：兼容 `{ elements, files, appState }` 与 `.excalidraw` 包装格式；原生透传并清洗 `embeddable`（`https://wao-html.invalid/page` 与 `customData.waoHtml = { name, source }`，单卡 5 MB、最多 20 张）与 `customData.waoManagedZone`；默认严格私有并返回内部链接 `/drawings?drawing=<id>`，绝不默认生成 `/s/drawing` 公开分享令牌。
+- `update_drawing` / `wao drawings update <ID> --expected-revision <REV> --scene-file scene.json [--title '...'] [--output json]`：严格校验 `expected_revision`，版本冲突返回明确 `409 CONFLICT`，严禁静默覆盖人工编辑。
+- `share_drawing` / `wao drawings share <ID> [--validity 1h|1d|7d|permanent] [--yes] [--output json]`：仅在显式调用时生成对外只读分享链接（`/s/drawing#<token>`）；创建与更新默认绝不开启。草图的保存、草稿和分享行为见 [草图工作区](specs/drawings.md)。
 
 
 ### 清单标题、截止日期与知识归档（2026-10-28）

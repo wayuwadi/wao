@@ -35,6 +35,7 @@ public class WorkspaceMcpOperations {
     private final DocMapper docs;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private WorkspaceMcpDrawings drawings;
 
     public WorkspaceMcpOperations(ProjectService projects, TaskService tasks, KnowledgeService knowledge,
             NoteTagService tags, MemberService members, TaskHierarchyService hierarchy,
@@ -44,6 +45,16 @@ public class WorkspaceMcpOperations {
         this.members = members; this.hierarchy = hierarchy; this.subtaskMove = subtaskMove;
         this.days = days; this.daily = daily; this.accounts = accounts; this.docs = docs;
         this.jdbc = jdbc; this.json = json;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WorkspaceMcpOperations(ProjectService projects, TaskService tasks, KnowledgeService knowledge,
+            NoteTagService tags, MemberService members, TaskHierarchyService hierarchy,
+            SubtaskMoveService subtaskMove, TodoDayService days, TodoOperationService daily,
+            AccountMapper accounts, DocMapper docs, JdbcTemplate jdbc, ObjectMapper json,
+            WorkspaceMcpDrawings drawings) {
+        this(projects, tasks, knowledge, tags, members, hierarchy, subtaskMove, days, daily, accounts, docs, jdbc, json);
+        this.drawings = drawings;
     }
 
     /** 构建明确、可验证的扩展目录；每日范围仅在显式授权后出现。 */
@@ -59,6 +70,10 @@ public class WorkspaceMcpOperations {
         tool(tools, "list_archived_documents", "分页读取指定知识库的归档文档", true, "kb_id:s! offset:i limit:i");
         tool(tools, "search_workspace", "全文检索可见任务与当前文档，返回片段及业务链接", true,
                 "keyword:s! kinds:a mine_only:b offset:i limit:i");
+        tool(tools, "list_drawings", "列出当前成员可见的画板摘要（不读取全量 scene）", true,
+                "keyword:s project_id:s offset:i limit:i");
+        tool(tools, "get_drawing", "读取单张画板元信息；仅在 include_scene 为 true 时返回完整 scene", true,
+                "drawing_id:s! include_scene:b");
         if (write) {
             tool(tools, "create_note_tag", "幂等创建小记标签", false, "name:s!");
             tool(tools, "create_note", "创建到本人小记文件夹；稳定 UUID 文档 id 可安全重试；不自动调用 AI", false,
@@ -87,6 +102,12 @@ public class WorkspaceMcpOperations {
             tool(tools, "update_task_comment", "修改本人任务评论", false, "task_id:s! comment_id:s! text:s!");
             tool(tools, "link_task_document", "增删一个可见文档关联，保留其他任务字段", false,
                     "task_id:s! document_id:s! mode:s! expected_edit_version:s!");
+            tool(tools, "create_drawing", "新建默认严格私有的 Excalidraw 画板；支持 embeddable(waoHtml) 与 customData.waoManagedZone，不生成公开分享", false,
+                    "title:s! scene:o project_id:s request_id:s");
+            tool(tools, "update_drawing", "基于 expected_revision 乐观并发更新画板场景或标题，版本冲突返回 409", false,
+                    "drawing_id:s! expected_revision:i! scene:o title:s");
+            tool(tools, "share_drawing", "仅在显式调用时生成画板只读公开分享链接", false,
+                    "drawing_id:s! validity:s");
         }
         if (daily) {
             tool(tools, "get_todo_day", "读取本人的每日安排和真实进展", true, "date:s!");
@@ -161,8 +182,18 @@ public class WorkspaceMcpOperations {
                             blank(text(a, "start", false, 10)), blank(text(a, "start_at", false, 40)),
                             blank(text(a, "end_at", false, 40)), blank(text(a, "schedule_period", false, 20))), account(member), member);
             case "record_daily_note" -> recordDaily(a, member);
+            case "list_drawings" -> requireDrawings().list(a, token);
+            case "get_drawing" -> requireDrawings().get(a, token);
+            case "create_drawing" -> requireDrawings().create(a, token);
+            case "update_drawing" -> requireDrawings().update(a, token);
+            case "share_drawing" -> requireDrawings().share(a, token);
             default -> throw new BadRequestException("不存在的工具：" + name);
         };
+    }
+
+    private WorkspaceMcpDrawings requireDrawings() {
+        if (drawings == null) throw new IllegalStateException("画板服务未初始化");
+        return drawings;
     }
 
     /** 扩展操作同步执行逐项授权的资源范围检查；跨任务写先按稳定顺序锁住双方。 */
@@ -574,7 +605,7 @@ public class WorkspaceMcpOperations {
                 prop.putObject("items").put("type", "blocks".equals(key) ? "object" : "string");
             }
             if ("integer".equals(base)) {
-                prop.put("minimum", "limit".equals(key) ? 1 : 0);
+                prop.put("minimum", Set.of("limit", "expected_revision").contains(key) ? 1 : 0);
                 if ("limit".equals(key)) prop.put("maximum", 100);
             }
             if ("content".equals(key)) {
@@ -592,6 +623,7 @@ public class WorkspaceMcpOperations {
             }
             if ("schedule_period".equals(key)) prop.putArray("enum").add("MORNING").add("AFTERNOON").add("EVENING").addNull();
             if ("priority".equals(key)) prop.putArray("enum").add("P0").add("P1").add("P2").add("P3");
+            if ("validity".equals(key)) prop.putArray("enum").add("1h").add("1d").add("7d").add("permanent");
             if (mandatory) required.add(key);
         }
         String title = switch (name) {
@@ -610,6 +642,9 @@ public class WorkspaceMcpOperations {
             case "search_workspace" -> "全文搜索"; case "get_todo_day" -> "读取每日安排与进展";
             case "list_todo_days" -> "读取日期范围摘要"; case "get_daily_operation" -> "查询操作回执";
             case "schedule_task" -> "保存任务执行安排"; case "record_daily_note" -> "记录每日进展";
+            case "list_drawings" -> "列出画板"; case "get_drawing" -> "读取画板";
+            case "create_drawing" -> "创建画板"; case "update_drawing" -> "更新画板";
+            case "share_drawing" -> "分享画板";
             default -> description;
         };
         ObjectNode item = list.addObject().put("name", name).put("title", title).put("description", description);

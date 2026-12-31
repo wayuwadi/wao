@@ -26,12 +26,22 @@ const ACTIONS: [&str; 8] = [
 ];
 const REQUEST: &[u8; 11] = b"wao-cli-v1\n";
 const PAGES_REQUEST: &[u8; 11] = b"wao-web-v1\n";
+const DRAWINGS_REQUEST: &[u8; 11] = b"wao-drw-v1\n";
 const PAGES_ACTIONS: [&str; 2] = ["get_workspace_info", "publish_html"];
+const DRAWINGS_ACTIONS: [&str; 6] = [
+    "get_workspace_info",
+    "list_drawings",
+    "get_drawing",
+    "create_drawing",
+    "update_drawing",
+    "share_drawing",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Grant {
     Workspace,
     Pages,
+    Drawings,
 }
 
 impl Grant {
@@ -39,6 +49,7 @@ impl Grant {
         match self {
             Self::Workspace => "workspace-mac-v1",
             Self::Pages => "workspace-mac-pages-v1",
+            Self::Drawings => "workspace-mac-drawings-v1",
         }
     }
 
@@ -52,6 +63,18 @@ impl Grant {
                 json!({"name":"Mac · 发布 HTML 页面", "clientType":"CLI", "permissions": PAGES_ACTIONS,
                 "projectIds": null, "knowledgeBaseIds": null})
             }
+            Self::Drawings => {
+                json!({"name":"Mac · WAO 画板", "clientType":"CLI", "permissions": DRAWINGS_ACTIONS,
+                "projectIds": null, "knowledgeBaseIds": null})
+            }
+        }
+    }
+
+    fn confirm_scope(self) -> i32 {
+        match self {
+            Self::Workspace => 0,
+            Self::Pages => 1,
+            Self::Drawings => 2,
         }
     }
 }
@@ -67,12 +90,13 @@ fn valid_grant(grant: Grant, token: &Value, secret: &str) -> bool {
     let expected: &[&str] = match grant {
         Grant::Workspace => &ACTIONS,
         Grant::Pages => &PAGES_ACTIONS,
+        Grant::Drawings => &DRAWINGS_ACTIONS,
     };
     let actions = token["permissions"].as_array();
     token["clientType"] == "CLI"
         && token["permissionMode"] == "granular"
         && token["canPublishHostedPage"] == (grant == Grant::Pages)
-        && token["canWrite"] == (grant == Grant::Workspace)
+        && token["canWrite"] == (grant != Grant::Pages)
         && token["projectIds"].is_null()
         && token["knowledgeBaseIds"] == policy["knowledgeBaseIds"]
         && actions.is_some_and(|items| {
@@ -100,7 +124,7 @@ fn empty_slot(grant: Grant) -> bool {
             .status()
             .is_ok_and(|s| s.code() == Some(44))
     };
-    missing(grant.account()) && (grant == Grant::Pages || missing("workspace-token"))
+    missing(grant.account()) && (grant != Grant::Workspace || missing("workspace-token"))
 }
 
 // Use the same Keychain writer as the CLI, with no -U so concurrent enrollment cannot replace an item.
@@ -157,7 +181,7 @@ fn issue(state: &State, stream: &UnixStream, grant: Grant) -> &'static str {
     };
     enroll(
         grant,
-        || unsafe { wao_confirm_cli_grant(name.as_ptr(), i32::from(grant == Grant::Pages)) == 1 },
+        || unsafe { wao_confirm_cli_grant(name.as_ptr(), grant.confirm_scope()) == 1 },
         || active() && connected(stream),
         || request(&client, "workspace-mcp/tokens", &grant.policy()),
         |secret| {
@@ -218,6 +242,7 @@ fn serve(
     let grant = match &request {
         REQUEST => Grant::Workspace,
         PAGES_REQUEST => Grant::Pages,
+        DRAWINGS_REQUEST => Grant::Drawings,
         _ => return Ok(()),
     };
     if connected(&stream) {
