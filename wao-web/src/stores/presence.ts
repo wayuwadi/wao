@@ -166,7 +166,7 @@ export const usePresence = defineStore('presence', () => {
 
       const tick = async () => {
         if (!alive() || busy || saving.value || !navigator.onLine) return
-        if (document.hidden && (mobile || backgroundOfflineSent)) return
+        if (document.hidden || windowBlurred) return
         busy = true
         try {
           const now = Date.now()
@@ -235,13 +235,10 @@ export const usePresence = defineStore('presence', () => {
         if (document.hidden) {
           scheduleBackgroundOffline()
         } else {
-          const wasBackgroundOffline = backgroundOfflineSent
           clearBackgroundTimer()
           backgroundOfflineSent = false
-          if (wasBackgroundOffline || mobile) {
-            lastSent = -Infinity
-          }
-          void tick()
+          lastSent = -Infinity
+          if (!windowBlurred) void tick()
           emitWakeSync()
         }
       }
@@ -259,25 +256,32 @@ export const usePresence = defineStore('presence', () => {
         const now = Date.now()
         const delta = now - lastTickWall
         lastTickWall = now
+        if (document.hidden || windowBlurred) {
+          if (delta > WAKE_JUMP_THRESHOLD_MS) {
+            lastSent = -Infinity
+          }
+          return
+        }
         if (delta > WAKE_JUMP_THRESHOLD_MS) {
           // 系统休眠/唤醒时钟跳变：强制立即续期并刷新对端在线状态
           lastSent = -Infinity
-          if (!document.hidden) {
-            clearBackgroundTimer()
-            backgroundOfflineSent = false
-            emitWakeSync()
-          }
+          clearBackgroundTimer()
+          backgroundOfflineSent = false
+          emitWakeSync()
         }
         void tick()
       }
 
       const onWindowFocus = () => {
+        const wasBlurred = windowBlurred
         windowBlurred = false
-        void tick()
+        if (!document.hidden) {
+          if (wasBlurred) lastSent = -Infinity
+          void tick()
+        }
       }
       const onWindowBlur = () => {
         windowBlurred = true
-        void tick()
       }
 
       wake = resume
