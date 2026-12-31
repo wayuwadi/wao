@@ -35,8 +35,15 @@ async function close() {
     <WaoButton variant="ghost" @click="open = true">
       <i class="ri-archive-line" aria-hidden="true" />WAO 双人私聊备份
     </WaoButton>
-    <SettingsDialogShell v-if="open" title="WAO 双人私聊备份" icon="ri-archive-line"
-      width="560px" height="min(480px, calc(100dvh - 48px))" @close="close">
+    <SettingsDialogShell
+      v-if="open"
+      title="自动备份配置"
+      width="480px"
+      height="auto"
+      appearance="compact"
+      :show-icon="false"
+      @close="close"
+    >
       <ConversationDailyArchiveSettings ref="settings" standalone />
     </SettingsDialogShell>
   </template>

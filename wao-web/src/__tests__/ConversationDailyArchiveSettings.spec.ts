@@ -64,10 +64,12 @@ describe('每日私聊备份', () => {
     expect(fetchConversationDailyArchive).toHaveBeenCalledTimes(3)
     expect(saveConversationDailyArchive).not.toHaveBeenCalled()
   })
-  it('自动化入口复用私聊开关，只有保存才更新任务', async () => {
+  it('自动化入口复用私聊开关，使用紧凑弹窗与单层浅底块，只有保存才更新任务', async () => {
     wrapper = mount(ConversationArchiveEntry)
     await wrapper.get('button').trigger('click')
     await flushPromises()
+    expect(document.querySelector('.settings-dialog-shell.compact')).not.toBeNull()
+    expect(document.querySelector('.archive-info-surface')).not.toBeNull()
     document.querySelector<HTMLInputElement>('[aria-label="启用私聊备份"]')!.click()
     await flushPromises()
     expect(saveConversationDailyArchive).not.toHaveBeenCalled()
