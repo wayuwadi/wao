@@ -1,5 +1,6 @@
 package cn.wayuwa.wao.controller;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -8,6 +9,8 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -36,6 +39,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
 @WebMvcTest(controllers = ChatReviewController.class, excludeFilters = @org.springframework.context.annotation.ComponentScan.Filter(type = org.springframework.context.annotation.FilterType.ASSIGNABLE_TYPE, classes = cn.wayuwa.wao.auth.FeishuBotAdminInterceptor.class))
 @Import(GlobalExceptionHandler.class)
@@ -348,5 +352,135 @@ class ChatReviewControllerTest {
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.data.runId").value("cr-rerun"));
         verify(service).rerun("cr-succeeded", "wd");
+    }
+
+    @Test
+    void readEndpointsSupportEtag304InvalidationAndAccountIsolation() throws Exception {
+        when(currentMember.accountId(any())).thenReturn("acc-1");
+        when(currentMember.id(any())).thenReturn("wd");
+
+        LocalDate day = LocalDate.of(2026, 12, 31);
+        OffsetDateTime now = OffsetDateTime.of(2026, 12, 31, 18, 0, 0, 0, ZoneOffset.ofHours(8));
+        ChatReviewSpeakerDto first = new ChatReviewSpeakerDto("ou_ge", "娃哥");
+        ChatReviewSpeakerDto second = new ChatReviewSpeakerDto("ou_di", "娃弟");
+
+        ChatReviewAutoConfigDto auto1 = new ChatReviewAutoConfigDto(
+                true, 3600, "MESSAGES", 40, "只看分歧", "aa-deepseek", now.plusHours(1), "cr-auto-1", now);
+        ChatReviewAutoConfigDto auto2 = new ChatReviewAutoConfigDto(
+                false, 7200, "HOURS", 12, "复盘全量", "aa-deepseek", now.plusHours(2), "cr-auto-2", now);
+        ChatReviewConfigDto cfg1 = new ChatReviewConfigDto(
+                true, true, "oc_chat", "研发群", List.of(first, second), List.of(first, second), "已配置");
+        ChatReviewConfigDto cfg2 = new ChatReviewConfigDto(
+                true, true, "oc_chat", "研发群-新", List.of(first, second), List.of(first, second), "已更新");
+        ChatReviewRunSummaryDto summary1 = new ChatReviewRunSummaryDto(
+                "cr1", "FEISHU_ARCHIVE", null, null, day, day, null, "SUCCEEDED", 1, 1,
+                null, null, null, null, 10, "wg", "娃哥", null, null, now, now, now);
+        ChatReviewRunSummaryDto summary2 = new ChatReviewRunSummaryDto(
+                "cr1", "FEISHU_ARCHIVE", null, null, day, day, null, "SUCCEEDED", 2, 2,
+                null, null, null, null, 20, "wg", "娃哥", null, null, now, now, now.plusMinutes(1));
+        ChatReviewListDto list1 = new ChatReviewListDto(null, List.of(summary1));
+        ChatReviewListDto list2 = new ChatReviewListDto(null, List.of(summary2));
+        ChatReviewRunDetailDto detail1 = new ChatReviewRunDetailDto(
+                "cr1", "FEISHU_ARCHIVE", null, null, day, day, null, "SUCCEEDED", 1, 1,
+                null, null, null, null, 10, "wg", "娃哥", null, null, now, now, now,
+                "oc_chat", "研发群", List.of(first, second), "# 报告1", List.of(), null);
+        ChatReviewRunDetailDto detail2 = new ChatReviewRunDetailDto(
+                "cr1", "FEISHU_ARCHIVE", null, null, day, day, null, "SUCCEEDED", 2, 2,
+                null, null, null, null, 20, "wg", "娃哥", null, null, now, now, now.plusMinutes(1),
+                "oc_chat", "研发群", List.of(first, second), "# 报告2", List.of(), null);
+
+        when(automation.config()).thenReturn(auto1);
+        when(service.config()).thenReturn(cfg1);
+        when(service.list()).thenReturn(list1);
+        when(service.detail("cr1")).thenReturn(detail1);
+
+        // 1) GET /api/chat-reviews/automation
+        MvcResult rAuto = mockMvc.perform(get("/api/chat-reviews/automation"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists(HttpHeaders.ETAG))
+                .andReturn();
+        String autoEtag = rAuto.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(autoEtag).isNotBlank().startsWith("\"").endsWith("\"");
+        assertThat(rAuto.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("private").contains("no-cache");
+        mockMvc.perform(get("/api/chat-reviews/automation").header(HttpHeaders.IF_NONE_MATCH, autoEtag))
+                .andExpect(status().isNotModified())
+                .andExpect(header().string(HttpHeaders.ETAG, autoEtag))
+                .andExpect(content().string(""));
+        when(automation.config()).thenReturn(auto2);
+        String autoEtag2 = mockMvc.perform(get("/api/chat-reviews/automation").header(HttpHeaders.IF_NONE_MATCH, autoEtag))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(autoEtag2).isNotBlank().isNotEqualTo(autoEtag);
+
+        // 2) GET /api/chat-reviews/config
+        MvcResult rCfg = mockMvc.perform(get("/api/chat-reviews/config"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists(HttpHeaders.ETAG))
+                .andReturn();
+        String cfgEtag = rCfg.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(cfgEtag).isNotBlank().startsWith("\"").endsWith("\"");
+        assertThat(rCfg.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("private").contains("no-cache");
+        mockMvc.perform(get("/api/chat-reviews/config").header(HttpHeaders.IF_NONE_MATCH, cfgEtag))
+                .andExpect(status().isNotModified())
+                .andExpect(header().string(HttpHeaders.ETAG, cfgEtag))
+                .andExpect(content().string(""));
+        when(service.config()).thenReturn(cfg2);
+        String cfgEtag2 = mockMvc.perform(get("/api/chat-reviews/config").header(HttpHeaders.IF_NONE_MATCH, cfgEtag))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(cfgEtag2).isNotBlank().isNotEqualTo(cfgEtag);
+
+        // 3) GET /api/chat-reviews
+        MvcResult rList = mockMvc.perform(get("/api/chat-reviews"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists(HttpHeaders.ETAG))
+                .andReturn();
+        String listEtag = rList.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(listEtag).isNotBlank().startsWith("\"").endsWith("\"");
+        assertThat(rList.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("private").contains("no-cache");
+        mockMvc.perform(get("/api/chat-reviews").header(HttpHeaders.IF_NONE_MATCH, listEtag))
+                .andExpect(status().isNotModified())
+                .andExpect(header().string(HttpHeaders.ETAG, listEtag))
+                .andExpect(content().string(""));
+        when(service.list()).thenReturn(list2);
+        String listEtag2 = mockMvc.perform(get("/api/chat-reviews").header(HttpHeaders.IF_NONE_MATCH, listEtag))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(listEtag2).isNotBlank().isNotEqualTo(listEtag);
+
+        // 4) GET /api/chat-reviews/{id}
+        MvcResult rDetail = mockMvc.perform(get("/api/chat-reviews/cr1"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists(HttpHeaders.ETAG))
+                .andReturn();
+        String detailEtag = rDetail.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(detailEtag).isNotBlank().startsWith("\"").endsWith("\"");
+        assertThat(rDetail.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("private").contains("no-cache");
+        mockMvc.perform(get("/api/chat-reviews/cr1").header(HttpHeaders.IF_NONE_MATCH, detailEtag))
+                .andExpect(status().isNotModified())
+                .andExpect(header().string(HttpHeaders.ETAG, detailEtag))
+                .andExpect(content().string(""));
+        when(service.detail("cr1")).thenReturn(detail2);
+        String detailEtag2 = mockMvc.perform(get("/api/chat-reviews/cr1").header(HttpHeaders.IF_NONE_MATCH, detailEtag))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(detailEtag2).isNotBlank().isNotEqualTo(detailEtag);
+
+        // Account switch -> none of the 4 endpoints may return 304
+        when(currentMember.accountId(any())).thenReturn("acc-2");
+        when(currentMember.id(any())).thenReturn("wg");
+
+        assertThat(mockMvc.perform(get("/api/chat-reviews/automation").header(HttpHeaders.IF_NONE_MATCH, autoEtag2))
+                .andExpect(status().isOk()).andReturn().getResponse().getHeader(HttpHeaders.ETAG))
+                .isNotEqualTo(autoEtag2);
+        assertThat(mockMvc.perform(get("/api/chat-reviews/config").header(HttpHeaders.IF_NONE_MATCH, cfgEtag2))
+                .andExpect(status().isOk()).andReturn().getResponse().getHeader(HttpHeaders.ETAG))
+                .isNotEqualTo(cfgEtag2);
+        assertThat(mockMvc.perform(get("/api/chat-reviews").header(HttpHeaders.IF_NONE_MATCH, listEtag2))
+                .andExpect(status().isOk()).andReturn().getResponse().getHeader(HttpHeaders.ETAG))
+                .isNotEqualTo(listEtag2);
+        assertThat(mockMvc.perform(get("/api/chat-reviews/cr1").header(HttpHeaders.IF_NONE_MATCH, detailEtag2))
+                .andExpect(status().isOk()).andReturn().getResponse().getHeader(HttpHeaders.ETAG))
+                .isNotEqualTo(detailEtag2);
     }
 }
