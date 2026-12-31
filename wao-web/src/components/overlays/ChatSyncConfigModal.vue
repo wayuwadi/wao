@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { vDialogFocus } from '@/utils/dialogFocus'
 /** 飞书任务收集配置；聊天归档已退役，保留共用凭据与群成员设置。 */
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import FeishuApiUsagePanel from '@/components/FeishuApiUsagePanel.vue'
 import { useDataStore } from '@/stores/data'
 import { toast } from '@/composables/toast'
@@ -68,7 +68,14 @@ async function copyEventUrl() {
   )
 }
 
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || busy.value) return
+  event.preventDefault()
+  emit('close')
+}
+
 onMounted(async () => {
+  window.addEventListener('keydown', onKeydown)
   try {
     const [c, q] = await Promise.all([
       fetchChatSyncConfig(),
@@ -92,6 +99,10 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
 })
 
 /** 拉机器人所在的群 —— 需要先把 App ID / Secret 存下来，服务端才有凭据可用。 */
@@ -181,12 +192,11 @@ async function save() {
 
 <template>
   <div class="mask" @click="emit('close')"></div>
-  <div v-dialog-focus tabindex="-1" :aria-busy="loading" class="modal">
+  <div v-dialog-focus tabindex="-1" role="dialog" aria-modal="true" aria-label="飞书任务收集" :aria-busy="loading" class="modal">
     <div class="head">
       <div class="title">飞书任务收集</div>
-      <span class="head-tip">只收集 @机器人 的任务，不同步聊天记录</span>
       <div class="spacer"></div>
-      <button class="close" @click="emit('close')"><i class="ri-close-line"></i></button>
+      <button type="button" class="close" aria-label="关闭" @click="emit('close')"><i class="ri-close-line"></i></button>
     </div>
 
     <FeishuApiUsagePanel />
@@ -204,7 +214,6 @@ async function save() {
             :placeholder="cfg?.appSecretSet ? `App Secret（已配置 ${cfg.appSecretMask}，留空不改）` : 'App Secret'"
           />
         </div>
-        <div class="tip">凭据加密保存在服务端，页面上只显示脱敏形态。机器人需要已经在目标群里，并开通读取群消息与群成员的权限。</div>
       </div>
 
       <div class="section">
@@ -250,21 +259,16 @@ async function save() {
           </label>
         </div>
         <div class="tip">
-          在群里 @ 机器人说「记录任务：…」、「记录想法：…」或直接说内容，会记入发言人自己的未排期任务列表。
-          每个人需要先用同一飞书账号登录过 WAO；普通群聊不会被收集。
-          配置事件订阅后可即时收集，同时每 10 分钟自动检查一次近期消息；若本月额度用尽，定时检查会暂停至下月。
-          撤回这条原消息时，对应任务也会自动删除。
-          手机上直接用飞书的语音输入说完就发即可；发语音条我认不出来，会回一句提示让你转文字。
+          群内 @ 机器人即时建任务，每 10 分钟检查近期消息，撤回原消息时对应任务也会自动删除。
         </div>
         <div class="event-url">
           <span class="mono ellip">{{ eventUrl }}</span>
-          <button class="mini-btn" @click="copyEventUrl"><i class="ri-file-copy-line"></i>复制事件订阅地址</button>
+          <button type="button" class="mini-btn" @click="copyEventUrl"><i class="ri-file-copy-line"></i>复制事件订阅地址</button>
         </div>
         <div class="event-requirement">
           <i class="ri-information-line"></i>
           <span>
-            请订阅 <b>im.message.receive_v1</b>、<b>im.message.reaction.created_v1</b> 与
-            <b>im.message.recalled_v1</b> 并配置 Verification Token 或 Encrypt Key，即可即时收集任务、处理派工和撤回。
+            需订阅 <b>im.message.receive_v1</b>、<b>im.message.reaction.created_v1</b>、<b>im.message.recalled_v1</b>。
           </span>
         </div>
         <div class="two">
@@ -318,7 +322,6 @@ async function save() {
             </select>
           </label>
         </div>
-        <div class="tip">成员在原消息上添加“人工派工 / AI Run 中”表情即可启动 AI Run；默认流程为 Get（已收下）→ 飞机（执行中）→ Done（完成待验收）。</div>
         <div class="label sub-label">任务进入「收集中」时 @ 这些人</div>
         <div class="mention-list">
           <label v-for="s in senders.filter((x) => x.id)" :key="s.id" class="mention">
@@ -327,13 +330,12 @@ async function save() {
           </label>
           <div v-if="!senders.filter((x) => x.id).length" class="empty">先在上面读取群成员，这里才能勾人</div>
         </div>
-        <div class="tip">操作人自己永远不会被 @；一个人都不勾就只发通知不 @ 人。</div>
       </div>
 
       <div class="foot">
         <div class="spacer"></div>
-        <button class="btn-ghost" @click="emit('close')">取消</button>
-        <button class="btn-primary" :disabled="busy" @click="save">保存配置</button>
+        <button type="button" class="btn-ghost" @click="emit('close')">取消</button>
+        <button type="button" class="btn-primary" :disabled="busy" @click="save">保存配置</button>
       </div>
     </template>
   </div>
@@ -343,7 +345,7 @@ async function save() {
 .mask {
   position: fixed;
   inset: 0;
-  background: rgba(23, 25, 35, 0.32);
+  background: var(--wao-mask-bg);
   z-index: 100;
   animation: waoFade 0.15s ease;
 }
@@ -357,11 +359,13 @@ async function save() {
   max-height: 86vh;
   overflow-y: auto;
   background: var(--wao-bg-card);
-  border-radius: 14px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-modal);
   z-index: 101;
   box-shadow: var(--wao-shadow-modal);
   animation: waoPop 0.16s ease;
   padding: 20px 22px;
+  color: var(--wao-text);
 }
 .spacer {
   flex: 1;
@@ -373,38 +377,36 @@ async function save() {
   flex-wrap: wrap;
 }
 .title {
-  font-size: 16px;
-  font-weight: 700;
-}
-.head-tip {
-  font-size: 12px;
-  color: var(--wao-text-weak);
+  font-size: var(--wao-font-section);
+  font-weight: 600;
+  color: var(--wao-text);
 }
 .close {
   width: 28px;
   height: 28px;
   border: none;
   background: none;
-  border-radius: 7px;
+  border-radius: var(--wao-radius-control);
   cursor: pointer;
   color: var(--wao-text-3);
 }
 .close:hover {
   background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
 }
 .loading {
   padding: 30px 0;
   text-align: center;
-  color: var(--wao-text-weak);
-  font-size: 13px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
 }
 .section {
   margin-top: 18px;
 }
 .label {
-  font-size: 12px;
-  color: var(--wao-text-weak);
-  letter-spacing: 1px;
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+  color: var(--wao-text-2);
 }
 .label-row {
   display: flex;
@@ -424,37 +426,36 @@ async function save() {
   width: 100%;
   min-width: 0;
   border: 1px solid var(--wao-line-control);
-  border-radius: 9px;
+  border-radius: var(--wao-radius-control);
   padding: 0 10px;
-  font-size: 13px;
+  font-size: var(--wao-font-help);
   background: var(--wao-bg-card);
   color: var(--wao-text);
   outline: none;
 }
 .input:focus {
   border-color: var(--wao-primary);
-  box-shadow: 0 0 0 3px rgba(67, 88, 214, 0.12);
 }
 .input:disabled {
   background: var(--wao-bg-sub);
 }
 .input.mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: var(--wao-font-caption);
 }
 .tip {
   margin-top: 8px;
-  font-size: 11.5px;
-  color: var(--wao-text-weak);
-  line-height: 1.8;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  line-height: 1.6;
 }
 .mini-btn {
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--wao-line-control);
   background: var(--wao-bg-card);
-  border-radius: 7px;
-  font-size: 12px;
+  border-radius: var(--wao-radius-control);
+  font-size: var(--wao-font-caption);
   color: var(--wao-text-2);
   cursor: pointer;
   display: inline-flex;
@@ -463,6 +464,7 @@ async function save() {
 }
 .mini-btn:hover:not(:disabled) {
   background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
 }
 .mini-btn:disabled {
   opacity: 0.55;
@@ -473,18 +475,18 @@ async function save() {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
+  font-size: var(--wao-font-help);
   color: var(--wao-text-2);
 }
 .pid {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  color: var(--wao-text-faint);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
 }
 .chat-list {
   margin-top: 8px;
   border: 1px solid var(--wao-divider);
-  border-radius: 10px;
+  border-radius: var(--wao-radius-control);
   max-height: 168px;
   overflow-y: auto;
 }
@@ -503,10 +505,11 @@ async function save() {
   background: var(--wao-bg-hover-2);
 }
 .chat-row.on {
-  background: var(--wao-primary-soft);
+  background: var(--wao-bg-sub);
+  font-weight: 600;
 }
 .chat-name {
-  font-size: 13px;
+  font-size: var(--wao-font-help);
   color: var(--wao-text);
   flex: 1;
   min-width: 0;
@@ -523,7 +526,7 @@ async function save() {
   height: 28px;
   border: none;
   background: none;
-  border-radius: 7px;
+  border-radius: var(--wao-radius-control);
   color: var(--wao-text-3);
   cursor: pointer;
 }
@@ -533,8 +536,8 @@ async function save() {
 }
 .empty {
   margin-top: 8px;
-  font-size: 12px;
-  color: var(--wao-text-weak);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
 }
 .foot {
   margin-top: 22px;
@@ -542,38 +545,90 @@ async function save() {
   align-items: center;
   gap: 10px;
 }
-.switch { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--wao-text-2); cursor: pointer; }
-.sub-label { margin-top: 12px; }
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
+  cursor: pointer;
+}
+.sub-label {
+  margin-top: 12px;
+}
 .event-url {
   margin-top: 8px;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
-  border-radius: 9px;
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
 }
-.event-url .mono { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--wao-text-2); }
-.event-requirement { margin-top: 8px; display: flex; align-items: flex-start; gap: 7px; padding: 8px 10px; border-radius: 9px; background: var(--wao-primary-soft); color: var(--wao-text-2); font-size: 11.5px; line-height: 1.65; }
-.event-requirement i { color: var(--wao-primary-text); margin-top: 2px; }
-.reaction-flow { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 8px; }
-.reaction-flow label { min-width: 0; display: grid; gap: 5px; color: var(--wao-text-weak); font-size: 11.5px; }
-.reaction-flow > i { align-self: center; margin-top: 18px; color: var(--wao-text-faint); }
-.mention-list { margin-top: 8px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.mention { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--wao-text-2); cursor: pointer; }
-.history-run { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--wao-divider); }
-.history-controls { margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.history-controls .run-day .input { width: 132px; }
-.run-day { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--wao-text-weak); }
-.run-day .input { width: 138px; height: 34px; }
+.event-url .mono {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
+}
+.event-requirement {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+}
+.event-requirement i {
+  color: var(--wao-text-3);
+}
+.reaction-flow {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 8px;
+}
+.reaction-flow label {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.reaction-flow > i {
+  align-self: center;
+  margin-top: 18px;
+  color: var(--wao-text-3);
+}
+.mention-list {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.mention {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  cursor: pointer;
+}
 .btn-ghost {
   height: 34px;
   padding: 0 14px;
-  border: 1px solid var(--wao-line-strong);
+  border: 1px solid var(--wao-line-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
-  border-radius: 8px;
-  font-size: 13px;
+  border-radius: var(--wao-radius-control);
+  font-size: var(--wao-font-help);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -581,6 +636,7 @@ async function save() {
 }
 .btn-ghost:hover:not(:disabled) {
   background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .btn-ghost:disabled {
   opacity: 0.55;
@@ -590,22 +646,29 @@ async function save() {
   height: 34px;
   padding: 0 16px;
   background: var(--wao-primary);
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  font-size: 13px;
+  color: var(--wao-on-primary);
+  border: 1px solid var(--wao-primary);
+  border-radius: var(--wao-radius-control);
+  font-size: var(--wao-font-help);
   font-weight: 500;
   cursor: pointer;
 }
 .btn-primary:hover:not(:disabled) {
   background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
 }
 .btn-primary:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 @media (max-width: 560px) {
-  .reaction-flow { grid-template-columns: 1fr; align-items: stretch; }
-  .reaction-flow > i { transform: rotate(90deg); margin: 0 auto; }
+  .reaction-flow {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+  .reaction-flow > i {
+    transform: rotate(90deg);
+    margin: 0 auto;
+  }
 }
 </style>

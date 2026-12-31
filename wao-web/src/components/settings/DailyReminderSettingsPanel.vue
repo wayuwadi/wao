@@ -163,17 +163,13 @@ onMounted(() => {
 <template>
   <section class="reminder-card">
     <div class="reminder-head">
-      <div>
-        <h2>系统 · 每日提醒</h2>
-        <p>按上海时间保存 WAO 站内记录，不发送到飞书群。下方按已保存配置检查；试发会真实执行并保存记录。</p>
-      </div>
+      <h2>系统 · 每日提醒</h2>
       <button v-if="canManage" type="button" :disabled="Boolean(busyId)" @click="add">
         <i class="ri-add-line"></i>新增提醒
       </button>
       <span v-else>仅管理员可编辑</span>
     </div>
 
-    <p class="visibility-notice" role="note">每日提醒目前不会出现在通知中心；执行成功仅表示记录已保存。</p>
     <div v-if="loading && !drafts.length" class="reminder-state" aria-busy="true"></div>
     <div v-else-if="error && !drafts.length" class="reminder-state error" role="alert">
       {{ error }}<button type="button" @click="load">重新加载</button>
@@ -265,53 +261,69 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.visibility-notice { margin: 12px 16px; padding: 10px 12px; border-radius: 7px; color: var(--wao-warning-strong); background: var(--wao-warning-bg); }
-.reminder-diagnosis summary { cursor: pointer; color: var(--wao-primary-text); }
-.reminder-diagnosis { padding: 9px 10px; border-radius: 7px; background: var(--wao-bg-sub); font-size: var(--wao-font-caption); line-height: 1.6; }
-.reminder-diagnosis ul { margin: 5px 0 0; padding-left: 18px; }
-.reminder-diagnosis a { color: var(--wao-primary-text); }
+.reminder-diagnosis summary {
+  cursor: pointer;
+  color: var(--wao-text-2);
+}
+.reminder-diagnosis {
+  padding: 8px 10px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  font-size: var(--wao-font-caption);
+  line-height: 1.6;
+  color: var(--wao-text-3);
+}
+.reminder-diagnosis ul {
+  margin: 5px 0 0;
+  padding-left: 18px;
+}
+.reminder-diagnosis a {
+  color: var(--wao-primary-text);
+}
 .reminder-card {
   border: 1px solid var(--wao-line);
-  border-radius: 12px;
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
   overflow: hidden;
 }
 .reminder-head {
-  padding: 15px 16px;
-  background: var(--wao-bg-sub);
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--wao-line);
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
-}
-.reminder-head > div {
-  flex: 1;
 }
 h2,
 p {
   margin: 0;
 }
 h2 {
-  font-size: var(--wao-font-body);
-}
-p {
-  margin-top: 5px;
-  color: var(--wao-text-weak);
-  font-size: var(--wao-font-caption);
-  line-height: 1.55;
+  font-size: var(--wao-font-section);
+  font-weight: 600;
+  color: var(--wao-text);
 }
 .reminder-head > span {
-  color: var(--wao-primary-text);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
 .reminder-head button,
 .reminder-state button {
-  border: 0;
-  border-radius: 7px;
-  padding: 7px 10px;
-  color: #fff;
-  background: var(--wao-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  padding: 6px 12px;
+  color: var(--wao-text);
+  background: var(--wao-bg-card);
+  font-size: var(--wao-font-body);
   cursor: pointer;
   white-space: nowrap;
+}
+.reminder-head button:hover:not(:disabled),
+.reminder-state button:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
 }
 .reminder-head button:disabled {
   opacity: 0.5;
@@ -321,12 +333,14 @@ p {
   display: grid;
 }
 .reminder-row {
-  padding: 13px 16px;
-  border-top: 1px solid var(--wao-divider);
+  padding: 14px 16px;
   display: grid;
-  grid-template-columns: 112px minmax(0, 1fr) 160px;
+  grid-template-columns: 140px minmax(0, 1fr) 168px;
   gap: 12px;
   align-items: start;
+}
+.reminder-row + .reminder-row {
+  border-top: 1px solid var(--wao-divider);
 }
 .time-field {
   display: flex;
@@ -334,19 +348,20 @@ p {
   gap: 6px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
+  white-space: nowrap;
 }
 .time-field input,
 .reminder-fields input,
 .reminder-fields textarea {
-  border: 1px solid var(--wao-line);
-  border-radius: 7px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
   color: var(--wao-text);
   background: var(--wao-bg-card);
 }
 .time-field input {
   min-width: 0;
-  width: 78px;
-  padding: 7px 5px;
+  width: 94px;
+  padding: 7px 6px;
 }
 .reminder-fields {
   min-width: 0;
@@ -374,20 +389,20 @@ p {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
 
 .actions {
   display: flex;
-  gap: 5px;
+  gap: 6px;
 }
 .actions button {
   white-space: nowrap;
-  font-size: var(--wao-font-body);
-  border: 0;
-  border-radius: 6px;
-  padding: 6px 8px;
+  font-size: var(--wao-font-help);
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  padding: 6px 10px;
   cursor: pointer;
 }
 .actions button:disabled {
@@ -395,21 +410,32 @@ p {
   cursor: default;
 }
 .actions .primary {
-  color: #fff;
+  color: var(--wao-on-primary);
   background: var(--wao-primary);
+  border-color: var(--wao-primary);
+}
+.actions .primary:hover:not(:disabled) {
+  background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
 }
 .actions .ghost {
-  color: var(--wao-primary-text);
-  background: var(--wao-primary-soft);
+  color: var(--wao-text-2);
+  background: var(--wao-bg-card);
+  border-color: var(--wao-line-control);
+}
+.actions .ghost:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .actions .danger {
   color: var(--wao-danger-strong);
   background: var(--wao-danger-bg);
+  border-color: var(--wao-danger-line);
 }
 .reminder-state {
   min-height: 90px;
   padding: 16px;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -425,24 +451,19 @@ p {
 .inline-message {
   margin: 0 16px 14px;
   padding: 8px 10px;
-  border-radius: 7px;
+  border-radius: var(--wao-radius-control);
   font-size: var(--wao-font-caption);
 }
 .inline-message.error {
   background: var(--wao-danger-bg);
 }
-.inline-message.result { color: var(--wao-text); background: var(--wao-bg-sub); }
+.inline-message.result {
+  color: var(--wao-text);
+  background: var(--wao-bg-sub);
+}
 .inline-message.success {
-  color: var(--wao-success);
-  background: color-mix(in srgb, var(--wao-success) 9%, transparent);
-}
-.spin {
-  animation: spin 0.9s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+  color: var(--wao-success-strong);
+  background: var(--wao-success-bg);
 }
 @media (max-width: 720px) {
   .reminder-row {
