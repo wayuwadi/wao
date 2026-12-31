@@ -32,6 +32,10 @@ watch(() => props.source, (source, _, cleanup) => {
   loaded.value = false
   if (typeof source === 'string') {
     fileSrc.value = ''
+    if (parseChatFileUrl(source)) {
+      store.pinChatImage(source)
+      cleanup(() => store.unpinChatImage(source))
+    }
   } else {
     const url = URL.createObjectURL(source)
     fileSrc.value = url

@@ -177,8 +177,6 @@
   border: 1px solid transparent;
   margin-bottom: 1px;
   contain: layout style;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 56px;
   transition:
     background 0.18s,
     border-color 0.18s;
@@ -457,7 +455,7 @@
   align-items: start;
   border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
-  contain: layout style;
+  contain: style;
   transition:
     background-color 0.12s ease,
     border-color 0.12s ease;

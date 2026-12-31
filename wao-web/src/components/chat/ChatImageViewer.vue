@@ -43,6 +43,12 @@ const label = computed(() => {
 })
 const local = ref('')
 const src = computed(() => typeof selected.value === 'string' ? store.resolveChatImage(selected.value) : local.value)
+watch(selected, (source, _, cleanup) => {
+  if (typeof source === 'string' && store.pinChatImage) {
+    store.pinChatImage(source)
+    cleanup(() => store.unpinChatImage(source))
+  }
+}, { immediate: true })
 const failed = ref(false)
 const busy = ref(false)
 const notice = ref('')
