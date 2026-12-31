@@ -1835,6 +1835,17 @@ textarea {
   position: relative;
   z-index: 1;
 }
+.hero-copy :deep(.weather-compact p button) {
+  background: transparent;
+  color: var(--wao-on-primary);
+  border-color: color-mix(in srgb, var(--wao-on-primary) 45%, transparent);
+  padding: 2px 8px;
+  margin-left: 6px;
+}
+.hero-copy :deep(.weather-compact p button:hover:not(:disabled)) {
+  background: color-mix(in srgb, var(--wao-on-primary) 14%, transparent);
+  border-color: color-mix(in srgb, var(--wao-on-primary) 72%, transparent);
+}
 .hero-flow {
   align-self: stretch;
   padding: 12px 14px;

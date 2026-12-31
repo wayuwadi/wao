@@ -103,6 +103,8 @@ describe('E17 今日节奏与项目弹窗纯净减噪回归', () => {
     const rhythmSrc = readSrc('components/workday/WorkdayRhythmPage.vue')
     const bfMatches = rhythmSrc.match(/backdrop-filter\s*:[^;]+/gi) ?? []
     expect(bfMatches.every((decl) => /:\s*none$/i.test(decl.trim()))).toBe(true)
+    // 守护英雄卡内天气重试更新按钮在浅/暗双主题下保持高对比度（非白底白字）
+    expect(rhythmSrc).toMatch(/\.hero-copy\s+:deep\(\.weather-compact\s+p\s+button\)\s*\{[^}]*background:\s*transparent;[^}]*color:\s*var\(--wao-on-primary\);/s)
   })
 
   it('NewProjectModal 去除冗长提示，打开自动聚焦，支持 Esc 关闭与 Ctrl/Cmd+Enter 提交，且选中态中性单焦点', async () => {
