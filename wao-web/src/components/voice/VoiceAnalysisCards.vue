@@ -781,6 +781,26 @@ function toggleActionDone(action: VoiceAnalysisActionItem) {
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.todo-convert-btn:not(.converted) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.action-row:hover .todo-convert-btn:not(.converted),
+.action-row:focus-within .todo-convert-btn:not(.converted),
+.todo-convert-btn:not(.converted):disabled {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .todo-convert-btn:not(.converted) {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .todo-convert-btn:hover:not(:disabled) {

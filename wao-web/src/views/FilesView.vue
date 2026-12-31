@@ -1750,9 +1750,9 @@ onBeforeUnmount(() => {
             </div>
             <div class="file-sub">
               {{ page.fileName }} · {{ page.updatedAt }} ·
-              <span v-if="page.projectId" class="project-badge"
-                >项目 · {{ projectName(page.projectId) }}</span
-              >
+              <template v-if="page.projectId">
+                <span class="project-badge">项目 · {{ projectName(page.projectId) }}</span> ·
+              </template>
               <span class="wao-mono">{{ absoluteUrl(page.url) }}</span>
             </div>
           </div>
@@ -2248,6 +2248,16 @@ onBeforeUnmount(() => {
   outline-offset: -2px;
   background: var(--wao-primary-soft);
 }
+.file-row :deep(.file-display-name .name-row button) {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.file-row:hover :deep(.file-display-name .name-row button),
+.file-row:focus-within :deep(.file-display-name .name-row button) {
+  opacity: 1;
+  pointer-events: auto;
+}
 .file-icon {
   width: 36px;
   height: 36px;
@@ -2688,6 +2698,10 @@ select:focus-visible,
   }
 }
 @media (max-width: 760px), (hover: none), (pointer: coarse) {
+  .file-row :deep(.file-display-name .name-row button) {
+    opacity: 1;
+    pointer-events: auto;
+  }
   .copy-btn,
   .dl-btn,
   .img-copy,

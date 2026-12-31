@@ -64,6 +64,9 @@ describe('飞书群聊同步扩展配置', () => {
     expect(wrapper.text()).toContain('对应任务也会自动删除')
     expect(wrapper.text()).toContain('im.message.receive_v1')
     expect(wrapper.text()).toContain('10 分钟')
+    for (const jargon of ['兜底', '事件回调', '共享冷却', '轮询']) {
+      expect(wrapper.text()).not.toContain(jargon)
+    }
     expect(wrapper.text()).not.toContain('立即同步今天')
     expect(wrapper.text()).not.toContain('补录历史')
     expect(api.runChatSync).not.toHaveBeenCalled()

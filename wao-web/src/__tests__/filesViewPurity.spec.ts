@@ -336,10 +336,57 @@ describe('FilesView 界面纯净收敛与单实例菜单零功能缩减', () => 
     }
   })
 
-  it('严守性能红线：FilesView 保持单实例菜单、0 backdrop-filter、0 静态 will-change', () => {
+  it('托管网页元信息行在项目标签与 URL 之间补充 · 分隔符，且文件行改名按钮收敛至悬停/聚焦显现并保留改名能力', async () => {
+    const fileItem: FileItem = {
+      id: 'f-rename-1',
+      name: 'spec.pdf',
+      displayName: '需求规格书',
+      size: '240 KB',
+      byteSize: 245760,
+      icon: 'ri-file-pdf-line',
+      by: '小明',
+      time: '今天 09:00',
+      link: '/api/files/f-rename-1/download',
+    }
+    const pageItem: HostedPage = {
+      id: 'page-proj-1',
+      slug: 'proj-report',
+      title: '项目周报',
+      fileName: 'proj.html',
+      hasIcon: false,
+      updatedAt: '今天 12:00',
+      url: '/api/pages/proj-report',
+      projectId: 'p-1',
+      published: true,
+      revision: 1,
+    }
+    const { data, wrapper } = mountFilesView({ files: [fileItem], hostedPages: [pageItem] })
+    data.projects = [{ id: 'p-1', name: '核心平台', color: '#4358d6', icon: 'ri-folder-line' } as never]
+    try {
+      await flushPromises()
+      // 文件行改名按钮仍在 DOM 中可操作，点击可进入重命名编辑态
+      const renameBtn = wrapper.get('[data-file-id="f-rename-1"] [title="修改 WAO 展示名称"]')
+      await renameBtn.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-file-id="f-rename-1"] input[aria-label="文件展示名称"]').exists()).toBe(true)
+
+      // 托管网页元信息行：蓝色项目标签与 URL 之间有 · 分隔符
+      await wrapper.findAll('.seg-btn')[2]!.trigger('click')
+      await flushPromises()
+      const metaText = wrapper.get('.file-row .file-sub').text()
+      expect(metaText).toMatch(/项目 · 核心平台\s*·\s*https?:\/\/.*\/api\/pages\/proj-report/)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('严守性能红线：FilesView 保持单实例菜单、0 backdrop-filter、0 静态 will-change 且改名按钮按悬停/聚焦显现', () => {
     const src = readFileSync(resolve(__dirname, '../views/FilesView.vue'), 'utf8')
     expect(src.match(/<ContextActionMenu\b/g)).toHaveLength(1)
     expect(src).not.toMatch(/backdrop-filter:(?!\s*none\b)/i)
     expect(src).not.toContain('will-change:')
+    expect(src).toContain('.file-row :deep(.file-display-name .name-row button)')
+    expect(src).toContain('.file-row:hover :deep(.file-display-name .name-row button)')
+    expect(src).toContain('.file-row:focus-within :deep(.file-display-name .name-row button)')
   })
 })
