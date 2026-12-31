@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
 import { availableInDialog, focusDialog } from '@/utils/dialogFocus'
@@ -21,6 +21,10 @@ const props = withDefaults(
   { description: '', width: '1000px', height: 'min(760px, calc(100dvh - 48px))', embedded: false, icon: 'ri-sparkling-2-line', showIcon: undefined, closeDisabled: false, maskClosable: true, appearance: 'default' },
 )
 const emit = defineEmits<{ close: [] }>()
+const cleanDescription = computed(() => {
+  const desc = props.description.trim()
+  return desc && desc !== props.title.trim() ? desc : ''
+})
 const dialog = ref<HTMLElement>()
 let pointerStartedInside = false
 const { fullscreenStyle } = useMobileVisualViewport('settings')
@@ -121,7 +125,7 @@ onBeforeUnmount(() => {
               :title="title"
               :aria-label="title"
             >{{ title }}</h2>
-            <p v-if="description">{{ description }}</p>
+            <p v-if="cleanDescription">{{ cleanDescription }}</p>
           </div>
           <button
             v-if="!embedded"
@@ -160,7 +164,7 @@ onBeforeUnmount(() => {
   max-height: calc(100dvh - 48px);
   min-height: 0;
   overflow: hidden;
-  border: 1px solid var(--wao-divider);
+  border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-modal);
   background: var(--wao-bg-card);
   color: var(--wao-text);
@@ -202,14 +206,15 @@ p {
 }
 .title-icon {
   flex-shrink: 0;
-  width: 42px;
-  height: 42px;
+  width: 40px;
+  height: 40px;
   display: grid;
   place-items: center;
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  border-radius: 12px;
-  font-size: 22px;
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text-2);
+  border-radius: var(--wao-radius-card);
+  font-size: var(--wao-font-title);
 }
 .dialog-close {
   margin-left: auto;
@@ -218,15 +223,16 @@ p {
   height: 34px;
   display: grid;
   place-items: center;
-  border: 0;
-  border-radius: 8px;
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-weak);
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
   cursor: pointer;
-  font-size: 20px;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  font-size: var(--wao-font-title);
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .dialog-close:hover:not(:disabled) {
+  border-color: var(--wao-line);
   background: var(--wao-bg-hover);
   color: var(--wao-text);
 }
@@ -271,9 +277,17 @@ p {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
+}
+.dialog-content :deep(.settings-shell-nav [aria-current='page']),
+.dialog-content :deep(.settings-shell-nav .active) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+  font-weight: 600;
 }
 .dialog-footer {
   flex-shrink: 0;
