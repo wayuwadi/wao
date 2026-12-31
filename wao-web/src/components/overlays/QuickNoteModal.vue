@@ -12,7 +12,6 @@ import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { toast } from '@/composables/toast'
 import type { RichDocContent } from '@/types'
-import { startAutoNoteEnrichment } from '@/utils/autoNoteEnrichment'
 import { readNoteDraft, writeNoteDraft, removeNoteDraft } from '@/utils/noteDraftStorage'
 // 异步加载，理由同 TaskDrawer：ProseMirror 不进首屏包。
 const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/MarkdownEditor.vue'))
@@ -53,6 +52,7 @@ const saveError = ref('')
 const editorWrap = ref<HTMLElement | null>(null)
 const quickNoteEditor = ref<{ flush?: () => void } | null>(null)
 let draftTimer: ReturnType<typeof setTimeout> | null = null
+let focusObserver: MutationObserver | null = null
 
 const archiveName = computed(() => session.currentUser.id && session.currentUser.name
   ? `小记 / ${session.currentUser.name}`
@@ -80,21 +80,54 @@ function onContentChange(value: RichDocContent) {
   content.value = value
 }
 
-/** AppLayout 也监听 Escape；请求飞行时在捕获阶段拦住，避免父层先把弹窗卸载。 */
-function guardSubmittingEscape(event: KeyboardEvent) {
-  if (event.key === 'Escape' && saveState.value === 'submitting') {
+function focusPrimaryInput(): boolean {
+  const target = editorWrap.value?.querySelector<HTMLElement>('.tiptap, textarea, [contenteditable="true"]')
+  if (!target) return false
+  target.focus()
+  return true
+}
+
+/** 统一键盘闭环：提交中拦截 Esc 防误关；非提交态 Esc 一键关闭，⌘/Ctrl+Enter 快捷保存。 */
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return
+  if (event.key === 'Escape') {
+    if (saveState.value === 'submitting') {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      return
+    }
+    if (!event.defaultPrevented) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      requestClose()
+    }
+    return
+  }
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.defaultPrevented) {
     event.preventDefault()
-    event.stopImmediatePropagation()
+    void save()
   }
 }
 
 onMounted(() => {
-  nextTick(() => editorWrap.value?.querySelector<HTMLElement>('.tiptap')?.focus())
-  window.addEventListener('keydown', guardSubmittingEscape, true)
+  void nextTick(() => {
+    if (!focusPrimaryInput() && editorWrap.value) {
+      focusObserver = new MutationObserver(() => {
+        if (focusPrimaryInput()) {
+          focusObserver?.disconnect()
+          focusObserver = null
+        }
+      })
+      focusObserver.observe(editorWrap.value, { childList: true, subtree: true })
+    }
+  })
+  window.addEventListener('keydown', onWindowKeydown, true)
 })
 onBeforeUnmount(() => {
   if (draftTimer) clearTimeout(draftTimer)
-  window.removeEventListener('keydown', guardSubmittingEscape, true)
+  focusObserver?.disconnect()
+  focusObserver = null
+  window.removeEventListener('keydown', onWindowKeydown, true)
 })
 
 /** 粘贴 / 拖入的图片存进图床，再把地址回插到光标处。 */
@@ -123,6 +156,7 @@ async function save(open = false) {
     if (!id) throw new Error('小记正文为空')
     const doc = data.docById(id)
     try { removeNoteDraft(draftKey, submittedDraft) } catch { /* 服务端已保存，不误报正文保存失败。 */ }
+    saveState.value = 'idle'
     ui.closeModal()
     toast(`已存进「${archiveName.value}」`, 'ri-sticky-note-line')
     if (open) router.push({ path: `/kb/${doc?.kbId ?? data.notesKb().id}`, query: { doc: id } })
@@ -141,13 +175,27 @@ function requestClose() {
 
 <template>
   <div class="mask" @click="requestClose"></div>
-  <div class="modal">
+  <div
+    class="modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="quick-note-title"
+  >
     <div class="head">
-      <i class="ri-sticky-note-line head-icon"></i>
-      <div class="title">新建小记</div>
-      <span class="hint">将归档到「{{ archiveName }}」，稍后可以再整理</span>
+      <i class="ri-sticky-note-line head-icon" aria-hidden="true"></i>
+      <h2 id="quick-note-title" class="title">新建小记</h2>
+      <span class="archive-tag">{{ archiveName }}</span>
       <div class="spacer"></div>
-      <button class="close" title="关闭（Esc）" :disabled="saveState === 'submitting'" @click="requestClose"><i class="ri-close-line"></i></button>
+      <button
+        class="close"
+        type="button"
+        aria-label="关闭"
+        title="关闭（Esc）"
+        :disabled="saveState === 'submitting'"
+        @click="requestClose"
+      >
+        <i class="ri-close-line" aria-hidden="true"></i>
+      </button>
     </div>
 
     <div ref="editorWrap" class="body" @keydown.ctrl.enter.prevent="save()" @keydown.meta.enter.prevent="save()">
@@ -166,15 +214,21 @@ function requestClose() {
     </div>
 
     <div class="foot">
-      <span v-if="saveState === 'error'" class="save-error" role="alert" :title="saveError"><i class="ri-error-warning-line"></i>未保存到服务器，草稿仍在</span>
-      <span v-else-if="draftState === 'error'" class="draft-state" role="alert">浏览器草稿保存失败，请保持弹窗打开并保存到服务器</span>
-      <span v-else-if="draftState !== 'idle'" class="draft-state"><i :class="draftState === 'saving' ? 'ri-loader-4-line spin' : 'ri-checkbox-circle-line'"></i>{{ draftState === 'saving' ? '正在保存草稿' : '草稿已保存' }}</span>
+      <span v-if="saveState === 'error'" class="save-error" role="alert" :title="saveError">
+        <i class="ri-error-warning-line" aria-hidden="true"></i>未保存到服务器，草稿仍在
+      </span>
+      <span v-else-if="draftState === 'error'" class="save-error" role="alert">
+        浏览器草稿保存失败，请保持弹窗打开并保存到服务器
+      </span>
+      <span v-else-if="draftState !== 'idle'" class="draft-state">
+        <i :class="draftState === 'saving' ? 'ri-time-line' : 'ri-checkbox-circle-line'" aria-hidden="true"></i>
+        {{ draftState === 'saving' ? '正在保存草稿' : '草稿已保存' }}
+      </span>
       <span v-else class="foot-tip">⌘/Ctrl + Enter 保存</span>
       <div class="spacer"></div>
-      <button class="btn-ghost" :disabled="!text.trim() || saveState === 'submitting'" @click="save(true)">保存并打开</button>
-      <button class="btn-primary" :disabled="!text.trim() || saveState === 'submitting'" @click="save()">
-        <i v-if="saveState === 'submitting'" class="ri-loader-4-line spin"></i>
-        {{ saveState === 'submitting' ? '正在保存' : saveState === 'error' ? '重试保存' : '保存' }}
+      <button type="button" class="btn-ghost" :disabled="!text.trim() || saveState === 'submitting'" @click="save(true)">保存并打开</button>
+      <button type="button" class="btn-primary" :disabled="!text.trim() || saveState === 'submitting'" @click="save()">
+        {{ saveState === 'submitting' ? '正在保存' : saveState === 'error' ? '重试保存' : '保存小记' }}
       </button>
     </div>
   </div>
@@ -184,9 +238,8 @@ function requestClose() {
 .mask {
   position: fixed;
   inset: 0;
-  background: rgba(23, 25, 35, 0.32);
-  z-index: 100;
-  animation: waoFade 0.15s ease;
+  background: var(--wao-mask-bg);
+  z-index: var(--wao-z-modal);
 }
 .modal {
   position: fixed;
@@ -196,11 +249,12 @@ function requestClose() {
   margin-inline: auto;
   width: min(560px, calc(100vw - 40px));
   background: var(--wao-bg-card);
-  border-radius: 14px;
-  z-index: 101;
+  color: var(--wao-text);
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-modal);
+  z-index: var(--wao-z-modal);
   box-shadow: var(--wao-shadow-modal);
-  animation: waoPop 0.16s ease;
-  padding: 18px 20px 14px;
+  padding: 18px 20px 16px;
 }
 .spacer {
   flex: 1;
@@ -211,18 +265,24 @@ function requestClose() {
   gap: 8px;
 }
 .head-icon {
-  font-size: 17px;
-  color: #7a5cc6;
+  font-size: var(--wao-font-section);
+  color: var(--wao-text-2);
 }
 .title {
-  font-size: 15.5px;
-  font-weight: 700;
+  margin: 0;
+  font-size: var(--wao-font-card-title);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
 }
-.hint {
+.archive-tag {
   min-width: 0;
   overflow: hidden;
-  font-size: 11.5px;
-  color: var(--wao-text-faint);
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -230,87 +290,84 @@ function requestClose() {
   width: 28px;
   height: 28px;
   border: none;
-  background: none;
-  border-radius: 7px;
+  background: transparent;
+  border-radius: var(--wao-radius-control);
   cursor: pointer;
   color: var(--wao-text-3);
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.close:hover {
-  background: var(--wao-bg-hover-2);
+.close:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .close:disabled {
   cursor: wait;
   opacity: 0.45;
 }
 .close i {
-  font-size: 16px;
+  font-size: var(--wao-font-section);
 }
 .body {
   margin-top: 12px;
+  background: var(--wao-bg-sub);
   border: 1px solid var(--wao-line-control);
-  border-radius: 10px;
-  padding: 4px 6px;
+  border-radius: var(--wao-radius-nav);
+  padding: 6px 8px;
 }
 .body:focus-within {
   border-color: var(--wao-primary);
-  box-shadow: 0 0 0 3px rgba(67, 88, 214, 0.1);
+  box-shadow: var(--wao-focus-ring);
 }
 .foot {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 14px;
 }
 .foot-tip {
-  font-size: 11.5px;
-  color: var(--wao-text-faint);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
 }
 .draft-state,
 .save-error {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: var(--wao-font-caption);
 }
 .draft-state {
-  color: var(--wao-text-faint);
+  color: var(--wao-text-3);
 }
-.draft-state i:not(.spin) {
+.draft-state i {
   color: var(--wao-success-strong);
 }
 .save-error {
   color: var(--wao-danger-strong);
 }
-.spin {
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
 .btn-ghost {
-  height: 32px;
+  height: 34px;
   padding: 0 12px;
-  border: 1px solid var(--wao-line-strong);
+  border: 1px solid var(--wao-line-control);
   background: var(--wao-bg-card);
-  border-radius: 8px;
-  font-size: 12.5px;
+  border-radius: var(--wao-radius-control);
+  font-size: var(--wao-font-help);
   color: var(--wao-text-2);
   cursor: pointer;
 }
 .btn-ghost:hover:not(:disabled) {
   background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .btn-primary {
-  height: 32px;
+  height: 34px;
   padding: 0 14px;
   background: var(--wao-primary);
-  color: #fff;
+  color: var(--wao-on-primary);
   border: none;
-  border-radius: 8px;
-  font-size: 12.5px;
+  border-radius: var(--wao-radius-control);
+  font-size: var(--wao-font-help);
   font-weight: 500;
   cursor: pointer;
 }
@@ -321,5 +378,11 @@ function requestClose() {
 .btn-primary:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+.close:focus-visible,
+.btn-ghost:focus-visible,
+.btn-primary:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
 }
 </style>
