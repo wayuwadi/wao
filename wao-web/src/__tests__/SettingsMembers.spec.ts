@@ -93,4 +93,44 @@ describe('设置页真实成员账号创建', () => {
     expect(wrapper.get('.member-account-form .form-error').text()).toContain('该邮箱已经绑定到其他账号')
     expect((inputs[0]!.element as HTMLInputElement).value).toBe('重复成员')
   })
+
+  it('新建成员表单展开自动聚焦姓名输入框，按 Esc 收起并清理监听，同时移除冗余说明文案', async () => {
+    const session = useSessionStore()
+    session.accept({
+      accountId: 'account-admin', identities: [], createdAt: '2026-08-27T09:00:00+08:00',
+      member: { id: 'admin', name: '管理员', initial: '管', color: '#4358D6', role: '管理员' },
+    })
+    session.members = [session.currentUser]
+    session.org = { id: 'wao', name: 'WAO', memberCount: 1 }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/settings', component: { template: '<div />' } }],
+    })
+    await router.push('/settings?tab=members')
+    await router.isReady()
+    const wrapper = mount(SettingsView, { attachTo: document.body, global: { plugins: [router] } })
+
+    expect(wrapper.text()).not.toContain('WAO 不区分「个人版 / 团队版」')
+
+    await wrapper.get('.card-row .btn-primary').trigger('click')
+    await flushPromises()
+    const nameInput = wrapper.get('.member-account-form input[placeholder="成员姓名"]')
+    expect(document.activeElement).toBe(nameInput.element)
+
+    await nameInput.setValue('临时成员')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('.member-account-form').exists()).toBe(false)
+
+    // 切到网站信息页验证技术徽标与长段说明已清零
+    await router.push('/settings?tab=site')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('已读取线上配置')
+    expect(wrapper.text()).not.toContain('无需修改代码或重新发布前端')
+
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    wrapper.unmount()
+    expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
+    removeSpy.mockRestore()
+  })
 })
