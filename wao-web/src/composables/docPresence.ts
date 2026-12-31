@@ -28,6 +28,8 @@ export function useDocPresence(docId: Ref<string | null>) {
   let typed = false
   let timer: ReturnType<typeof setInterval> | null = null
   let inflight = false
+  let windowBlurred = false
+  let listening = false
 
   function markTyping() {
     typed = true
@@ -38,7 +40,7 @@ export function useDocPresence(docId: Ref<string | null>) {
 
   async function beat() {
     const id = docId.value
-    if (!id || !data.apiLive || inflight || document.hidden || !pageVisible.value) return
+    if (!id || !data.apiLive || inflight || document.hidden || windowBlurred || !pageVisible.value) return
     inflight = true
     const wasTyping = typed
     typed = false
@@ -59,15 +61,44 @@ export function useDocPresence(docId: Ref<string | null>) {
     }
   }
 
+  const onVisibilityChange = () => {
+    if (!document.hidden && !windowBlurred && pageVisible.value && docId.value) {
+      void beat()
+    }
+  }
+
+  const onWindowBlur = () => {
+    windowBlurred = true
+  }
+
+  const onWindowFocus = () => {
+    windowBlurred = false
+    if (!document.hidden && pageVisible.value && docId.value) {
+      void beat()
+    }
+  }
+
   function start() {
     if (timer || !pageVisible.value) return
     timer = setInterval(beat, BEAT_MS)
-    document.addEventListener('visibilitychange', beat)
+    if (!listening) {
+      listening = true
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      window.addEventListener('blur', onWindowBlur)
+      window.addEventListener('focus', onWindowFocus)
+    }
   }
   function stop() {
-    if (timer) clearInterval(timer)
-    timer = null
-    document.removeEventListener('visibilitychange', beat)
+    if (timer) {
+      clearInterval(timer)
+      timer = null
+    }
+    if (listening) {
+      listening = false
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('blur', onWindowBlur)
+      window.removeEventListener('focus', onWindowFocus)
+    }
   }
 
   function leave(id: string | null) {

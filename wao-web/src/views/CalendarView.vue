@@ -978,10 +978,22 @@ const isCompactCalendar = useNarrowWorkspace(calendarRoot, 760)
 const hasManualTimelineScroll = ref(false)
 const allDayExpanded = ref(false)
 let monthObserver:ResizeObserver|undefined
-let nowTimer:ReturnType<typeof setInterval>
+let nowTimer:ReturnType<typeof setInterval>|undefined
+let windowBlurred = false
 let hourPxRaf = 0
 let hourPxQueued = false
 let lastCalCardHeight = -1
+
+const syncNowClock = () => {
+  if (!document.hidden && !windowBlurred) nowClock.value = nowIso()
+}
+const onCalendarWindowBlur = () => {
+  windowBlurred = true
+}
+const onCalendarWindowFocus = () => {
+  windowBlurred = false
+  syncNowClock()
+}
 
 function recalcHourPx(cardOverride?: HTMLElement | null, explicitHeight?: number) {
   if (viewMode.value !== 'week' && viewMode.value !== 'day') return
@@ -1012,7 +1024,11 @@ watch(isCompactCalendar, () => {
 
 onMounted(()=>{
   closeNarrowSidebar()
-  nowTimer=setInterval(()=>{if(!document.hidden)nowClock.value=nowIso()},30000)
+  windowBlurred = false
+  window.addEventListener('blur', onCalendarWindowBlur)
+  window.addEventListener('focus', onCalendarWindowFocus)
+  document.addEventListener('visibilitychange', syncNowClock)
+  nowTimer=setInterval(syncNowClock,30000)
   void nextTick(() => recalcHourPx())
   if(typeof ResizeObserver==='undefined') return
   monthObserver=new ResizeObserver(([entry])=>{
@@ -1044,7 +1060,16 @@ onMounted(()=>{
   const card=calendarRoot.value?.querySelector('.cal-card')
   if(card)monthObserver.observe(card)
 })
-onBeforeUnmount(()=>{hourPxQueued=false;if(hourPxRaf)cancelAnimationFrame(hourPxRaf);monthObserver?.disconnect();clearInterval(nowTimer)})
+onBeforeUnmount(()=>{
+  hourPxQueued=false
+  if(hourPxRaf)cancelAnimationFrame(hourPxRaf)
+  monthObserver?.disconnect()
+  if(nowTimer)clearInterval(nowTimer)
+  nowTimer=undefined
+  window.removeEventListener('blur', onCalendarWindowBlur)
+  window.removeEventListener('focus', onCalendarWindowFocus)
+  document.removeEventListener('visibilitychange', syncNowClock)
+})
 function openDay(day:string){ selectedDate.value=day;viewMode.value='day' }
 function pastEvent(event:CalEvt) {
   if(event.taskId && !event.completed && event.deadline)return false
