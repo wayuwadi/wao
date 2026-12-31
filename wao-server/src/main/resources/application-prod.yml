@@ -1,10 +1,4 @@
-server:
-  compression:
-    # Compress at the application before crossing the home-node/cloud link.
-    # SSE, images and downloads keep their existing streaming/binary behavior.
-    enabled: true
-    min-response-size: 2KB
-    mime-types: application/json,text/plain,text/markdown
+# server.compression 统一在 application.yml 中全环境配置（含 1KB 阈值与完整 mime-types，排除 text/event-stream）。
 
 spring:
   data:

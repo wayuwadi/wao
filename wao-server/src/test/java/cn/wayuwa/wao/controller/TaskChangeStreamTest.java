@@ -27,6 +27,8 @@ class TaskChangeStreamTest {
         @PostMapping("/api/tasks/{id}/comments") ApiResponse<String> comment(@PathVariable String id) { return ApiResponse.ok("c1"); }
         @PostMapping("/api/tasks/{id}/subs/{subId}/promote") ApiResponse<List<String>> promote(
                 @PathVariable String id, @PathVariable String subId) { return ApiResponse.ok(List.of(id, "t202")); }
+        @PutMapping("/api/tasks/{id}/children/order") ApiResponse<List<String>> reorderChildren(
+                @PathVariable String id) { return ApiResponse.ok(List.of(id, "t202")); }
     }
     @Test void successfulWritesNotifyOnlyTheAuthenticatedMemberAndFailedWritesStayQuiet() throws Exception {
         var member=mock(CurrentMember.class);
@@ -62,6 +64,7 @@ class TaskChangeStreamTest {
             mvc.perform(post("/api/tasks/t202/comments").header("Test-Member", "first"));
             mvc.perform(delete("/api/tasks/t303").header("Test-Member", "first"));
             mvc.perform(post("/api/tasks/t202/subs/s1/promote").header("Test-Member", "first"));
+            mvc.perform(put("/api/tasks/t202/children/order").header("Test-Member", "first"));
 
             String body = sub.getResponse().getContentAsString();
             assertThat(body).contains("event:changed\ndata:{\"taskId\":\"t101\",\"action\":\"upsert\"}");

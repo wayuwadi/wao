@@ -76,7 +76,11 @@ public class AccountAuthController {
 
     @PostMapping("/auth/logout")
     public ApiResponse<Void> logout(HttpServletRequest request) {
+        String accountId = sessions.currentAccountId(request);
         sessions.logout(request);
+        if (accountId != null) {
+            auth.logout(accountId);
+        }
         return ApiResponse.ok(null);
     }
 

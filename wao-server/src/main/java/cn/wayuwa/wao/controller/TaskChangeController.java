@@ -22,6 +22,13 @@ public class TaskChangeController {
         if (id == null || id.isBlank()) throw new UnauthorizedException("请先登录");
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("X-Accel-Buffering", "no");
-        return stream.subscribe(id);
+        String clientId = firstNonBlank(request.getHeader(TaskChangeAdvice.CLIENT_ID_HEADER), request.getParameter("clientId"));
+        return stream.subscribe(id, clientId);
+    }
+
+    private static String firstNonBlank(String a, String b) {
+        if (a != null && !a.isBlank()) return a;
+        if (b != null && !b.isBlank()) return b;
+        return null;
     }
 }

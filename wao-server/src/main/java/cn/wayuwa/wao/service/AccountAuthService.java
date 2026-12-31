@@ -24,6 +24,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -42,7 +44,12 @@ public class AccountAuthService {
     private final MemberMapper memberMapper;
     private final PasswordEncoder passwordEncoder;
     private final AuthProperties properties;
+    @Autowired(required = false)
+    private ObjectProvider<TaskChangeStream> taskChangeStream;
+    @Autowired(required = false)
+    private ObjectProvider<ConversationEventStream> conversationEventStream;
 
+    @Autowired
     public AccountAuthService(AccountMapper accountMapper, AccountIdentityMapper identityMapper,
                               AccountLoginEventMapper loginEventMapper,
                               PasswordCredentialMapper credentialMapper, MemberMapper memberMapper,
@@ -54,6 +61,42 @@ public class AccountAuthService {
         this.memberMapper = memberMapper;
         this.passwordEncoder = passwordEncoder;
         this.properties = properties;
+    }
+
+    AccountAuthService(AccountMapper accountMapper, AccountIdentityMapper identityMapper,
+                       AccountLoginEventMapper loginEventMapper,
+                       PasswordCredentialMapper credentialMapper, MemberMapper memberMapper,
+                       PasswordEncoder passwordEncoder, AuthProperties properties,
+                       TaskChangeStream taskChangeStream, ConversationEventStream conversationEventStream) {
+        this(accountMapper, identityMapper, loginEventMapper, credentialMapper, memberMapper, passwordEncoder, properties);
+        this.taskChangeStream = taskChangeStream == null ? null : staticProvider(taskChangeStream);
+        this.conversationEventStream = conversationEventStream == null ? null : staticProvider(conversationEventStream);
+    }
+
+    /** 账号登出后主动断开该成员的全部 SSE 长连接，释放服务端连接槽与内存。 */
+    public void logout(String accountId) {
+        if (!StringUtils.hasText(accountId)) return;
+        AccountEntity account = accountMapper.selectById(accountId);
+        if (account == null || !StringUtils.hasText(account.getMemberId())) return;
+        disconnectMemberStreams(account.getMemberId());
+    }
+
+    /** 主动断开指定成员的 SSE 长连接（任务变更流 + 会话事件流）。 */
+    public void disconnectMemberStreams(String memberId) {
+        if (!StringUtils.hasText(memberId)) return;
+        TaskChangeStream taskStream = taskChangeStream == null ? null : taskChangeStream.getIfAvailable();
+        if (taskStream != null) taskStream.disconnect(memberId);
+        ConversationEventStream convStream = conversationEventStream == null ? null : conversationEventStream.getIfAvailable();
+        if (convStream != null) convStream.disconnect(memberId);
+    }
+
+    private static <T> ObjectProvider<T> staticProvider(T instance) {
+        return new ObjectProvider<>() {
+            @Override public T getObject(Object... args) { return instance; }
+            @Override public T getIfAvailable() { return instance; }
+            @Override public T getIfUnique() { return instance; }
+            @Override public T getObject() { return instance; }
+        };
     }
 
     /** 返回账号及其本地成员、已绑定登录方式。 */

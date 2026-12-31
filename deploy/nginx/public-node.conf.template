@@ -9,8 +9,9 @@ server {
     server_tokens off;
     gzip on;
     gzip_vary on;
+    gzip_comp_level 5;
     gzip_min_length 1024;
-    gzip_types text/css application/json application/javascript image/svg+xml;
+    gzip_types text/css text/markdown application/json application/javascript image/svg+xml;
     # Immutable build assets only. No SPA fallback or user uploads.
     location ~ "^/releases/[0-9a-f]{40}/(?:assets/[^.][^\\?]*|release-manifest\.json)$" {
         root /srv/wao;
@@ -42,10 +43,9 @@ server {
         add_header Access-Control-Allow-Origin "https://wao.wayuwa.cn" always;
         add_header Access-Control-Allow-Credentials "true" always;
         add_header Access-Control-Allow-Methods "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS" always;
-        add_header Access-Control-Allow-Headers "Content-Type, X-WAO-CSRF, Range" always;
-        add_header Access-Control-Expose-Headers "Content-Disposition, Content-Range, Accept-Ranges, Content-Length" always;
+        add_header Access-Control-Allow-Headers "Content-Type, X-WAO-CSRF, Range, If-None-Match" always;
+        add_header Access-Control-Expose-Headers "Content-Disposition, Content-Range, Accept-Ranges, Content-Length, ETag" always;
         add_header Vary "Origin" always;
-        add_header Cache-Control "no-store" always;
         if ($request_method = OPTIONS) { return 204; }
         client_max_body_size 1030m;
         proxy_pass ${WAO_EDGE_GATEWAY_SCHEME}://${WAO_EDGE_GATEWAY};
