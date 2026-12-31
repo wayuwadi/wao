@@ -1,6 +1,136 @@
 import Foundation
 
-// MARK: - Frozen Contract Models (auto-evolve-v1)
+// MARK: - Frozen Contract Models (auto-evolve-v2-concurrency, backward compatible with v1)
+
+enum AutoEvolveLaneMode: String, Codable, Equatable, CaseIterable, Identifiable, Sendable {
+    case auto = "auto"
+    case custom = "custom"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "智能分轨"
+        case .custom: return "自选方向"
+        }
+    }
+
+    init(rawOrDefault raw: String?) {
+        let normalized = (raw ?? "").trimmed.lowercased()
+        self = AutoEvolveLaneMode(rawValue: normalized) ?? .auto
+    }
+}
+
+enum AutoEvolveConcurrencyOption: Int, Codable, Equatable, CaseIterable, Identifiable, Sendable {
+    case single = 1
+    case dual = 2
+    case quad = 4
+    case hexa = 6
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .single: return "1 单线"
+        case .dual: return "2 双线"
+        case .quad: return "4 四线"
+        case .hexa: return "6 六线"
+        }
+    }
+}
+
+struct AutoEvolveLaneDefinition: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let label: String
+    let exclusivePaths: [String]
+}
+
+enum AutoEvolveLaneStatus: String, Codable, Equatable, CaseIterable, Sendable {
+    case queued = "QUEUED"
+    case running = "RUNNING"
+    case stopping = "STOPPING"
+    case stopped = "STOPPED"
+    case completed = "COMPLETED"
+    case failed = "FAILED"
+
+    var isActive: Bool {
+        self == .queued || self == .running || self == .stopping
+    }
+
+    var isTerminal: Bool {
+        self == .stopped || self == .completed || self == .failed
+    }
+
+    var label: String {
+        switch self {
+        case .queued: return "排队中"
+        case .running: return "运行中"
+        case .stopping: return "停止中"
+        case .stopped: return "已停止"
+        case .completed: return "已完成"
+        case .failed: return "异常"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self))?.trimmed.uppercased() ?? "QUEUED"
+        self = AutoEvolveLaneStatus(rawValue: raw) ?? .queued
+    }
+}
+
+struct AutoEvolveLaneStateDto: Codable, Equatable, Identifiable, Sendable {
+    let lane: String
+    let label: String
+    let exclusivePaths: [String]
+    let status: AutoEvolveLaneStatus
+    let currentTask: String?
+    let mergedPrCount: Int
+    let updatedAt: String?
+
+    var id: String { lane }
+
+    init(
+        lane: String,
+        label: String? = nil,
+        exclusivePaths: [String]? = nil,
+        status: AutoEvolveLaneStatus,
+        currentTask: String? = nil,
+        mergedPrCount: Int = 0,
+        updatedAt: String? = nil
+    ) {
+        let definition = AutoEvolvePresentation.laneDefinition(for: lane)
+        self.lane = lane
+        self.label = label ?? definition?.label ?? lane
+        self.exclusivePaths = exclusivePaths ?? definition?.exclusivePaths ?? []
+        self.status = status
+        self.currentTask = currentTask
+        self.mergedPrCount = max(0, mergedPrCount)
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case lane, label, exclusivePaths, status, currentTask, mergedPrCount, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedLane = (try? c.decode(String.self, forKey: .lane))?.trimmed ?? ""
+        let definition = AutoEvolvePresentation.laneDefinition(for: decodedLane)
+        lane = decodedLane
+        let rawLabel = try? c.decodeIfPresent(String.self, forKey: .label)?.trimmed
+        label = (rawLabel?.isEmpty == false ? rawLabel! : nil) ?? definition?.label ?? decodedLane
+        exclusivePaths = (try? c.decodeIfPresent([String].self, forKey: .exclusivePaths))
+            ?? definition?.exclusivePaths
+            ?? []
+        status = (try? c.decode(AutoEvolveLaneStatus.self, forKey: .status)) ?? .queued
+        currentTask = try? c.decodeIfPresent(String.self, forKey: .currentTask)
+        mergedPrCount = max(0, (try? c.decode(Int.self, forKey: .mergedPrCount)) ?? 0)
+        updatedAt = try? c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
+typealias AutoEvolveLaneState = AutoEvolveLaneStateDto
 
 enum AutoEvolveStatus: String, Codable, Equatable, CaseIterable, Sendable {
     case running = "RUNNING"
@@ -186,6 +316,22 @@ struct AutoEvolveRun: Codable, Equatable, Identifiable, Sendable {
     let updatedAt: String
     let orcaOnline: Bool
     let notice: String?
+    let maxConcurrency: Int
+    let laneMode: String
+    let lanes: [String]
+    let laneStates: [AutoEvolveLaneStateDto]
+
+    var resolvedLaneMode: AutoEvolveLaneMode {
+        AutoEvolveLaneMode(rawOrDefault: laneMode)
+    }
+
+    var effectiveConcurrencyCount: Int {
+        AutoEvolvePresentation.effectiveConcurrency(
+            requested: maxConcurrency,
+            laneMode: laneMode,
+            selectedLanes: lanes
+        )
+    }
 
     init(
         id: String,
@@ -207,7 +353,11 @@ struct AutoEvolveRun: Codable, Equatable, Identifiable, Sendable {
         endedAt: String? = nil,
         updatedAt: String,
         orcaOnline: Bool = true,
-        notice: String? = nil
+        notice: String? = nil,
+        maxConcurrency: Int = AutoEvolvePresentation.defaultMaxConcurrency,
+        laneMode: String = AutoEvolveLaneMode.auto.rawValue,
+        lanes: [String] = [],
+        laneStates: [AutoEvolveLaneStateDto] = []
     ) {
         self.id = id
         self.ownerMemberId = ownerMemberId
@@ -229,6 +379,10 @@ struct AutoEvolveRun: Codable, Equatable, Identifiable, Sendable {
         self.updatedAt = updatedAt
         self.orcaOnline = orcaOnline
         self.notice = notice
+        self.maxConcurrency = maxConcurrency
+        self.laneMode = laneMode
+        self.lanes = lanes
+        self.laneStates = laneStates
     }
 
     enum CodingKeys: String, CodingKey {
@@ -236,6 +390,7 @@ struct AutoEvolveRun: Codable, Equatable, Identifiable, Sendable {
         case stopAt, maxRounds, currentRound, minQuotaPct, dispatchId, stopReason
         case deliveredPrs, events, summaryMarkdown, startedAt, endedAt, updatedAt
         case orcaOnline, notice
+        case maxConcurrency, laneMode, lanes, laneStates
     }
 
     init(from decoder: Decoder) throws {
@@ -261,8 +416,18 @@ struct AutoEvolveRun: Codable, Equatable, Identifiable, Sendable {
         updatedAt = (try? c.decode(String.self, forKey: .updatedAt)) ?? ""
         orcaOnline = (try? c.decode(Bool.self, forKey: .orcaOnline)) ?? false
         notice = try? c.decodeIfPresent(String.self, forKey: .notice)
+        maxConcurrency = (try? c.decodeIfPresent(Int.self, forKey: .maxConcurrency))
+            ?? AutoEvolvePresentation.defaultMaxConcurrency
+        let rawLaneMode = (try? c.decodeIfPresent(String.self, forKey: .laneMode))?.trimmed.lowercased()
+        laneMode = (rawLaneMode == AutoEvolveLaneMode.custom.rawValue)
+            ? AutoEvolveLaneMode.custom.rawValue
+            : AutoEvolveLaneMode.auto.rawValue
+        lanes = (try? c.decodeIfPresent([String].self, forKey: .lanes)) ?? []
+        laneStates = (try? c.decodeIfPresent([AutoEvolveLaneStateDto].self, forKey: .laneStates)) ?? []
     }
 }
+
+typealias AutoEvolveRunDto = AutoEvolveRun
 
 struct AutoEvolveCurrentResponse: Codable, Equatable, Sendable {
     let active: AutoEvolveRun?
@@ -303,6 +468,9 @@ struct StartAutoEvolveRequest: Codable, Equatable, Sendable {
     let scope: AutoEvolveScope
     let focusPrompt: String?
     let autoDecide: Bool
+    let maxConcurrency: Int?
+    let laneMode: String?
+    let lanes: [String]?
 
     init(
         durationMinutes: Int? = nil,
@@ -311,7 +479,10 @@ struct StartAutoEvolveRequest: Codable, Equatable, Sendable {
         minQuotaPct: Int = AutoEvolvePresentation.defaultMinQuotaPct,
         scope: AutoEvolveScope = .all,
         focusPrompt: String? = nil,
-        autoDecide: Bool = true
+        autoDecide: Bool = true,
+        maxConcurrency: Int? = AutoEvolvePresentation.defaultMaxConcurrency,
+        laneMode: String? = AutoEvolveLaneMode.auto.rawValue,
+        lanes: [String]? = nil
     ) {
         self.durationMinutes = durationMinutes
         self.stopAt = stopAt
@@ -320,6 +491,9 @@ struct StartAutoEvolveRequest: Codable, Equatable, Sendable {
         self.scope = scope
         self.focusPrompt = focusPrompt
         self.autoDecide = autoDecide
+        self.maxConcurrency = maxConcurrency
+        self.laneMode = laneMode
+        self.lanes = lanes
     }
 }
 
@@ -390,7 +564,9 @@ enum AutoEvolvePresentation {
     static let defaultMaxRounds = 5
     static let defaultDurationMinutes = 120
     static let defaultMinQuotaPct = 15
+    static let defaultMaxConcurrency = 2
 
+    static let allowedConcurrencies: [Int] = [1, 2, 4, 6]
     static let maxRoundsRange = 1...10
     static let minQuotaRange = 0...80
     static let durationMinutesRange = 15...720
@@ -398,6 +574,104 @@ enum AutoEvolvePresentation {
 
     static let quotaFloorPresets: [Int] = [10, 15, 20]
     static let roundPresets: [Int] = [3, 5, 8]
+
+    /// 6 条正交互斥泳道（与 24h Server / Web 逐字锁定）
+    static let orthogonalLanes: [AutoEvolveLaneDefinition] = [
+        AutoEvolveLaneDefinition(
+            id: "web_ux",
+            label: "Web 体验与减噪",
+            exclusivePaths: [
+                "wao-web/src/components/",
+                "wao-web/src/views/"
+            ]
+        ),
+        AutoEvolveLaneDefinition(
+            id: "perf_stability",
+            label: "性能与稳定性",
+            exclusivePaths: [
+                "wao-web/src/composables/",
+                "wao-web/src/utils/",
+                "wao-web/src/__tests__/perf*"
+            ]
+        ),
+        AutoEvolveLaneDefinition(
+            id: "ios_native",
+            label: "iOS 原生端",
+            exclusivePaths: [
+                "wao-ios/"
+            ]
+        ),
+        AutoEvolveLaneDefinition(
+            id: "mac_desktop",
+            label: "Mac 桌面端",
+            exclusivePaths: [
+                "wao-client/"
+            ]
+        ),
+        AutoEvolveLaneDefinition(
+            id: "server_sync",
+            label: "服务端与同步",
+            exclusivePaths: [
+                "wao-server/",
+                "docs/api.md"
+            ]
+        ),
+        AutoEvolveLaneDefinition(
+            id: "knowledge_tools",
+            label: "知识库与效率工具",
+            exclusivePaths: [
+                "wao-web/src/views/Knowledge*",
+                "wao-web/src/views/Notes*",
+                "wao-web/src/views/Todo*",
+                "wao-web/src/components/knowledge/",
+                "wao-web/src/components/notes/",
+                "wao-web/src/components/todo/"
+            ]
+        )
+    ]
+
+    static func laneDefinition(for id: String) -> AutoEvolveLaneDefinition? {
+        let normalized = id.trimmed.lowercased()
+        return orthogonalLanes.first { $0.id == normalized }
+    }
+
+    /// 当 laneMode == "custom" 且自选泳道数少于目标并发数时自动收敛为 selectedLanes.count（至少 1），避免空跑线程。
+    static func effectiveConcurrency(
+        requested: Int,
+        laneMode: String,
+        selectedLanes: [String]
+    ) -> Int {
+        let clampedRequested = max(1, min(orthogonalLanes.count, requested))
+        guard laneMode.trimmed.lowercased() == AutoEvolveLaneMode.custom.rawValue else {
+            return clampedRequested
+        }
+        let validUniqueCount = Set(
+            selectedLanes
+                .map { $0.trimmed.lowercased() }
+                .filter { !$0.isEmpty }
+        ).count
+        guard validUniqueCount > 0 else { return 1 }
+        return max(1, min(clampedRequested, validUniqueCount))
+    }
+
+    /// 一键紧急停止时同步将所有在途/排队泳道收敛为 STOPPED（保留已终态的 COMPLETED / FAILED）。
+    static func applyEmergencyStop(
+        to laneStates: [AutoEvolveLaneStateDto],
+        updatedAt: String? = nil
+    ) -> [AutoEvolveLaneStateDto] {
+        laneStates.map { state in
+            guard state.status.isActive else { return state }
+            return AutoEvolveLaneStateDto(
+                lane: state.lane,
+                label: state.label,
+                exclusivePaths: state.exclusivePaths,
+                status: .stopped,
+                currentTask: state.currentTask,
+                mergedPrCount: state.mergedPrCount,
+                updatedAt: updatedAt ?? state.updatedAt
+            )
+        }
+    }
 
     /// 底部固定 4 条不可关闭安全护栏（与 Web `AUTO_EVOLVE_GUARDRAILS` 100% 对齐）
     static let immutableGuardrails: [AutoEvolveGuardrail] = [
@@ -447,6 +721,24 @@ enum AutoEvolvePresentation {
         }
         if let focus = request.focusPrompt?.trimmed, focus.count > maxFocusPromptChars {
             throw APIError.server("可选焦点不能超过 \(maxFocusPromptChars) 字")
+        }
+        if let concurrency = request.maxConcurrency, !allowedConcurrencies.contains(concurrency) {
+            throw APIError.server("并发线程数仅支持 1 / 2 / 4 / 6 档")
+        }
+        if let rawMode = request.laneMode?.trimmed.lowercased(),
+           rawMode != AutoEvolveLaneMode.auto.rawValue,
+           rawMode != AutoEvolveLaneMode.custom.rawValue {
+            throw APIError.server("泳道模式仅支持 auto 或 custom")
+        }
+        if request.laneMode?.trimmed.lowercased() == AutoEvolveLaneMode.custom.rawValue {
+            let validIds = Set(orthogonalLanes.map(\.id))
+            let cleaned = (request.lanes ?? []).map { $0.trimmed.lowercased() }.filter { !$0.isEmpty }
+            guard !cleaned.isEmpty else {
+                throw APIError.server("自选方向模式下请至少选择 1 条泳道")
+            }
+            guard cleaned.allSatisfy({ validIds.contains($0) }) else {
+                throw APIError.server("包含未识别的自进化泳道标识")
+            }
         }
     }
 
