@@ -64,6 +64,7 @@ const failedCovers = ref<Record<string, boolean>>({})
 const detailPaneRef = ref<HTMLElement | null>(null)
 const nowMs = ref(Date.now())
 let ticker: ReturnType<typeof setInterval> | null = null
+let windowBlurred = false
 let highlightTimer: ReturnType<typeof setTimeout> | null = null
 let notesReqSeq = 0
 let loadingNotesBookId = ''
@@ -680,17 +681,59 @@ watch(
   },
 )
 
+function isStudyActive(): boolean {
+  return (typeof document === 'undefined' || !document.hidden) && !windowBlurred
+}
+
+function syncNowIfActive() {
+  if (!isStudyActive()) return
+  nowMs.value = Date.now()
+}
+
+function onWindowBlur() {
+  windowBlurred = true
+}
+
+function onWindowFocus() {
+  windowBlurred = false
+  syncNowIfActive()
+}
+
+function onVisibilityChange() {
+  syncNowIfActive()
+}
+
+watch(
+  () => weread.cooldownUntil,
+  (until) => {
+    if (until > 0 && isStudyActive()) {
+      nowMs.value = Date.now()
+    }
+  },
+)
+
 onMounted(() => {
   void initLoad()
   window.addEventListener('wao-weread-focus-notes', onFocusNotesEvent)
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('focus', onWindowFocus)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   ticker = setInterval(() => {
+    if (!isStudyActive()) return
+    if (weread.cooldownUntil <= nowMs.value) return
     nowMs.value = Date.now()
   }, 1000)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('wao-weread-focus-notes', onFocusNotesEvent)
-  if (ticker) clearInterval(ticker)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('focus', onWindowFocus)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  if (ticker) {
+    clearInterval(ticker)
+    ticker = null
+  }
   clearJumpHighlightTimer()
   excerptContextMenuRef.value?.close()
 })

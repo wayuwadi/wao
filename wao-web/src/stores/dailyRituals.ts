@@ -73,6 +73,7 @@ export const useDailyRitualsStore = defineStore('daily-rituals', () => {
   let pendingDelayRitualId: string | null = null
   let fadeTimer: ReturnType<typeof setTimeout> | undefined
   let countdownTickTimer: ReturnType<typeof setInterval> | undefined
+  let countdownVisibilityBound = false
   let fadeRemainingMs = DAILY_RITUALS_CAPSULE_AUTO_FADE_MS
   let fadeStartedAt = 0
   const pauseReasons = new Set<'pointer' | 'focus'>()
@@ -145,6 +146,33 @@ export const useDailyRitualsStore = defineStore('daily-rituals', () => {
     pendingDelayRitualId = null
   }
 
+  function syncCountdownSeconds() {
+    if (pauseReasons.size > 0 || !activeRitualId.value || fadeTimer === undefined) return
+    const elapsed = Date.now() - fadeStartedAt
+    const left = Math.max(0, fadeRemainingMs - elapsed)
+    const nextSec = Math.ceil(left / 1000)
+    if (countdownSeconds.value !== nextSec) {
+      countdownSeconds.value = nextSec
+    }
+  }
+
+  function onCountdownVisibilityChange() {
+    if (typeof document !== 'undefined' && document.hidden) return
+    syncCountdownSeconds()
+  }
+
+  function bindCountdownVisibilityListener() {
+    if (countdownVisibilityBound || typeof document === 'undefined') return
+    countdownVisibilityBound = true
+    document.addEventListener('visibilitychange', onCountdownVisibilityChange)
+  }
+
+  function unbindCountdownVisibilityListener() {
+    if (!countdownVisibilityBound || typeof document === 'undefined') return
+    countdownVisibilityBound = false
+    document.removeEventListener('visibilitychange', onCountdownVisibilityChange)
+  }
+
   function clearFadeTimers() {
     if (fadeTimer !== undefined) {
       clearTimeout(fadeTimer)
@@ -154,6 +182,7 @@ export const useDailyRitualsStore = defineStore('daily-rituals', () => {
       clearInterval(countdownTickTimer)
       countdownTickTimer = undefined
     }
+    unbindCountdownVisibilityListener()
     pauseReasons.clear()
     capsulePaused.value = false
   }
@@ -340,20 +369,21 @@ export const useDailyRitualsStore = defineStore('daily-rituals', () => {
       clearInterval(countdownTickTimer)
       countdownTickTimer = undefined
     }
+    unbindCountdownVisibilityListener()
     if (pauseReasons.size > 0 || !activeRitualId.value) return
     fadeRemainingMs = Math.max(1, durationMs)
     fadeStartedAt = Date.now()
     countdownSeconds.value = Math.max(1, Math.ceil(fadeRemainingMs / 1000))
     const mine = generation
+    bindCountdownVisibilityListener()
     fadeTimer = setTimeout(() => {
       if (mine !== generation) return
       finishCapsuleToReceded()
     }, fadeRemainingMs)
     countdownTickTimer = setInterval(() => {
       if (mine !== generation || pauseReasons.size > 0 || !activeRitualId.value) return
-      const elapsed = Date.now() - fadeStartedAt
-      const left = Math.max(0, fadeRemainingMs - elapsed)
-      countdownSeconds.value = Math.ceil(left / 1000)
+      if (typeof document !== 'undefined' && document.hidden) return
+      syncCountdownSeconds()
     }, 250)
   }
 
@@ -367,6 +397,7 @@ export const useDailyRitualsStore = defineStore('daily-rituals', () => {
           clearInterval(countdownTickTimer)
           countdownTickTimer = undefined
         }
+        unbindCountdownVisibilityListener()
         fadeRemainingMs = Math.max(1, fadeRemainingMs - (Date.now() - fadeStartedAt))
         countdownSeconds.value = Math.max(1, Math.ceil(fadeRemainingMs / 1000))
       }
