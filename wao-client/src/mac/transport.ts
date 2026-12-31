@@ -555,7 +555,12 @@ function hasResetLocalHeader(headers: unknown): boolean {
   return hasHeaderFlag(headers, "X-WAO-Reset-Local");
 }
 
-export function webRow(row: Row, rows: Row[], member: string): Data {
+export function webRow(
+  row: Row,
+  rows: Row[],
+  member: string,
+  catalogOnly = false,
+): Data {
   const v = row.value,
     raw = row.web || {};
   const id = v.id,
@@ -627,7 +632,29 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
       }),
     };
   }
-  if (v.kind === "doc" || v.kind === "note")
+  if (v.kind === "doc" || v.kind === "note") {
+    if (catalogOnly && v.kind === "doc") {
+      const {
+        blocks: _ignoredBlocks,
+        content: _ignoredContent,
+        ...catalogCommon
+      } = common as Data;
+      return {
+        links: [],
+        backlinks: [],
+        tags: [],
+        created: updated,
+        updated,
+        ...catalogCommon,
+        author: raw.author || owner,
+        blocks: [],
+        bodyLoaded: false,
+        detailLoaded: false,
+        kbId: v.parent,
+        folderId: v.folder || "f-" + v.parent,
+        rev: raw.rev || Number(v.version?.split(":")[0]) || 1,
+      };
+    }
     return {
       links: [],
       backlinks: [],
@@ -645,6 +672,7 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
         v.folder || (v.kind === "note" ? "kb-notes-f" : "f-" + v.parent),
       rev: raw.rev || Number(v.version?.split(":")[0]) || 1,
     };
+  }
   if (v.kind === "task")
     return {
       parts: [],
@@ -752,7 +780,7 @@ export function localPreview(
         detailLoaded: includeLocalEdits ? true : false,
       });
     } else if (v.kind === "doc") {
-      if (!r.web?.archived) docs.push(webRow(r, [], member));
+      if (!r.web?.archived) docs.push(webRow(r, [], member, true));
     } else if (v.kind === "task") {
       const built = r.web && !includeLocalEdits ? r.web : webRow(r, [], member);
       if ((includeLocalEdits || r.web?.editVersion) && Array.isArray(built.subs))
@@ -824,7 +852,8 @@ export function readLocal(host: Host, path: string, queryString = "") {
   const rows = host.rows.filter(
     (r) => visible(r) && kinds[domain].includes(r.value.kind),
   );
-  if (id && !(domain === "docs" && id === "catalog")) {
+  const isDocsCatalog = domain === "docs" && id === "catalog";
+  if (id && !isDocsCatalog) {
     const resolvedId = resolveAliasId(host, id) || id;
     const found = rows.find((r) => r.value.id === resolvedId);
     if (!found) return undefined;
@@ -837,7 +866,7 @@ export function readLocal(host: Host, path: string, queryString = "") {
       : domain === "drawings"
         ? rows.filter((r) => !r.web?.trashed)
         : rows;
-  const result = activeRows.map((r) => webRow(r, host.rows, user.id));
+  const result = activeRows.map((r) => webRow(r, host.rows, user.id, isDocsCatalog));
   if (domain === "kbs")
     result.push({
       id: "kb-notes",

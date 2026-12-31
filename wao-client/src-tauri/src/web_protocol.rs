@@ -16,6 +16,139 @@ fn error(status: u16, message: &str) -> Reply {
         .unwrap()
 }
 
+/// Tauri custom URI scheme responses are fully buffered in memory before delivery.
+/// Returning 204 No Content permanently stops browser EventSource reconnection loops
+/// per the WHATWG EventSource specification instead of hanging a worker thread for 45s.
+fn sse_unsupported_reply() -> Reply {
+    Response::builder()
+        .status(204)
+        .header("Cache-Control", "no-store")
+        .body(Vec::new())
+        .unwrap()
+}
+
+pub(super) fn is_unsupported_buffered_sse_request(
+    method: &str,
+    path: &str,
+    accept: Option<&str>,
+) -> bool {
+    if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+        return false;
+    }
+    let clean_path = path.split('?').next().unwrap_or(path);
+    if matches!(clean_path, "/api/task-changes" | "/api/conversations/events") {
+        return true;
+    }
+    accept.is_some_and(|header| {
+        header
+            .to_ascii_lowercase()
+            .contains("text/event-stream")
+    })
+}
+
+pub(super) fn is_unsupported_buffered_sse_response(method: &str, content_type: &str) -> bool {
+    (method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD"))
+        && content_type
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("text/event-stream")
+}
+
+const MAX_API_FORWARD_WORKERS: usize = 12;
+
+type ApiForwardJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct ApiForwardQueueState {
+    jobs: std::collections::VecDeque<ApiForwardJob>,
+    closed: bool,
+}
+
+struct ApiForwardPool {
+    state: std::sync::Arc<(std::sync::Mutex<ApiForwardQueueState>, std::sync::Condvar)>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl ApiForwardPool {
+    fn new(worker_count: usize) -> Self {
+        let count = worker_count.max(1);
+        let state = std::sync::Arc::new((
+            std::sync::Mutex::new(ApiForwardQueueState {
+                jobs: std::collections::VecDeque::new(),
+                closed: false,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let mut workers = Vec::with_capacity(count);
+        for idx in 0..count {
+            let shared = std::sync::Arc::clone(&state);
+            let builder = std::thread::Builder::new().name(format!("wao-api-fwd-{idx}"));
+            let handle = builder
+                .spawn(move || loop {
+                    let job = {
+                        let (lock, cvar) = &*shared;
+                        let mut guard = match lock.lock() {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        while guard.jobs.is_empty() && !guard.closed {
+                            guard = match cvar.wait(guard) {
+                                Ok(g) => g,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                        }
+                        if let Some(job) = guard.jobs.pop_front() {
+                            job
+                        } else {
+                            break;
+                        }
+                    };
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                })
+                .expect("failed to spawn api forward worker");
+            workers.push(handle);
+        }
+        Self { state, workers }
+    }
+
+    fn execute<F>(&self, job: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let (lock, cvar) = &*self.state;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.closed {
+            return;
+        }
+        guard.jobs.push_back(Box::new(job));
+        cvar.notify_one();
+    }
+}
+
+impl Drop for ApiForwardPool {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.state;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.closed = true;
+            cvar.notify_all();
+        }
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn api_forward_pool() -> &'static ApiForwardPool {
+    static POOL: std::sync::OnceLock<ApiForwardPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| ApiForwardPool::new(MAX_API_FORWARD_WORKERS))
+}
+
 pub(super) fn chat_file_path(path: &str) -> bool {
     let parts: Vec<_> = path.split('/').collect();
     let ["", "api", "conversations", room, "files", sequence, attachment @ ..] = parts.as_slice() else {
@@ -1495,6 +1628,7 @@ fn forward_request(
     } else if (method_is_get || method_is_head) && chat_file_path(&asset_path) {
         remote = remote.timeout(Duration::from_secs(120));
     }
+    let method_name = req.method().as_str().to_owned();
     let response = match remote.body(req.into_body()).send() {
         Ok(response) => response,
         Err(e) => {
@@ -1548,6 +1682,9 @@ fn forward_request(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    if is_unsupported_buffered_sse_response(&method_name, &resp_content_type) {
+        return Ok((sse_unsupported_reply(), None));
+    }
     let bytes = response.bytes()?.to_vec();
     if !method_is_head && !matches!(resp_status.as_u16(), 204 | 304) {
         out = out.header("Content-Length", bytes.len().to_string());
@@ -1821,21 +1958,33 @@ pub(super) fn serve(
         reply.respond(error(403, "仅限本机工作区访问"));
         return;
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let (response, pending_write) = if path.starts_with("/api/") {
-            if main || label.starts_with("quick-note-") || label.starts_with("lookup-") || label.starts_with("chat-") {
-                forward_request(&app, &label, req)
-                    .unwrap_or_else(|_| (error(503, "网络不可用，请稍后重试"), None))
-            } else {
-                (error(403, "无权访问此资源"), None)
-            }
-        } else {
-            (resource(&app, &label, &req, path), None)
-        };
-        reply.respond(response);
-        if let Some(write) = pending_write {
-            spawn_media_cache_write(write);
+    if path.starts_with("/api/") {
+        if !(main
+            || label.starts_with("quick-note-")
+            || label.starts_with("lookup-")
+            || label.starts_with("chat-"))
+        {
+            reply.respond(error(403, "无权访问此资源"));
+            return;
         }
+        let accept = req.headers().get("accept").and_then(|v| v.to_str().ok());
+        if is_unsupported_buffered_sse_request(req.method().as_str(), &path, accept) {
+            reply.respond(sse_unsupported_reply());
+            return;
+        }
+        api_forward_pool().execute(move || {
+            let (response, pending_write) = forward_request(&app, &label, req)
+                .unwrap_or_else(|_| (error(503, "网络不可用，请稍后重试"), None));
+            reply.respond(response);
+            if let Some(write) = pending_write {
+                spawn_media_cache_write(write);
+            }
+        });
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let response = resource(&app, &label, &req, path);
+        reply.respond(response);
     });
 }
 
@@ -2612,5 +2761,122 @@ mod chat_file_tests {
             })
             .unwrap();
         assert_eq!(ok, b"recovered");
+    }
+
+    #[test]
+    fn rejects_get_sse_requests_and_allows_post_streams_and_normal_api() {
+        assert!(super::is_unsupported_buffered_sse_request(
+            "GET",
+            "/api/task-changes",
+            Some("text/event-stream"),
+        ));
+        assert!(super::is_unsupported_buffered_sse_request(
+            "GET",
+            "/api/task-changes?since=1",
+            None,
+        ));
+        assert!(super::is_unsupported_buffered_sse_request(
+            "GET",
+            "/api/conversations/events?deviceId=mac-1",
+            Some("text/event-stream"),
+        ));
+        assert!(super::is_unsupported_buffered_sse_request(
+            "GET",
+            "/api/custom-events",
+            Some("text/event-stream, */*"),
+        ));
+        assert!(super::is_unsupported_buffered_sse_request(
+            "HEAD",
+            "/api/task-changes",
+            None,
+        ));
+
+        // Bounded POST AI/Tianren streaming endpoints must remain allowed.
+        assert!(!super::is_unsupported_buffered_sse_request(
+            "POST",
+            "/api/assistant/chat/stream",
+            Some("text/event-stream"),
+        ));
+        assert!(!super::is_unsupported_buffered_sse_request(
+            "POST",
+            "/api/tianren/readings/today/interpret/stream",
+            None,
+        ));
+        assert!(!super::is_unsupported_buffered_sse_request(
+            "GET",
+            "/api/tasks",
+            Some("application/json"),
+        ));
+        assert!(!super::is_unsupported_buffered_sse_request(
+            "GET",
+            "/api/conversations",
+            Some("application/json"),
+        ));
+    }
+
+    #[test]
+    fn rejects_get_sse_response_content_type_and_allows_post_sse() {
+        assert!(super::is_unsupported_buffered_sse_response(
+            "GET",
+            "text/event-stream; charset=utf-8",
+        ));
+        assert!(super::is_unsupported_buffered_sse_response(
+            "HEAD",
+            "TEXT/EVENT-STREAM",
+        ));
+        assert!(!super::is_unsupported_buffered_sse_response(
+            "POST",
+            "text/event-stream; charset=utf-8",
+        ));
+        assert!(!super::is_unsupported_buffered_sse_response(
+            "GET",
+            "application/json",
+        ));
+        let reply = super::sse_unsupported_reply();
+        assert_eq!(reply.status(), 204);
+        assert_eq!(
+            reply.headers().get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert!(reply.body().is_empty());
+    }
+
+    #[test]
+    fn api_forward_pool_caps_peak_concurrency_and_completes_all_jobs() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use std::time::Duration;
+
+        let max_workers = 4usize;
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let completed = Arc::new(AtomicUsize::new(0));
+
+        {
+            let pool = super::ApiForwardPool::new(max_workers);
+            for _ in 0..24 {
+                let active = Arc::clone(&active);
+                let peak = Arc::clone(&peak);
+                let completed = Arc::clone(&completed);
+                pool.execute(move || {
+                    let now = active.fetch_add(1, Ordering::AcqRel) + 1;
+                    peak.fetch_max(now, Ordering::AcqRel);
+                    std::thread::sleep(Duration::from_millis(12));
+                    active.fetch_sub(1, Ordering::AcqRel);
+                    completed.fetch_add(1, Ordering::AcqRel);
+                });
+            }
+        }
+
+        assert_eq!(completed.load(Ordering::Acquire), 24);
+        assert_eq!(active.load(Ordering::Acquire), 0);
+        assert!(
+            peak.load(Ordering::Acquire) <= max_workers,
+            "peak concurrency {} exceeded worker cap {}",
+            peak.load(Ordering::Acquire),
+            max_workers
+        );
     }
 }
