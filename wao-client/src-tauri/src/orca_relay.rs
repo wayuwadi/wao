@@ -134,6 +134,8 @@ pub(crate) struct ClaimedDispatchMeta {
     #[serde(default)]
     #[allow(dead_code)]
     pub(crate) status_message_seq: Option<u64>,
+    #[serde(default)]
+    pub(crate) conversion_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2745,6 +2747,18 @@ fn execute_claimed(
     };
     let include_one_way = claimed.dispatch.mode == "new_chat";
     let prompt = orca_bridge::build_final_prompt(&body, &staged, include_one_way);
+    let track_room_id = claimed.dispatch.room_id.clone();
+    let track_bot_id = claimed.dispatch.bot_id.clone();
+    let track_bot_name = claimed.dispatch.bot_name.clone();
+    let track_conversion_id = claimed.dispatch.conversion_id.clone();
+    let track_subject = subject.clone();
+    let track_seq = claimed
+        .messages
+        .iter()
+        .map(|m| m.seq)
+        .filter(|&s| s > 0)
+        .min()
+        .unwrap_or(0);
     let mut req = DeliverRequest {
         bot_id: claimed.dispatch.bot_id,
         bot_name: claimed.dispatch.bot_name,
@@ -2763,6 +2777,32 @@ fn execute_claimed(
                 req.retry_request_id = Some(rid.to_owned());
                 result = orca_bridge::deliver_to_orca(&exe, home, &req);
             }
+        }
+    }
+    if let Ok(ref resp) = result {
+        if resp["ok"].as_bool() == Some(true) && !track_room_id.is_empty() && track_seq > 0 {
+            let profile = app
+                .try_state::<State>()
+                .and_then(|s| s.http_session())
+                .map(|s| s.profile);
+            super::orca_handoff_tracker::record_handoff(
+                app,
+                home,
+                super::orca_handoff_tracker::NewTrackedHandoff {
+                    conversion_id: track_conversion_id,
+                    dispatch_id: dispatch_id.clone(),
+                    room_id: track_room_id,
+                    seq: track_seq,
+                    bot_id: track_bot_id,
+                    bot_name: Some(track_bot_name),
+                    environment: "local".to_owned(),
+                    item_number: None,
+                    chat_id: resp["chatId"].as_str().map(str::to_owned),
+                    subject: Some(track_subject),
+                    target_id: Some(format!("orca_{dispatch_id}")),
+                    profile,
+                },
+            );
         }
     }
     let payload = match &result {
@@ -3305,6 +3345,7 @@ mod tests {
                 target_chat_id: None,
                 group_bot_id: None,
                 status_message_seq: None,
+                conversion_id: None,
             },
             lease_token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
             instruction: Some("先出方案".to_owned()),
@@ -3428,6 +3469,7 @@ mod tests {
                 target_chat_id: None,
                 group_bot_id: None,
                 status_message_seq: None,
+                conversion_id: None,
             },
             lease_token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
             instruction: None,
@@ -3969,6 +4011,7 @@ mod tests {
                 target_chat_id: None,
                 group_bot_id: Some("gbot_1".to_owned()),
                 status_message_seq: Some(11),
+                conversion_id: None,
             },
             lease_token: "cccccccccccccccccccccccccccccccc".to_owned(),
             instruction: None,
@@ -4039,6 +4082,7 @@ mod tests {
                 target_chat_id: Some("home_chat_1".to_owned()),
                 group_bot_id: Some("gbot_1".to_owned()),
                 status_message_seq: Some(21),
+                conversion_id: None,
             },
             lease_token: "cccccccccccccccccccccccccccccccc".to_owned(),
             instruction: None,

@@ -124,6 +124,10 @@ pub(crate) struct QueuedHandoffRecord {
     pub(crate) staged_files: Vec<PersistedStagedFile>,
     #[serde(default)]
     pub(crate) retry_request_id: Option<String>,
+    #[serde(default)]
+    pub(crate) conversion_id: Option<String>,
+    #[serde(default)]
+    pub(crate) dispatch_id: Option<String>,
     pub(crate) reason: HandoffQueueReason,
     pub(crate) queued_at_ms: i64,
     pub(crate) attempts: u32,
@@ -167,6 +171,8 @@ pub(crate) struct NewQueuedHandoff {
     pub(crate) handoff_id: Option<String>,
     pub(crate) staged_files: Vec<PersistedStagedFile>,
     pub(crate) retry_request_id: Option<String>,
+    pub(crate) conversion_id: Option<String>,
+    pub(crate) dispatch_id: Option<String>,
     pub(crate) reason: HandoffQueueReason,
     pub(crate) last_error: Option<String>,
 }
@@ -312,6 +318,8 @@ impl HandoffQueueStore {
             handoff_id: input.handoff_id,
             staged_files: input.staged_files,
             retry_request_id: input.retry_request_id,
+            conversion_id: input.conversion_id,
+            dispatch_id: input.dispatch_id,
             reason: input.reason,
             queued_at_ms: now_ms,
             attempts: 0,
@@ -1053,6 +1061,8 @@ mod tests {
             handoff_id: Some("wao_demo1".to_owned()),
             staged_files: vec![],
             retry_request_id: None,
+            conversion_id: None,
+            dispatch_id: None,
             reason: HandoffQueueReason::Offline,
             last_error: Some("离线暂存".to_owned()),
         }
