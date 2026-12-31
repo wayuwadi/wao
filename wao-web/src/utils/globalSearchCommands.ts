@@ -281,6 +281,26 @@ export function buildGlobalSearchCommands(ctx: CommandContext): GlobalSearchComm
       },
     },
     {
+      id: 'cmd:knowledge-graph',
+      icon: 'ri-mind-map',
+      iconColor: 'var(--wao-primary-text)',
+      title: '关系图谱',
+      description: '打开知识库双向引用关系图谱，俯瞰文档、小记与待办之间的关联网络。',
+      category: '高频入口',
+      locationPath: '知识库 › 关系图谱',
+      keywords: ['关系图谱', '知识图谱', '双向引用', '图谱', 'graph', 'knowledge-graph', 'guanxitupu', 'zhishitupu', 'tupu'],
+      badge: '图谱',
+      execute: () => {
+        ctx.close()
+        const current = ctx.router.currentRoute.value
+        if (current.path === '/knowledge' || current.path.startsWith('/kb/') || current.path === '/notes') {
+          void ctx.router.push({ path: current.path, query: { ...current.query, graph: '1' } })
+          return
+        }
+        void ctx.router.push({ path: '/knowledge', query: { graph: '1' } })
+      },
+    },
+    {
       id: 'cmd:reading',
       icon: 'ri-book-open-line',
       iconColor: 'var(--wao-primary-text)',
