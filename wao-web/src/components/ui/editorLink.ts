@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import { mergeAttributes } from '@tiptap/core'
 import Link from '@tiptap/extension-link'
 import { isCodexThreadUrl, isWaoInternalUrl, parseWaoInternalUrl } from '@/utils/contentLinks'
@@ -34,19 +35,30 @@ export const DocumentLink = Link.extend({
 
 /** 修正历史文件路径里的自动链接；独立网址与用户命名的链接保持原样。 */
 export function repairFilePathLinks(node: RichDocNode): RichDocNode {
-  if (!node.content) return node
+  const raw = node && typeof node === 'object' ? toRaw(node) : node
+  const rawContent = raw.content ? toRaw(raw.content) : undefined
+  if (!rawContent) return raw
   let preceding = ''
-  const content = node.content.map(child => {
-    let next = repairFilePathLinks(child)
-    if (child.type === 'text') {
-      const text = child.text ?? ''
-      if (/[\\/_]$/.test(preceding) && /^[\w.-]+\.(py|sql|js|ts|json|yaml|yml|md|txt|java|cs|sh)$/i.test(text)) {
-        next = { ...next, marks: next.marks?.filter(mark => mark.type !== 'link'
-          || !new RegExp('^https?://' + text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/?$', 'i').test(String(mark.attrs?.href ?? ''))) }
+  let changed = false
+  const content = rawContent.map(child => {
+    const rawChild = child && typeof child === 'object' ? toRaw(child) : child
+    let next = repairFilePathLinks(rawChild)
+    if (rawChild.type === 'text') {
+      const text = rawChild.text ?? ''
+      const marks = rawChild.marks ? toRaw(rawChild.marks) : undefined
+      if (/[\\/_]$/.test(preceding) && /^[\w.-]+\.(py|sql|js|ts|json|yaml|yml|md|txt|java|cs|sh)$/i.test(text) && marks?.length) {
+        const pattern = new RegExp('^https?://' + text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/?$', 'i')
+        const filtered = marks.filter(mark => {
+          const rawMark = toRaw(mark)
+          const attrs = rawMark.attrs ? toRaw(rawMark.attrs) : undefined
+          return rawMark.type !== 'link' || !pattern.test(String(attrs?.href ?? ''))
+        })
+        if (filtered.length !== marks.length) next = { ...next, marks: filtered }
       }
       preceding += text
     } else preceding = ''
+    if (next !== rawChild) changed = true
     return next
   })
-  return { ...node, content }
+  return changed ? { ...raw, content } : raw
 }

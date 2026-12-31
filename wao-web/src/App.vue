@@ -28,11 +28,13 @@ import { SESSION_EXPIRED_EVENT } from '@/utils/sessionRecovery'
 import { writingJourneyRequested } from '@/composables/writingJourney'
 import { createWorkspaceReloader } from '@/utils/workspaceReload'
 import { listenLookupOpenPanel } from '@/composables/lookup'
+import { bindPageVisibilityPause } from '@/utils/pageVisibilityPause'
 const presence = usePresence()
 const dailyRituals = useDailyRitualsStore()
 let stopPresence: (() => void) | undefined
 let stopDailyRituals: (() => void) | undefined
 let stopLookupOpenPanel: (() => void) | undefined
+let stopVisibilityPause: (() => void) | undefined
 const localFiles = !!window.waoLocalFile
 const LocalFiles = defineAsyncComponent(() => import('@/components/reader/LocalFiles.vue'))
 const FileReferences = defineAsyncComponent(() => import('@/components/reader/FileReferences.vue'))
@@ -161,6 +163,7 @@ function recoverSession() {
   useSessionStore().requireRecovery()
 }
 onMounted(() => {
+  stopVisibilityPause = bindPageVisibilityPause()
   stopPresence = presence.start()
   stopDailyRituals = dailyRituals.startRuntimeListeners()
   stopLookupOpenPanel = listenLookupOpenPanel(openLookupPanel)
@@ -178,6 +181,7 @@ onMounted(() => {
   window.addEventListener('storage', legacyPetOpen)
 })
 onBeforeUnmount(() => {
+  stopVisibilityPause?.()
   stopPresence?.()
   stopDailyRituals?.()
   stopLookupOpenPanel?.()

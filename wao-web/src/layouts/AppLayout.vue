@@ -2,7 +2,7 @@
 import { useConversationAlerts } from '@/composables/conversationAlerts'
 import { toast } from '@/composables/toast'
 import { desktopHost } from '@/utils/desktopHost'
-import { ensureThumbOwner, preloadThumbUrls } from '@/utils/resourceThumbCache'
+import { ensureThumbOwner } from '@/utils/resourceThumbCache'
 import { isMobileDevice, useIsMobile } from '@/composables/viewport'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
 const isMobile = useIsMobile()
@@ -395,51 +395,24 @@ const preferences = usePreferenceStore()
 import { communicationQuickTarget, useConversations } from '@/stores/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 const session = useSessionStore()
-let thumbWarmupTimer: number | null = null
 watch(
   () => session.readOwner,
   (owner) => {
     ensureThumbOwner(owner)
-    if (thumbWarmupTimer != null) {
-      window.clearTimeout(thumbWarmupTimer)
-      thumbWarmupTimer = null
-    }
   },
   { immediate: true },
 )
-watch(
-  [() => session.readOwner, () => data.loadStates.images, () => data.imgs.length],
-  ([owner, state, count]) => {
-    if (!owner || state !== 'loaded' || count === 0) return
-    if (thumbWarmupTimer != null) window.clearTimeout(thumbWarmupTimer)
-    thumbWarmupTimer = window.setTimeout(() => {
-      thumbWarmupTimer = null
-      if (session.readOwner !== owner) return
-      const urls = data.imgs
-        .slice(0, 60)
-        .map((img) => img.previewUrl || img.url)
-        .filter((u): u is string => !!u)
-      preloadThumbUrls(owner, urls)
-    }, 1500)
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => {
-  if (thumbWarmupTimer != null) {
-    window.clearTimeout(thumbWarmupTimer)
-    thumbWarmupTimer = null
-  }
-})
 const conversations = useConversations()
 useConversationAlerts()
 const conversationPoll = createVisibilityPoller(
   () => location.pathname === '/communication' && !document.hidden ? Promise.resolve() : conversations.refresh(),
   () => {
     if (document.hidden) return 30_000
-    return conversations.error ? 8000 : 2000
+    return conversations.error ? 8000 : 15_000
   },
   document,
   () => Boolean(localHost) && !isMobileDevice(),
+  () => 15_000,
 )
 function otherWindowRead(event: StorageEvent) {
   if (event.key === conversations.receiptKey()) void conversations.refresh()
@@ -767,23 +740,11 @@ watch(() => ui.openTaskId, (id, previous) => {
   void router.replace({ query: withoutTaskLocation(route.query), hash: route.hash })
 }, { flush: 'sync' })
 
-// Warm only list metadata, after the initial view. The stores coalesce concurrent navigation.
+// Warm only route chunk when idle; docs and images stay strictly on-demand by route.
 if (localHost?.previewRows) {
-  let docsTimer: number | undefined
-  let imagesTimer: number | undefined
   onMounted(() => {
-    const owner = session.account?.accountId
-    const current = () => owner && owner === session.account?.accountId && !document.hidden
-    // Load the bundled task view while idle, before the first switch from notes.
     if (route.meta.module !== 'todo') void import('@/views/TodoView.vue').catch(() => {})
-    docsTimer = window.setTimeout(() => {
-      if (current() && data.loadStates.docs === 'idle') void data.ensureDocsLoaded()
-    }, 500)
-    imagesTimer = window.setTimeout(() => {
-      if (current() && data.loadStates.images === 'idle') void data.refreshImages()
-    }, 2500)
   })
-  onBeforeUnmount(() => { window.clearTimeout(docsTimer); window.clearTimeout(imagesTimer) })
 }
 
 // Warm the remembered calendar range after the initial page has started loading.

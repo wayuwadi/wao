@@ -490,18 +490,28 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   border-radius: 50%;
   background: var(--wao-ritual-dot);
   pointer-events: none;
-  box-shadow: var(--wao-ritual-dot-shadow-rest);
+  isolation: isolate;
+}
+.side-ritual-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--wao-ritual-dot);
+  pointer-events: none;
+  will-change: transform, opacity;
   animation: sideRitualBreathe 2.6s ease-in-out infinite;
 }
 @keyframes sideRitualBreathe {
-  0%,
-  100% {
-    box-shadow: var(--wao-ritual-dot-shadow-rest);
-    opacity: 0.92;
+  0% {
+    transform: scale(1);
+    opacity: 0.45;
   }
-  50% {
-    box-shadow: var(--wao-ritual-dot-shadow-pulse);
-    opacity: 0.68;
+  50%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
   }
 }
 .side {

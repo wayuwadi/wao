@@ -12,7 +12,6 @@ import {
   useRouter,
   type RouteLocationNormalizedLoaded,
 } from 'vue-router'
-import { drawingWorkspace } from '@/utils/drawingWorkspace'
 import { tabFromRoute } from '@/config/nav'
 import { useTabsStore } from '@/stores/tabs'
 import { useSessionStore } from '@/stores/session'
@@ -34,48 +33,51 @@ onBeforeUnmount(() => {
 })
 const pages = shallowReactive(new Map<string, RouteLocationNormalizedLoaded>())
 const retained = new Set<string>()
+const MAX_RETAINED_INACTIVE_TABS = 2
 const errors = shallowReactive(new Map<string, string>())
 const active = computed(() => tabFromRoute(route)?.key || route.path)
 function snapshot(location: RouteLocationNormalizedLoaded) {
   return markRaw({ ...location })
+}
+function isRetainableKey(key: string): boolean {
+  return (
+    key.startsWith('kb:') ||
+    key === 'knowledge' ||
+    key === 'notes' ||
+    key === 'drawings' ||
+    key === 'communication'
+  )
+}
+function evictInactiveRetained() {
+  const inactiveRetained: string[] = []
+  for (const key of retained) {
+    if (key !== active.value && !windows.keys.includes(key)) {
+      inactiveRetained.push(key)
+    }
+  }
+  while (inactiveRetained.length > MAX_RETAINED_INACTIVE_TABS) {
+    const oldest = inactiveRetained.shift()!
+    retained.delete(oldest)
+    pages.delete(oldest)
+  }
 }
 watch(
   () => route.fullPath,
   () => {
     if (!windows.keys.includes(active.value) || !pages.has(active.value))
       pages.set(active.value, snapshot(route))
-    if (
-      active.value.startsWith('kb:') ||
-      active.value === 'knowledge' ||
-      active.value === 'notes' ||
-      active.value === 'drawings' ||
-      active.value === 'communication'
-    ) retained.add(active.value)
+    if (isRetainableKey(active.value)) {
+      // 刷新 LRU 顺序
+      retained.delete(active.value)
+      retained.add(active.value)
+    }
     for (const key of pages.keys()) {
       if (key !== active.value && !retained.has(key) && !windows.keys.includes(key))
         pages.delete(key)
     }
+    evictInactiveRetained()
   },
   { immediate: true, flush: 'sync' },
-)
-
-// After refreshing another module, prepare the last open drawing while the
-// user works there. A concurrent navigation always owns the newer route snapshot.
-watch(
-  [() => session.account?.accountId, () => session.userId, () => tabs.tabs.some(tab => tab.key === 'drawings')],
-  async ([account, member, opened], _, onCleanup) => {
-    if (!opened || !member || pages.has('drawings') || !drawingWorkspace(account, member).read().active) return
-    let cancelled = false
-    onCleanup(() => { cancelled = true })
-    try {
-      const location = await loadRouteLocation(router.resolve('/drawings'))
-      if (!cancelled && !pages.has('drawings')) {
-        retained.add('drawings')
-        pages.set('drawings', snapshot(location))
-      }
-    } catch { /* The regular navigation can retry loading the route. */ }
-  },
-  { immediate: true },
 )
 
 async function loadPage(key: string) {

@@ -84,7 +84,7 @@ const MAX_VIEWPORT_STATES = 20
 const MAX_RECENT_RECALLS = 50
 const MAX_AVATAR_BYTES = 512 * 1024
 const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024
-const MAX_MEMORY_IMAGE_URLS = 400
+const MAX_MEMORY_IMAGE_URLS = 48
 const PREFETCH_CANDIDATES = 5
 const PREFETCH_BATCH_LIMIT = 3
 const PREFETCH_CONCURRENCY = 2
@@ -231,21 +231,44 @@ function stripLegacyTopicConversions(page: Page): { page: Page; stripped: boolea
   }
 }
 
+function roomsSignature(rooms: Inbox['rooms']): string {
+  let out = ''
+  for (let i = 0; i < rooms.length; i++) {
+    const r = rooms[i]!
+    out += `${r.id}\x01${r.lastSeq}\x01${r.readSeq}\x01${r.unread}\x01${r.latestUnreadSeq ?? ''}\x01${r.firstUnreadSeq ?? ''}\x01${r.joinedSeq}\x01${r.pinned ? 1 : 0}\x01${r.muted ? 1 : 0}\x01${r.completed ? 1 : 0}\x01${r.flagged ? 1 : 0}\x01${r.manualUnread ? 1 : 0}\x01${r.label ?? ''}\x01${r.updatedAt ?? ''}\x01${r.title}\x01${r.preview ?? ''}\x01${r.description ?? ''}\x01${r.avatarVersion ?? ''}\x01${r.avatarText ?? ''}\x01${r.avatarColor ?? ''}\x01${r.avatarOutline ? 1 : 0}\x02`
+  }
+  return out
+}
+
+function peopleSignature(people: Inbox['people']): string {
+  let out = ''
+  for (let i = 0; i < people.length; i++) {
+    const p = people[i]!
+    out += `${p.roomId}\x01${p.memberId}\x01${p.name}\x01${p.groupAdmin ? 1 : 0}\x01${p.joinedSeq}\x01${p.readSeq}\x01${p.avatarVersion ?? ''}\x01${p.clientVersion ?? ''}\x01${p.clientPlatform ?? ''}\x01${p.clientOutdated ? 1 : 0}\x01${p.lastWaterAt ?? ''}\x01${p.lastReadyAt ?? ''}\x01${p.lastOfflineAt ?? ''}\x01${p.lastMeditateAt ?? ''}\x01${p.meditateTodayCount ?? ''}\x02`
+  }
+  return out
+}
+
+function recordSignature(rec: Record<string, unknown> | undefined | null): string {
+  if (!rec) return ''
+  const keys = Object.keys(rec).sort()
+  let out = ''
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]!
+    const v = rec[k]
+    out += `${k}=${v && typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}\x01`
+  }
+  return out
+}
+
 function inboxSignature(value: Inbox): string {
-  return JSON.stringify([value.rooms, value.people, value.latestClientVersion ?? null])
+  return `${roomsSignature(value.rooms)}|${peopleSignature(value.people)}|${value.latestClientVersion ?? ''}`
 }
 
 function inboxFullSignature(value: Inbox): string {
-  return JSON.stringify([
-    value.rooms,
-    value.people,
-    value.calls,
-    value.latestClientVersion ?? null,
-    value.urgent ?? [],
-    value.onlineByMember ?? null,
-    value.activityByMember ?? null,
-    value.presenceByMember ?? null,
-  ])
+  const callsSig = value.calls.map(c => `${c.roomId}:${c.video ? 1 : 0}:${c.count}`).join(',')
+  const urgentSig = (value.urgent ?? []).map(u => `${u.roomId}:${u.seq}`).join(',')
+  return `${inboxSignature(value)}|${callsSig}|${urgentSig}|${recordSignature(value.onlineByMember as Record<string, unknown> | undefined)}|${recordSignature(value.activityByMember as Record<string, unknown> | undefined)}|${recordSignature(value.presenceByMember as Record<string, unknown> | undefined)}`
 }
 
 function pageSignature(page: Page): string {
@@ -1749,14 +1772,7 @@ export const useConversations = defineStore('conversations', () => {
       cached.avatars.filter(item => !avatarUrls.has(item.url))
         .map(item => displayAvatar(scope, item.url, item.blob)),
     )
-    try {
-      const lastRoomId = session.userId ? localStorage.getItem('wao.im.' + session.userId + '.last') : null
-      if (lastRoomId && validJoined.has(lastRoomId)) {
-        void hydrateRoomImagesFromDb(scope, lastRoomId)
-      }
-    } catch {
-      /* 忽略读取上次会话记录失败 */
-    }
+    // 聊天图片改为按打开房间按需加载，不再在启动 hydrate 阶段预建整房 ObjectURL。
   }
 
   watch(
@@ -1830,8 +1846,7 @@ export const useConversations = defineStore('conversations', () => {
             },
             () => {
               if (scope !== currentScope()) return
-              clearInboxEtag(scope)
-              clearRoomMessageEtags(scope)
+              // 保留 304 ETag 缓存，避免 SSE 断线重连后自毁缓存引发全量重拉。
               conversionRefreshHint.value = { roomId: '', seqs: [], tick: ++conversionHintTick }
               void refresh()
             },

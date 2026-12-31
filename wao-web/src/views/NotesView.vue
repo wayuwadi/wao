@@ -1139,8 +1139,9 @@ const notes = computed(() => {
     .sort((a, b) => b.pinned - a.pinned || direction * (a.time - b.time) || b.doc.id.localeCompare(a.doc.id))
     .map(row => row.doc)
 })
+const todayShanghaiDay = computed(() => shanghaiDateKey(now.value))
 const todayCharacters = computed(() => noteCharactersCreatedOn(
-  notes.value, session.currentUser.id, shanghaiDateKey(now.value),
+  notes.value, session.currentUser.id, todayShanghaiDay.value,
 ))
 const todayCountError = computed(() => data.loadErrors.docs || data.loadErrors.knowledge)
 const nativePending = computed(() => !!desktopHost()?.previewRows &&
@@ -1608,10 +1609,17 @@ watch(() => session.currentUser.id, memberId => {
   void initializeNoteWorkflow(memberId)
   void loadServerWorkflows()
 })
+const checkedDraftNoteIds = new Set<string>()
 watch([() => session.currentUser.id, notes], ([memberId, values], previous) => {
-  if (previous?.[0] !== memberId) noteDrafts.value = {}
+  if (previous?.[0] !== memberId) {
+    noteDrafts.value = {}
+    checkedDraftNoteIds.clear()
+  }
+  const activeIds = new Set<string>()
   for (const note of values) {
-    if (editingIds.value.includes(note.id)) continue
+    activeIds.add(note.id)
+    if (editingIds.value.includes(note.id) || checkedDraftNoteIds.has(note.id)) continue
+    checkedDraftNoteIds.add(note.id)
     try {
       const draft = JSON.parse(readNoteDraft(`wao-note-edit-v1:${memberId}:${note.id}`) || 'null')
       if (draft?.id === note.id && typeof draft.text === 'string' && !draft.polishOnly) {
@@ -1622,6 +1630,9 @@ watch([() => session.currentUser.id, notes], ([memberId, values], previous) => {
         }
       }
     } catch { /* 无有效草稿时使用服务器正文。 */ }
+  }
+  for (const cachedId of checkedDraftNoteIds) {
+    if (!activeIds.has(cachedId)) checkedDraftNoteIds.delete(cachedId)
   }
 }, { immediate: true })
 const discoveryMode = ref<'notes' | 'saved' | 'legacy'>('notes')

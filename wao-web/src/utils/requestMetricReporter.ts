@@ -13,7 +13,8 @@ export interface BrowserRequestMetric {
 const ENDPOINT = '/api/request-metrics/batch'
 const MAX_QUEUE = 500
 const BATCH_SIZE = 100
-const FLUSH_DELAY_MS = 2_000
+const FLUSH_DELAY_MS = 15_000
+const INACTIVE_FLUSH_DELAY_MS = 60_000
 const RETRY_DELAY_MS = 5_000
 const PUBLIC_PREFIXES = ['/api/auth/', '/api/share/', '/api/public/', '/api/ai/runner/']
 let queue: BrowserRequestMetric[] = []
@@ -21,6 +22,7 @@ let timer: number | undefined
 let activeFlush: Promise<void> | null = null
 let paused = false
 let pagehideBound = false
+let windowBlurred = false
 
 function normalizedPath(raw: string | undefined): string | null {
   if (!raw || typeof window === 'undefined') return null
@@ -42,17 +44,21 @@ function currentNetworkType(): string | null {
   return connection?.effectiveType?.slice(0, 16) || null
 }
 
-function schedule(delay = FLUSH_DELAY_MS) {
+function schedule(delay?: number) {
   if (paused || typeof window === 'undefined' || timer !== undefined) return
+  const inactive = (typeof document !== 'undefined' && document.hidden) || windowBlurred
+  const resolvedDelay = delay ?? (inactive ? INACTIVE_FLUSH_DELAY_MS : FLUSH_DELAY_MS)
   timer = window.setTimeout(() => {
     timer = undefined
     void flushRequestMetrics()
-  }, delay)
+  }, resolvedDelay)
 }
 
 function bindPagehide() {
   if (pagehideBound || typeof window === 'undefined') return
   pagehideBound = true
+  window.addEventListener('blur', () => { windowBlurred = true })
+  window.addEventListener('focus', () => { windowBlurred = false })
   window.addEventListener('pagehide', () => {
     if (paused || isSessionPaused() || !queue.length || typeof navigator.sendBeacon !== 'function') return
     const batch = queue.splice(0, BATCH_SIZE)

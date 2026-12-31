@@ -470,6 +470,8 @@ function teardownRuntime() {
 function ensureClockRunning() {
   if (tickTimer || typeof window === 'undefined') return
   tickTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return
+    if (!modalOpen.value && !activeRun.value) return
     nowMs.value = Date.now()
   }, 15_000)
 }
@@ -479,13 +481,15 @@ function ensureSseSubscribed() {
   sseCleanup = connectConversationEvents(
     () => undefined,
     () => {
-      if (loaded.value || modalOpen.value) {
+      if (modalOpen.value || Boolean(activeRun.value)) {
         void refresh(true)
       }
     },
     {
       onAutoEvolveUpdated: () => {
-        void refresh(true)
+        if (modalOpen.value || Boolean(activeRun.value) || loaded.value) {
+          void refresh(true)
+        }
       },
     },
   )

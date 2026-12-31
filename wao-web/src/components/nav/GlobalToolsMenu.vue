@@ -495,6 +495,17 @@ onBeforeUnmount(() => {
 .bell-badge.is-amber {
   background: var(--wao-orca-amber-badge-bg);
   color: var(--wao-orca-amber-badge-fg);
+  isolation: isolate;
+}
+.bell-badge.is-amber::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--wao-orca-amber-badge-bg);
+  pointer-events: none;
+  will-change: transform, opacity;
   animation: bellAmberHalo 2.2s ease-in-out infinite;
 }
 .notification-badge {
@@ -513,6 +524,17 @@ onBeforeUnmount(() => {
 }
 .bell-dot.is-blue {
   background: var(--wao-orca-working-dot);
+  isolation: isolate;
+}
+.bell-dot.is-blue::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--wao-orca-working-dot);
+  pointer-events: none;
+  will-change: transform, opacity;
   animation: bellBluePulse 2s ease-in-out infinite;
 }
 .bell-dot.is-muted {
@@ -521,21 +543,25 @@ onBeforeUnmount(() => {
   background: var(--wao-bell-muted-dot);
 }
 @keyframes bellAmberHalo {
-  0%,
-  100% {
-    box-shadow: var(--wao-orca-amber-pulse-rest);
+  0% {
+    transform: scale(1);
+    opacity: 0.45;
   }
-  50% {
-    box-shadow: var(--wao-orca-amber-pulse-peak);
+  50%,
+  100% {
+    transform: scale(1.35, 1.55);
+    opacity: 0;
   }
 }
 @keyframes bellBluePulse {
-  0%,
-  100% {
-    box-shadow: var(--wao-orca-working-pulse-rest);
+  0% {
+    transform: scale(1);
+    opacity: 0.48;
   }
-  50% {
-    box-shadow: var(--wao-orca-working-pulse-peak);
+  50%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
   }
 }
 .tools-trigger.has-update.priority-p4 {

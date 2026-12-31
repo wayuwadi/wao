@@ -943,7 +943,7 @@ watch(isCompactCalendar, () => {
 
 onMounted(()=>{
   closeNarrowSidebar()
-  nowTimer=setInterval(()=>{nowClock.value=nowIso()},30000)
+  nowTimer=setInterval(()=>{if(!document.hidden)nowClock.value=nowIso()},30000)
   void nextTick(() => recalcHourPx())
   if(typeof ResizeObserver==='undefined') return
   monthObserver=new ResizeObserver(([entry])=>{

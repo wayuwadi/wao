@@ -222,7 +222,7 @@ function input(event: Event) {
   if (shown.value) clear()
 }
 function tick() {
-  if (paused.value) return
+  if ((typeof document !== 'undefined' && document.hidden) || paused.value) return
   const day = dayFormatter.format(Date.now())
   if (day !== currentDay.value) {
     currentDay.value = day

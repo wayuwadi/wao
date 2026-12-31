@@ -31,6 +31,7 @@ const bubble = ref<HTMLElement>()
 const active = ref(true),
   visible = ref(true),
   hidden = ref(false),
+  windowBlurred = ref(false),
   reduced = ref(false)
 const line = ref<LivingLine | null>(null),
   notice = ref<NotificationEvent | null>(null)
@@ -46,6 +47,7 @@ const paused = computed(
     !active.value ||
     !visible.value ||
     hidden.value ||
+    windowBlurred.value ||
     reduced.value,
 )
 const namesOfClothes = {
@@ -239,6 +241,17 @@ watch(notificationSnapshot, (snapshot) => {
 })
 function visibility() {
   hidden.value = document.hidden
+  if (!document.hidden && typeof document.hasFocus === 'function') {
+    windowBlurred.value = !document.hasFocus()
+  }
+  resetSchedule()
+}
+function onWindowBlur() {
+  windowBlurred.value = true
+  resetSchedule()
+}
+function onWindowFocus() {
+  windowBlurred.value = false
   resetSchedule()
 }
 function motion() {
@@ -251,6 +264,8 @@ onMounted(() => {
   motion()
   media?.addEventListener('change', motion)
   document.addEventListener('visibilitychange', visibility)
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('focus', onWindowFocus)
   document.addEventListener('pointerdown', interacting, true)
   document.addEventListener('keydown', interacting, true)
   document.addEventListener('pointermove', interacting, true)
@@ -277,6 +292,8 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   media?.removeEventListener('change', motion)
   document.removeEventListener('visibilitychange', visibility)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('focus', onWindowFocus)
   document.removeEventListener('pointerdown', interacting, true)
   document.removeEventListener('keydown', interacting, true)
   document.removeEventListener('pointermove', interacting, true)

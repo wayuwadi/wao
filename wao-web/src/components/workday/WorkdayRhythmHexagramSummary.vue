@@ -22,7 +22,7 @@ async function load() {
 }
 watch(() => props.date, () => void load())
 let timer: ReturnType<typeof setInterval>
-onMounted(() => { void load(); timer = setInterval(() => void load(), 60_000) })
+onMounted(() => { void load(); timer = setInterval(() => { if (!document.hidden) void load() }, 60_000) })
 onBeforeUnmount(() => clearInterval(timer))
 </script>
 

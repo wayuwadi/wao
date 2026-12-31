@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { avatarMonogram } from '@/utils/avatarMonogram'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as im from '@/api/conversations'
 import { isNativeChatProtocol } from '@/api/conversationEvents'
@@ -233,11 +233,11 @@ if (initialPageData) void store.warmRoomImages(id, initialPageData)
 function quoteThumbSrc(seq: number, idx = 0) {
   return store.resolveChatImage(im.fileUrl(id, seq, idx))
 }
-const rows = ref<im.Message[]>([...(initialPageData?.messages ?? [])]),
-  reactions = ref<im.Reaction[]>([...(initialPageData?.reactions ?? [])]),
-  pageAttachments = ref<im.MessageAttachment[]>([...(initialPageData?.attachments ?? [])]),
-  pageConversions = ref<im.MessageConversion[]>([...(initialPageData?.conversions ?? [])]),
-  pageAiAsks = ref<im.AiAsk[]>([...(initialPageData?.aiAsks ?? [])]),
+const rows = shallowRef<im.Message[]>([...(initialPageData?.messages ?? [])]),
+  reactions = shallowRef<im.Reaction[]>([...(initialPageData?.reactions ?? [])]),
+  pageAttachments = shallowRef<im.MessageAttachment[]>([...(initialPageData?.attachments ?? [])]),
+  pageConversions = shallowRef<im.MessageConversion[]>([...(initialPageData?.conversions ?? [])]),
+  pageAiAsks = shallowRef<im.AiAsk[]>([...(initialPageData?.aiAsks ?? [])]),
   askingSeqs = ref<Record<number, boolean>>({}),
   aiActionBusy = ref(false),
   twinActionBusy = ref(false),
@@ -447,21 +447,57 @@ const messageAttachmentMap = computed(() => {
   }
   return map
 })
+const messageSegmentCache = new Map<number, { sig: string; segs: MessageSegment[] }>()
+const messageBubbleSegmentCache = new Map<number, { sig: string; segs: MessageSegment[] }>()
+function messageSegmentSignature(m: im.Message, list: NormalizedAttachment[]): string {
+  let attSig = ''
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i]!
+    attSig += `${a.idx}:${a.fileName}:${a.mediaType}|`
+  }
+  return `${m.revision ?? 0}\0${m.senderId}\0${m.body ?? ''}\0${m.richBody ?? ''}\0${attSig}`
+}
 const messageSegments = computed(() => {
   const map = new Map<number, MessageSegment[]>()
+  const activeSeqs = new Set<number>()
   for (const m of rows.value) {
     if (m.recalled) continue
+    activeSeqs.add(m.seq)
     const list = messageAttachmentMap.value.get(m.seq) ?? []
-    map.set(m.seq, buildMessageSegments({ body: m.body, richBody: m.richBody, attachments: list, bot: m.senderId.startsWith('bot:') }))
+    const sig = messageSegmentSignature(m, list)
+    const cached = messageSegmentCache.get(m.seq)
+    if (cached && cached.sig === sig) {
+      map.set(m.seq, cached.segs)
+    } else {
+      const segs = buildMessageSegments({ body: m.body, richBody: m.richBody, attachments: list, bot: m.senderId.startsWith('bot:') })
+      messageSegmentCache.set(m.seq, { sig, segs })
+      map.set(m.seq, segs)
+    }
+  }
+  for (const seq of messageSegmentCache.keys()) {
+    if (!activeSeqs.has(seq)) messageSegmentCache.delete(seq)
   }
   return map
 })
 const messageBubbleSegments = computed(() => {
   const map = new Map<number, MessageSegment[]>()
+  const activeSeqs = new Set<number>()
   for (const m of rows.value) {
     if (m.recalled) continue
+    activeSeqs.add(m.seq)
     const list = messageAttachmentMap.value.get(m.seq) ?? []
-    map.set(m.seq, buildBubbleSegments({ body: m.body, richBody: m.richBody, attachments: list, bot: m.senderId.startsWith('bot:') }))
+    const sig = messageSegmentSignature(m, list)
+    const cached = messageBubbleSegmentCache.get(m.seq)
+    if (cached && cached.sig === sig) {
+      map.set(m.seq, cached.segs)
+    } else {
+      const segs = buildBubbleSegments({ body: m.body, richBody: m.richBody, attachments: list, bot: m.senderId.startsWith('bot:') })
+      messageBubbleSegmentCache.set(m.seq, { sig, segs })
+      map.set(m.seq, segs)
+    }
+  }
+  for (const seq of messageBubbleSegmentCache.keys()) {
+    if (!activeSeqs.has(seq)) messageBubbleSegmentCache.delete(seq)
   }
   return map
 })
@@ -1091,6 +1127,8 @@ function replaceComposerSlashRange(range: ChatSlashTrigger | undefined, replacem
 function clearComposerDraft() {
   pendingInlineQueue.length = 0
   pendingInlineKeys.clear()
+  messageSegmentCache.clear()
+  messageBubbleSegmentCache.clear()
   draftFilePool.clear()
   draftOrderHint.clear()
   draftHoveredImageId.value = null
@@ -2724,13 +2762,19 @@ async function saveMessageEdit() {
     removed.forEach(idx => store.evictMessageImage(id, message.seq, idx))
     files.forEach((file, i) => store.seedChatImage(im.fileUrl(id, message.seq, first + i), file))
     if (rows.value.some(row => row.seq === message.seq && row.revision === message.revision)) {
+      let nextAttachments = pageAttachments.value
       if (removed.length) {
         const removedSet = new Set(removed)
-        pageAttachments.value = pageAttachments.value.filter(file => !(file.seq === message.seq && removedSet.has(file.idx)))
+        nextAttachments = nextAttachments.filter(file => !(file.seq === message.seq && removedSet.has(file.idx)))
       }
+      const addedAttachments: im.MessageAttachment[] = []
       files.forEach((file, i) => {
-        if (first + i > 0) pageAttachments.value.push({ seq: message.seq, idx: first + i, fileName: file.name, mediaType: file.type })
+        if (first + i > 0) addedAttachments.push({ seq: message.seq, idx: first + i, fileName: file.name, mediaType: file.type })
       })
+      if (addedAttachments.length) {
+        nextAttachments = [...nextAttachments, ...addedAttachments]
+      }
+      if (nextAttachments !== pageAttachments.value) pageAttachments.value = nextAttachments
     }
     const primary = removed.includes(0) && first > 0
       ? { fileName: null, mediaType: null }
@@ -4017,10 +4061,10 @@ async function history() {
     const page = store.applyRecalls(props.room, incoming)
     const el = stream.value,
       h = el?.scrollHeight || 0
-    rows.value.unshift(...page.messages)
-    reactions.value.unshift(...page.reactions)
-    if (page.attachments?.length) pageAttachments.value.unshift(...page.attachments)
-    if (page.conversions?.length) pageConversions.value.unshift(...page.conversions)
+    rows.value = [...page.messages, ...rows.value]
+    reactions.value = [...page.reactions, ...reactions.value]
+    if (page.attachments?.length) pageAttachments.value = [...page.attachments, ...pageAttachments.value]
+    if (page.conversions?.length) pageConversions.value = [...page.conversions, ...pageConversions.value]
     if (page.aiAsks?.length) {
       const merged = new Map<number, im.AiAsk>()
       for (const item of page.aiAsks) merged.set(item.answerSeq, item)
@@ -4290,6 +4334,8 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   typingSender.stop()
   pendingInlineQueue.length = 0
   pendingInlineKeys.clear()
+  messageSegmentCache.clear()
+  messageBubbleSegmentCache.clear()
   draftFilePool.clear()
   draftOrderHint.clear()
   draftHoveredImageId.value = null
@@ -5722,12 +5768,18 @@ async function save() {
 const pageRefreshMs = 4500
 const aiAskRefreshMs = 1500
 const hiddenTabRefreshMs = 30_000
-const poll = createVisibilityPoller(() => reload(), () => {
-  if (!props.visible) return hiddenTabRefreshMs
-  if (issue.value) return 5000
-  if (hasActiveAiAsk.value || hasActiveOrcaTwin.value) return aiAskRefreshMs
-  return hasNewer.value && pageEnd.value === undefined ? 500 : pageRefreshMs
-})
+const poll = createVisibilityPoller(
+  () => reload(),
+  () => {
+    if (!props.visible) return hiddenTabRefreshMs
+    if (issue.value) return 5000
+    if (hasActiveAiAsk.value || hasActiveOrcaTwin.value) return aiAskRefreshMs
+    return hasNewer.value && pageEnd.value === undefined ? 500 : pageRefreshMs
+  },
+  document,
+  () => false,
+  () => null,
+)
 watch([hasActiveAiAsk, hasActiveOrcaTwin], () => {
   if (props.visible) poll.reschedule()
 })
@@ -6105,6 +6157,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', syncEditorSize)
   window.removeEventListener('resize', syncDrawerScrollFades)
   window.removeEventListener('keydown', onWindowKeydown)
+  messageSegmentCache.clear()
+  messageBubbleSegmentCache.clear()
   draftFilePool.clear()
   draftOrderHint.clear()
   clearContextMenuState()

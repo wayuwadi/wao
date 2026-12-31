@@ -101,10 +101,75 @@ export function useCurrentDay(): ComputedRef<string> {
  *
  * @param intervalMs 刷新间隔，默认 30 秒（分钟级文案够用，也不至于空转太频繁）
  */
+interface SharedClockBucket {
+  now: Ref<Date>
+  timer: ReturnType<typeof setInterval>
+  consumers: number
+  blurred: boolean
+  onVisibility: () => void
+  onBlur: () => void
+  onFocus: () => void
+}
+
+const sharedClocks = new Map<number, SharedClockBucket>()
+
+function acquireSharedClock(intervalMs: number): { now: Ref<Date>; release: () => void } {
+  let bucket = sharedClocks.get(intervalMs)
+  if (!bucket) {
+    const now = ref(new Date())
+    const syncIfActive = (entry: SharedClockBucket) => {
+      if ((typeof document !== 'undefined' && document.hidden) || entry.blurred) return
+      entry.now.value = new Date()
+    }
+    const entry: SharedClockBucket = {
+      now,
+      timer: undefined as unknown as ReturnType<typeof setInterval>,
+      consumers: 0,
+      blurred: false,
+      onVisibility: () => {
+        if (typeof document !== 'undefined' && !document.hidden && !entry.blurred) {
+          entry.now.value = new Date()
+        }
+      },
+      onBlur: () => {
+        entry.blurred = true
+      },
+      onFocus: () => {
+        entry.blurred = false
+        if (typeof document === 'undefined' || !document.hidden) entry.now.value = new Date()
+      },
+    }
+    entry.timer = setInterval(() => syncIfActive(entry), intervalMs)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', entry.onVisibility)
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', entry.onBlur)
+      window.addEventListener('focus', entry.onFocus)
+    }
+    sharedClocks.set(intervalMs, entry)
+    bucket = entry
+  }
+  bucket.consumers++
+  const owned = bucket
+  return {
+    now: owned.now,
+    release: () => {
+      owned.consumers--
+      if (owned.consumers <= 0) {
+        clearInterval(owned.timer)
+        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', owned.onVisibility)
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('blur', owned.onBlur)
+          window.removeEventListener('focus', owned.onFocus)
+        }
+        if (sharedClocks.get(intervalMs) === owned) sharedClocks.delete(intervalMs)
+      }
+    },
+  }
+}
+
 export function useNow(intervalMs = 30_000) {
-  const now = ref(new Date())
-  const timer = setInterval(() => (now.value = new Date()), intervalMs)
-  onBeforeUnmount(() => clearInterval(timer))
+  const { now, release } = acquireSharedClock(intervalMs)
+  onBeforeUnmount(release)
   return now
 }
 

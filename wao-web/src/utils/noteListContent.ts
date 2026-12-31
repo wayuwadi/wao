@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import type { RichDocContent } from '@/types'
 import { documentSearchText } from '@/utils/contentSearch'
 
@@ -6,10 +7,12 @@ export function createNoteTextCache() {
   const entries = new Map<string, { markdown: string; document: RichDocContent['document']; text: string }>()
   return {
     text(id: string, content: RichDocContent) {
+      const rawContent = toRaw(content)
+      const rawDoc = rawContent.document ? toRaw(rawContent.document) : null
       const cached = entries.get(id)
-      if (cached?.markdown === content.markdown && cached.document === content.document) return cached.text
-      const text = documentSearchText({ blocks: [], content })
-      entries.set(id, { markdown: content.markdown, document: content.document, text })
+      if (cached?.markdown === rawContent.markdown && cached.document === rawDoc) return cached.text
+      const text = documentSearchText({ blocks: [], content: rawContent })
+      entries.set(id, { markdown: rawContent.markdown, document: rawDoc, text })
       return text
     },
     retain(ids: Set<string>) { for (const id of entries.keys()) if (!ids.has(id)) entries.delete(id) },

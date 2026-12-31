@@ -20,7 +20,7 @@ const draftWarning = ref('')
 const draft = reactive({ resetCards: '', proExpiresOn: '' })
 const now = ref(new Date())
 let version = 0
-const timer = setInterval(() => { now.value = new Date() }, 60_000)
+const timer = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) now.value = new Date() }, 60_000)
 onBeforeUnmount(() => { clearInterval(timer); version++ })
 const daysLeft = computed(() => saved.value.proExpiresOn ? benefitDaysLeft(saved.value.proExpiresOn, now.value) : null)
 const expiryLabel = computed(() => daysLeft.value === null ? '到期日未设置'

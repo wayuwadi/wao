@@ -48,7 +48,7 @@ export function useAiModelCatalog(
   }
   onMounted(() => {
     void loadModels()
-    interval = setInterval(() => void loadModels(), 60_000)
+    interval = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) void loadModels() }, 60_000)
   })
   onBeforeUnmount(() => {
     generation++

@@ -66,7 +66,7 @@ function locate() {
     locating.value = false; locationError.value = '定位未成功，可允许浏览器定位后重试，或直接搜索城市'
   }, { enableHighAccuracy: false, timeout: 10_000, maximumAge: 300_000 })
 }
-onMounted(() => { weather.checkFreshness(); if (weather.stale) void weather.refresh(); timer = setInterval(weather.checkFreshness, 60_000) })
+onMounted(() => { weather.checkFreshness(); if (weather.stale) void weather.refresh(); timer = setInterval(() => { if (!document.hidden) weather.checkFreshness() }, 60_000) })
 onUnmounted(() => { active = false; sequence++; if (timer) clearInterval(timer) })
 </script>
 

@@ -6,7 +6,7 @@ import type { ShareSource } from '@/utils/chatSnapshot'
 import { DOCUMENT_EDITOR_FEATURES } from '@/config/documentEditor'
 import { useTaskEditorUpload } from '@/composables/taskEditorUpload'
 const uploadEditorFile = useTaskEditorUpload()
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useCommentMentions } from '@/composables/commentMentions'
 import { useUiStore } from '@/stores/ui'
@@ -456,24 +456,52 @@ const linkedHostedPages = computed(() => (task.value?.hostedPages ?? []).map((id
   const page = data.hostedPages.find((item) => item.id === id)
   return { id, title: page?.title ?? 'HTML 已删除或暂不可见', url: page?.url ?? null }
 }))
-const relationDocs = computed(() => Object.values(data.docs).filter((doc) => !data.isDocArchived(doc.id)).map((doc) => {
-  const kb = data.kbs.find((item) => item.id === doc.kbId || item.folders.some((folder) => folder.docs.includes(doc.id)))
-  return { id: doc.id, title: doc.title, kbName: kb?.name ?? '知识文档', createdAt: doc.created }
-}))
-const relationTasks = computed(() => data.tasks
-  .filter((item) => item.id !== task.value?.id && item.status !== '已完成')
-  .map((item) => ({
-    id: item.id,
-    title: item.title,
-    projectName: data.projectById(item.project)?.name ?? (item.project ? '未知清单' : '收集箱'),
-    createdAt: item.createdAt,
-  })))
+const relationDocs = computed(() => {
+  if (!relationOpen.value) return []
+  const kbNameById = new Map<string, string>()
+  const kbNameByDocId = new Map<string, string>()
+  for (const kb of toRaw(data.kbs)) {
+    const rawKb = toRaw(kb)
+    kbNameById.set(rawKb.id, rawKb.name)
+    for (const folder of toRaw(rawKb.folders)) {
+      for (const id of toRaw(toRaw(folder).docs)) {
+        kbNameByDocId.set(id, rawKb.name)
+      }
+    }
+  }
+  return Object.values(toRaw(data.docs))
+    .map(doc => toRaw(doc))
+    .filter((doc) => !data.isDocArchived(doc.id))
+    .map((doc) => ({
+      id: doc.id,
+      title: doc.title,
+      kbName: (doc.kbId ? kbNameById.get(doc.kbId) : undefined) ?? kbNameByDocId.get(doc.id) ?? '知识文档',
+      createdAt: doc.created,
+    }))
+})
+const relationTasks = computed(() => {
+  if (!relationOpen.value) return []
+  const currentId = task.value?.id
+  return toRaw(data.tasks)
+    .map(item => toRaw(item))
+    .filter((item) => item.id !== currentId && item.status !== '已完成')
+    .map((item) => ({
+      id: item.id,
+      title: item.title,
+      projectName: data.projectById(item.project)?.name ?? (item.project ? '未知清单' : '收集箱'),
+      createdAt: item.createdAt,
+    }))
+})
 // 没有稳定 id 的历史展示附件并不存在可下载正文，不能把它伪装成可关联文件。
-const relationFiles = computed(() => data.files
-  .filter((file) => typeof file.id === 'string' && file.id.length > 0)
-  .map((file) => ({
-    id: file.id!, name: fileDisplayName(file), size: file.size, icon: file.icon, createdAt: file.createdAt,
-  })))
+const relationFiles = computed(() => {
+  if (!relationOpen.value) return []
+  return toRaw(data.files)
+    .map(file => toRaw(file))
+    .filter((file) => typeof file.id === 'string' && file.id.length > 0)
+    .map((file) => ({
+      id: file.id!, name: fileDisplayName(file), size: file.size, icon: file.icon, createdAt: file.createdAt,
+    }))
+})
 const selectedFileIds = computed(() => (task.value?.files ?? [])
   .map((file) => file.id)
   .filter((id): id is string => !!id))
