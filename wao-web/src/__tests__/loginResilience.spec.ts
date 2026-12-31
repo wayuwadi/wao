@@ -256,7 +256,8 @@ it('桌面端已存密码与取消本机解锁展示柔和语义提示条、左�
   await setup()
   expect(wrapper!.find('.auth-brand-badge').exists()).toBe(true)
   expect(wrapper!.find('.password-control.is-saved').exists()).toBe(true)
-  expect(wrapper!.find('.saved-status-pill').text()).toContain('已存凭据')
+  expect(wrapper!.find('.saved-status-pill').exists()).toBe(false)
+  expect(wrapper!.find('.email-submit i').exists()).toBe(false)
   expect(wrapper!.find('.login-options-group').findAll('input[type=checkbox]')).toHaveLength(2)
   expect(wrapper!.find('.forget-login').text()).toBe('清除已存密码')
   const alert = wrapper!.get('[role=alert]')
@@ -271,6 +272,12 @@ it('桌面端已存密码与取消本机解锁展示柔和语义提示条、左�
   await secondary[0]!.trigger('click')
   await flushPromises()
   expect(open).toHaveBeenCalledWith({ profile: 'u1' })
+})
+
+it('Web 端飞书模式仅保留头部单行左对齐副标题，不重复渲染居中副标题', async () => {
+  await setup()
+  expect(wrapper!.find('.auth-method-content .subtitle').exists()).toBe(false)
+  expect(wrapper!.get('.welcome-copy p').text()).toBe('使用飞书扫码，进入你的工作空间。')
 })
 
 it('夜幕赛博模式下弹窗继承赛博语义变量且不被 data-wao-theme=dark 覆盖', async () => {

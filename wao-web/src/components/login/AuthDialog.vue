@@ -112,6 +112,20 @@ const errorTone = computed<'notice' | 'danger'>(() => {
 })
 const hasDualDesktopMethods = computed(() => !!desktop && !recoveryFlag.value && !localDevelopment && !!desktop.last)
 const recoveryFlag = computed(() => !!props.recovery)
+const welcomeSubtitle = computed(() => {
+  if (props.recovery) {
+    return `请使用 ${session.currentUser.name} 的原账号登录。当前页面和草稿已保留。`
+  }
+  if (desktop && !localDevelopment) return '登录后同步你的工作空间。'
+  if (localDevelopment) return '开发版数据仅保存在此设备。'
+  if (method.value === 'feishu') {
+    if (inAppTrying.value) return '检测到飞书环境，正在通过飞书身份自动登录。'
+    return authorizationFirst.value
+      ? '使用飞书授权，进入你的工作空间。'
+      : '使用飞书扫码，进入你的工作空间。'
+  }
+  return '使用邮箱密码，进入你的工作空间。'
+})
 let returnFocus: HTMLElement | null = null
 const dialog = ref<HTMLDialogElement | null>(null)
 const opened = ref(false)
@@ -443,12 +457,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="welcome-copy">
           <h2 :id="titleId">{{ recovery ? '重新登录' : '登录 WAO' }}</h2>
-          <p v-if="recovery">
-            请使用 {{ session.currentUser.name }} 的原账号登录。当前页面和草稿已保留。
-          </p>
-          <p v-else-if="desktop && !localDevelopment">登录后同步你的工作空间。</p>
-          <p v-else-if="localDevelopment">开发版数据仅保存在此设备。</p>
-          <p v-else>进入你的个人协同与知识空间。</p>
+          <p>{{ welcomeSubtitle }}</p>
           <div v-if="welcome" class="welcome-companions" aria-hidden="true">
             <CompanionAvatar
               v-for="identity in COMPANION_IDS"
@@ -462,19 +471,11 @@ onBeforeUnmount(() => {
       <div v-if="!localDevelopment" class="auth-method-content">
         <template v-if="method === 'feishu'">
           <template v-if="inAppTrying">
-            <p class="subtitle">检测到飞书环境，正在免登…</p>
             <div class="in-app-loading">
               <i class="ri-loader-4-line" aria-hidden="true"></i>正在通过飞书身份自动登录
             </div>
           </template>
           <template v-else>
-            <p class="subtitle">
-              {{
-                authorizationFirst
-                  ? '使用飞书授权，快速进入你的 WAO'
-                  : '使用飞书扫码，快速进入你的 WAO'
-              }}
-            </p>
             <div v-if="!authorizationFirst && !qrError" id="feishu-qr" class="qr" data-wao-theme="light">
               <div class="qr-loading">
                 <i class="ri-loader-4-line" aria-hidden="true"></i>正在加载飞书二维码…
@@ -581,12 +582,8 @@ onBeforeUnmount(() => {
                     : '输入账号密码'
                 "
               />
-              <span v-if="canReuse" class="saved-status-pill" aria-hidden="true">
-                <i class="ri-shield-check-line"></i>
-                <span>{{ sessionOnly ? '会话就绪' : '已存凭据' }}</span>
-              </span>
               <button
-                v-else
+                v-if="!canReuse"
                 class="password-toggle"
                 type="button"
                 aria-label="显示密码"
@@ -650,13 +647,11 @@ onBeforeUnmount(() => {
           v-if="method === 'email' && !localDevelopment"
           :form="formId"
           class="email-submit"
-          :class="{ 'is-saved-ready': canReuse }"
           type="submit"
           variant="primary"
           :disabled="working"
           :loading="busy"
         >
-          <i v-if="canReuse && !busy" class="ri-shield-keyhole-line" aria-hidden="true"></i>
           <span>{{ busy ? '正在处理…' : '登录' }}</span>
         </WaoButton>
         <div v-if="desktop && !recovery && !localDevelopment" class="auth-divider" aria-hidden="true">
@@ -747,8 +742,9 @@ onBeforeUnmount(() => {
   background:
     radial-gradient(
       ellipse 96% 48% at 50% 0%,
-      color-mix(in srgb, var(--wao-primary) 9%, transparent),
-      transparent 72%
+      color-mix(in srgb, var(--wao-primary) 7%, transparent) 0%,
+      color-mix(in srgb, var(--wao-primary) 3%, transparent) 38%,
+      transparent 74%
     ),
     color-mix(in srgb, var(--wao-bg-card) 94%, transparent);
   backdrop-filter: blur(24px) saturate(160%);
@@ -759,16 +755,20 @@ onBeforeUnmount(() => {
 .auth-dialog::backdrop {
   background:
     radial-gradient(
-      ellipse 88% 74% at 18% 14%,
-      color-mix(in srgb, var(--wao-primary) 13%, transparent),
-      transparent 68%
+      ellipse 92% 78% at 18% 14%,
+      color-mix(in srgb, var(--wao-primary) 12%, transparent) 0%,
+      color-mix(in srgb, var(--wao-primary) 6%, transparent) 28%,
+      color-mix(in srgb, var(--wao-primary) 2%, transparent) 54%,
+      transparent 78%
     ),
     radial-gradient(
-      ellipse 84% 70% at 84% 86%,
-      color-mix(in srgb, var(--wao-im-ice) 11%, transparent),
-      transparent 68%
+      ellipse 88% 74% at 84% 86%,
+      color-mix(in srgb, var(--wao-im-ice) 10%, transparent) 0%,
+      color-mix(in srgb, var(--wao-im-ice) 5%, transparent) 30%,
+      color-mix(in srgb, var(--wao-im-ice) 1.5%, transparent) 56%,
+      transparent 78%
     ),
-    color-mix(in srgb, var(--wao-bg-side) 80%, transparent);
+    color-mix(in srgb, var(--wao-bg-side) 78%, transparent);
   backdrop-filter: blur(20px) saturate(148%);
   -webkit-backdrop-filter: blur(20px) saturate(148%);
 }
@@ -776,14 +776,18 @@ onBeforeUnmount(() => {
 .auth-dialog[data-wao-theme='dark']::backdrop {
   background:
     radial-gradient(
-      ellipse 66% 56% at 22% 16%,
-      color-mix(in srgb, var(--wao-primary) 22%, transparent),
-      transparent 62%
+      ellipse 78% 66% at 20% 16%,
+      color-mix(in srgb, var(--wao-primary) 18%, transparent) 0%,
+      color-mix(in srgb, var(--wao-primary) 9%, transparent) 30%,
+      color-mix(in srgb, var(--wao-primary) 3%, transparent) 56%,
+      transparent 78%
     ),
     radial-gradient(
-      ellipse 58% 50% at 80% 84%,
-      color-mix(in srgb, var(--wao-im-ice) 14%, transparent),
-      transparent 60%
+      ellipse 74% 62% at 82% 84%,
+      color-mix(in srgb, var(--wao-im-ice) 11%, transparent) 0%,
+      color-mix(in srgb, var(--wao-im-ice) 5%, transparent) 32%,
+      color-mix(in srgb, var(--wao-im-ice) 1.5%, transparent) 56%,
+      transparent 76%
     ),
     color-mix(in srgb, var(--wao-bg-page) 74%, transparent);
   backdrop-filter: blur(20px) saturate(150%);
@@ -794,22 +798,27 @@ onBeforeUnmount(() => {
   background:
     radial-gradient(
       ellipse 94% 46% at 50% 0%,
-      color-mix(in srgb, var(--wao-cyber-cyan) 12%, transparent),
-      transparent 70%
+      color-mix(in srgb, var(--wao-cyber-cyan) 9%, transparent) 0%,
+      color-mix(in srgb, var(--wao-cyber-cyan) 3.5%, transparent) 38%,
+      transparent 72%
     ),
     color-mix(in srgb, var(--wao-bg-card) 92%, transparent);
 }
 .auth-dialog.is-cyber::backdrop {
   background:
     radial-gradient(
-      ellipse 66% 56% at 22% 16%,
-      color-mix(in srgb, var(--wao-cyber-cyan) 18%, transparent),
-      transparent 62%
+      ellipse 78% 66% at 20% 16%,
+      color-mix(in srgb, var(--wao-cyber-cyan) 15%, transparent) 0%,
+      color-mix(in srgb, var(--wao-cyber-cyan) 7%, transparent) 30%,
+      color-mix(in srgb, var(--wao-cyber-cyan) 2%, transparent) 56%,
+      transparent 78%
     ),
     radial-gradient(
-      ellipse 60% 52% at 80% 84%,
-      color-mix(in srgb, var(--wao-cyber-violet) 18%, transparent),
-      transparent 62%
+      ellipse 74% 62% at 82% 84%,
+      color-mix(in srgb, var(--wao-cyber-violet) 15%, transparent) 0%,
+      color-mix(in srgb, var(--wao-cyber-violet) 7%, transparent) 30%,
+      color-mix(in srgb, var(--wao-cyber-violet) 2%, transparent) 56%,
+      transparent 78%
     ),
     color-mix(in srgb, var(--wao-bg-page) 78%, transparent);
   backdrop-filter: blur(22px) saturate(160%);
@@ -843,7 +852,7 @@ onBeforeUnmount(() => {
 .auth-welcome {
   display: grid;
   gap: 14px;
-  padding: 26px var(--auth-pad-x) 18px;
+  padding: 24px var(--auth-pad-x) 14px;
 }
 .auth-welcome-top {
   display: flex;
@@ -868,13 +877,13 @@ onBeforeUnmount(() => {
   box-shadow: var(--wao-shadow-card-hover);
 }
 .auth-dialog.is-cyber .auth-brand-badge {
-  border-color: var(--wao-cyber-pill-border);
+  border-color: var(--wao-primary-line);
   background: linear-gradient(
     145deg,
     var(--wao-primary-tint),
-    color-mix(in srgb, var(--wao-cyber-cyan) 14%, var(--wao-bg-card))
+    color-mix(in srgb, var(--wao-primary-soft) 72%, var(--wao-bg-card))
   );
-  box-shadow: var(--wao-cyber-pill-glow);
+  box-shadow: var(--wao-shadow-card-hover);
 }
 .auth-brand-badge.is-recovery {
   border-color: var(--wao-line);
@@ -888,7 +897,7 @@ onBeforeUnmount(() => {
   color: var(--wao-primary-text);
 }
 .auth-dialog.is-cyber .auth-logo {
-  color: var(--wao-cyber-cyan);
+  color: var(--wao-text);
 }
 .auth-logo :deep(.wao-logo-symbol) {
   width: 26px;
@@ -912,7 +921,6 @@ onBeforeUnmount(() => {
   letter-spacing: -0.02em;
 }
 .welcome-copy p,
-.subtitle,
 .foot {
   margin: 0;
   color: var(--wao-text-3);
@@ -974,10 +982,6 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 4px var(--auth-pad-x) 14px;
-}
-.subtitle {
-  margin-bottom: var(--wao-space-2);
-  text-align: center;
 }
 .qr {
   width: 100%;
@@ -1148,35 +1152,13 @@ onBeforeUnmount(() => {
   padding-inline-end: 42px;
 }
 .password-control.is-saved .auth-input {
-  padding-inline-end: 96px;
+  padding-inline-end: 14px;
   border-color: var(--wao-primary-line);
   background: color-mix(in srgb, var(--wao-primary-soft) 34%, var(--wao-bg-card));
 }
 .password-control.is-saved .auth-input::placeholder {
   color: var(--wao-text-2);
   opacity: 1;
-}
-.saved-status-pill {
-  position: absolute;
-  inset-inline-end: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border: 1px solid var(--wao-primary-line);
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
-  font-weight: 500;
-  line-height: 1.3;
-  white-space: nowrap;
-  pointer-events: none;
-}
-.saved-status-pill i {
-  font-size: var(--wao-font-caption);
 }
 .password-toggle {
   position: absolute;
@@ -1265,12 +1247,16 @@ onBeforeUnmount(() => {
 }
 .forget-login {
   margin-inline-start: auto;
-  padding: 3px 0;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-  transition: color 0.15s ease;
+  padding: 3px 6px;
+  border-radius: var(--wao-radius-control-inner);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
 }
 .forget-login:hover:not(:disabled) {
+  background: var(--wao-danger-bg);
   color: var(--wao-danger-strong);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -1293,6 +1279,12 @@ onBeforeUnmount(() => {
   border: 1px solid var(--wao-warning-line);
   background: var(--wao-warning-bg);
   color: var(--wao-warning-strong);
+}
+:global(:root[data-theme='dark']) .auth-alert--notice,
+.auth-dialog[data-wao-theme='dark'] .auth-alert--notice,
+.auth-dialog.is-cyber .auth-alert--notice {
+  border-color: color-mix(in srgb, var(--wao-warning) 28%, transparent);
+  background: color-mix(in srgb, var(--wao-warning) 10%, transparent);
 }
 .auth-alert--danger {
   border: 1px solid var(--wao-danger-line);
@@ -1392,6 +1384,16 @@ onBeforeUnmount(() => {
     font-size: var(--wao-font-reading);
   }
 }
+@media (max-height: 760px) {
+  .auth-welcome {
+    gap: 10px;
+    padding-top: 20px;
+    padding-bottom: 12px;
+  }
+  .auth-actions {
+    padding-bottom: 20px;
+  }
+}
 @media (max-width: 480px) {
   .auth-dialog {
     --auth-pad-x: 20px;
@@ -1402,12 +1404,6 @@ onBeforeUnmount(() => {
   }
   .auth-actions {
     padding-bottom: 20px;
-  }
-  .password-control.is-saved .auth-input {
-    padding-inline-end: 90px;
-  }
-  .saved-status-pill {
-    padding: 2px 7px;
   }
   .desktop-methods.is-dual {
     gap: 8px;

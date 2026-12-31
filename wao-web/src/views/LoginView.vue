@@ -110,14 +110,18 @@ onMounted(async () => {
   flex-direction: column;
   background:
     radial-gradient(
-      ellipse 72% 54% at 18% 12%,
-      color-mix(in srgb, var(--wao-primary) 11%, transparent),
-      transparent 62%
+      ellipse 88% 72% at 18% 12%,
+      color-mix(in srgb, var(--wao-primary) 10%, transparent) 0%,
+      color-mix(in srgb, var(--wao-primary) 5%, transparent) 28%,
+      color-mix(in srgb, var(--wao-primary) 1.5%, transparent) 54%,
+      transparent 78%
     ),
     radial-gradient(
-      ellipse 64% 52% at 84% 86%,
-      color-mix(in srgb, var(--wao-im-ice) 10%, transparent),
-      transparent 60%
+      ellipse 82% 68% at 84% 86%,
+      color-mix(in srgb, var(--wao-im-ice) 9%, transparent) 0%,
+      color-mix(in srgb, var(--wao-im-ice) 4.5%, transparent) 30%,
+      color-mix(in srgb, var(--wao-im-ice) 1.5%, transparent) 56%,
+      transparent 78%
     ),
     var(--wao-bg-page);
   color: var(--wao-text);
@@ -126,14 +130,18 @@ onMounted(async () => {
 :global(:root[data-theme='dark'][data-wao-time='cyber']) .login-stage {
   background:
     radial-gradient(
-      ellipse 72% 54% at 18% 12%,
-      color-mix(in srgb, var(--wao-cyber-cyan) 14%, transparent),
-      transparent 62%
+      ellipse 86% 70% at 18% 12%,
+      color-mix(in srgb, var(--wao-cyber-cyan) 12%, transparent) 0%,
+      color-mix(in srgb, var(--wao-cyber-cyan) 5.5%, transparent) 30%,
+      color-mix(in srgb, var(--wao-cyber-cyan) 1.8%, transparent) 56%,
+      transparent 78%
     ),
     radial-gradient(
-      ellipse 64% 52% at 84% 86%,
-      color-mix(in srgb, var(--wao-cyber-violet) 14%, transparent),
-      transparent 60%
+      ellipse 80% 66% at 84% 86%,
+      color-mix(in srgb, var(--wao-cyber-violet) 12%, transparent) 0%,
+      color-mix(in srgb, var(--wao-cyber-violet) 5.5%, transparent) 30%,
+      color-mix(in srgb, var(--wao-cyber-violet) 1.8%, transparent) 56%,
+      transparent 78%
     ),
     var(--wao-bg-page);
 }
@@ -215,8 +223,9 @@ onMounted(async () => {
   background:
     radial-gradient(
       ellipse 90% 48% at 50% 0%,
-      color-mix(in srgb, var(--wao-primary) 8%, transparent),
-      transparent 72%
+      color-mix(in srgb, var(--wao-primary) 7%, transparent) 0%,
+      color-mix(in srgb, var(--wao-primary) 3%, transparent) 38%,
+      transparent 74%
     ),
     color-mix(in srgb, var(--wao-bg-card) 92%, transparent);
   backdrop-filter: blur(20px) saturate(150%);
@@ -250,9 +259,9 @@ onMounted(async () => {
 }
 
 :global(:root[data-theme='dark'][data-wao-time='cyber']) .login-brand-mark {
-  border-color: var(--wao-cyber-pill-border);
-  color: var(--wao-cyber-cyan);
-  box-shadow: var(--wao-cyber-pill-glow);
+  border-color: var(--wao-primary-line);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-card-hover);
 }
 
 .login-title {
