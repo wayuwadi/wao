@@ -2835,5 +2835,71 @@ final class WAOFlowTests: XCTestCase {
         saveShot("04-todos-overdue-postpone-undo.png")
         todoShotApp.terminate()
     }
+
+    // MARK: - Peer Reading Co-Reading Light Card L2 Review Snapshots (2 Lossless Light-Mode PNGs)
+
+    func testPeerReadingCardReviewSnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_PEER_READING_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch(
+            "-weread",
+            "-peerReadingLongTitle",
+            "-presenceMultiDevice",
+            account: fixtureAccount + "-peer-reading-card"
+        )
+        let chatRow = app.buttons["room-chat"]
+        XCTAssertTrue(chatRow.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        tap(chatRow)
+
+        let trigger = app.buttons["directPresenceTrigger"]
+        XCTAssertTrue(trigger.waitForExistence(timeout: 8))
+        trigger.tap()
+
+        XCTAssertTrue(app.navigationBars["状态与节奏"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["peerWeReadReadingRow"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["peerWeReadBookCover"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["peerWeReadBookTitle"].exists)
+        XCTAssertTrue(app.staticTexts["peerWeReadBookAuthor"].exists)
+        XCTAssertTrue(app.staticTexts["peerWeReadProgressLabel"].exists)
+        XCTAssertTrue(app.buttons["peerWeReadOpenBookButton"].exists)
+        XCTAssertTrue(app.buttons["peerWeReadOpenStudyButton"].exists)
+        let quickChatBtn = app.buttons["peerWeReadQuickChatButton"]
+        XCTAssertTrue(quickChatBtn.exists)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("01-direct-presence-reading-card.png")
+
+        // Tap 「顺手聊聊」: dismisses sheet, prefills draft, focuses composer, NEVER auto-sends
+        quickChatBtn.tap()
+        XCTAssertTrue(app.navigationBars["状态与节奏"].waitForNonExistence(timeout: 5))
+        let expectedDraft = "看你在读《设计心理学（第一卷）：日常的设计与体验演进》，这本怎么样？"
+        let composer = app.textViews["message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        if app.buttons["Continue"].waitForExistence(timeout: 1.5) {
+            app.buttons["Continue"].tap()
+            Thread.sleep(forTimeInterval: 0.35)
+        } else {
+            Thread.sleep(forTimeInterval: 0.7)
+        }
+        XCTAssertEqual(composer.value as? String, expectedDraft)
+        XCTAssertFalse(app.staticTexts[expectedDraft].exists)
+        saveShot("02-quick-chat-draft-prefilled.png")
+
+        // Verify 「进我的书房」 dismisses sheet and opens WeReadStudyView
+        trigger.tap()
+        let openStudyBtn = app.buttons["peerWeReadOpenStudyButton"]
+        XCTAssertTrue(openStudyBtn.waitForExistence(timeout: 6))
+        openStudyBtn.tap()
+        XCTAssertTrue(app.navigationBars["阅读书房"].waitForExistence(timeout: 6))
+        app.terminate()
+    }
 }
 #endif

@@ -83,6 +83,7 @@ struct ConversationView: View {
     @State private var showingGroupTwins = false
     @State private var twinActionBusy = false
     @State private var showingPresenceDetail = false
+    @State private var showingWeReadStudy = false
     @State private var lastAppliedConversionTick = 0
     @State private var lastAppliedThreadSummaryTick = 0
     @State private var lastObservedDraftText = ""
@@ -394,10 +395,21 @@ struct ConversationView: View {
                     fallbackActivity: space.inboxError == nil ? status.activity : nil,
                     mine: status.mine,
                     peer: peer,
-                    canShowRhythm: status.canShowDirectRhythm
+                    canShowRhythm: status.canShowDirectRhythm,
+                    onOpenStudy: { Task { @MainActor in try? await Task.sleep(for: .milliseconds(500)); showingWeReadStudy = true } },
+                    onQuickChatDraft: { text in
+                        guard draft.voice == nil else { notice = "请先处理输入框里的语音"; return }
+                        draft.text = WeReadPresentation.mergeQuickChatDraft(existing: draft.text, opening: text)
+                        draft.revise(); emojis = false
+                        Task { @MainActor in try? await Task.sleep(for: .milliseconds(350)); focused = true }
+                    }
                 )
                 .environmentObject(space)
             }
+        }
+        .sheet(isPresented: $showingWeReadStudy) {
+            NavigationStack { WeReadStudyView().toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { showingWeReadStudy = false } } } }
+                .environmentObject(space).preferredColorScheme(.light)
         }
         .sheet(isPresented: $showingGroupTwins) {
             GroupTwinsSheet(

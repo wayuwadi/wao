@@ -31,6 +31,13 @@ enum PresencePalette {
     static let feedbackErrorText = Color(red: 185/255, green: 28/255, blue: 28/255)    // #B91C1C
     static let feedbackErrorFill = Color(red: 254/255, green: 242/255, blue: 242/255)  // #FEF2F2
     static let feedbackErrorBorder = Color(red: 254/255, green: 202/255, blue: 202/255)
+
+    // Peer co-reading light card tokens
+    static let readingBrandBlue = Color(red: 86/255, green: 101/255, blue: 233/255)       // #5665E9 (4.62:1 with white)
+    static let readingBrandBlueInk = Color(red: 67/255, green: 80/255, blue: 204/255)     // #4350CC (>= 5.5:1 on soft fill)
+    static let readingBrandBlueSoft = Color(red: 238/255, green: 240/255, blue: 254/255)  // #EEF0FE
+    static let readingBrandBlueBorder = Color(red: 205/255, green: 211/255, blue: 250/255) // #CDD3FA
+    static let readingSecondaryFill = Color(red: 243/255, green: 245/255, blue: 248/255)  // #F3F5F8
 }
 
 struct DirectPresenceHeaderTitle: View {
@@ -148,9 +155,12 @@ struct DirectPresenceDetailSheet: View {
     let mine: Inbox.Person?
     let peer: Inbox.Person?
     let canShowRhythm: Bool
+    var onOpenStudy: (() -> Void)? = nil
+    var onQuickChatDraft: ((String) -> Void)? = nil
 
     @EnvironmentObject private var space: Workspace
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var busyAction: BusyAction?
     @State private var feedback: FeedbackBanner?
     @State private var peerReading: WeReadPeerReading?
@@ -182,6 +192,10 @@ struct DirectPresenceDetailSheet: View {
                             isOnline: isOnline,
                             now: now
                         )
+
+                        if let book = WeReadPresentation.visiblePeerBook(peerReading) {
+                            peerReadingCard(book: book)
+                        }
 
                         if isOnline {
                             onlineDevicesSection(devices: devices, summary: summary, now: now)
@@ -261,27 +275,6 @@ struct DirectPresenceDetailSheet: View {
                     .padding(.horizontal, 14)
                 compactOfflineRecordRow(presence: presence, now: now)
             }
-
-            if let readingText = WeReadPresentation.peerReadingText(peerReading) {
-                Divider()
-                    .overlay(FeishuSheetPalette.divider)
-                    .padding(.horizontal, 14)
-                HStack(spacing: 7) {
-                    Text("📖")
-                        .font(.caption)
-                    Text(readingText)
-                        .font(.caption.weight(.medium).monospacedDigit())
-                        .foregroundStyle(WeReadPalette.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(WeReadPalette.paperFill)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("peerWeReadReadingRow")
-            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .background(FeishuSheetPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -289,6 +282,161 @@ struct DirectPresenceDetailSheet: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(FeishuSheetPalette.divider, lineWidth: 1)
         )
+    }
+
+    // MARK: - Co-Reading Light Card
+
+    private func peerReadingCard(book: WeReadPeerBook) -> some View {
+        let displayTitle = WeReadPresentation.normalizedPeerBookTitle(book.title)
+        let author = book.author?.trimmed ?? ""
+        let progress = book.progress
+        let jumpURL = WeReadPresentation.peerBookReaderURL(for: book)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: "book.closed.fill")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(PresencePalette.readingBrandBlue)
+                Text("最近在读")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PresencePalette.secondaryInk)
+                Spacer(minLength: 4)
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                PeerReadingBookCover(book: book)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(displayTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(FeishuSheetPalette.ink)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("peerWeReadBookTitle")
+
+                    if !author.isEmpty {
+                        Text(author)
+                            .font(.caption)
+                            .foregroundStyle(PresencePalette.secondaryInk)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .accessibilityIdentifier("peerWeReadBookAuthor")
+                    }
+
+                    if let progress {
+                        HStack(spacing: 8) {
+                            GeometryReader { proxy in
+                                let fraction = CGFloat(min(100, max(0, progress))) / 100.0
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(WeReadPalette.barTrack)
+                                    Capsule()
+                                        .fill(PresencePalette.readingBrandBlue)
+                                        .frame(width: max(4, proxy.size.width * fraction))
+                                }
+                            }
+                            .frame(height: 4)
+
+                            Text("\(progress)%")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(PresencePalette.secondaryInk)
+                                .fixedSize()
+                                .accessibilityIdentifier("peerWeReadProgressLabel")
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            VStack(spacing: 8) {
+                Button {
+                    if let jumpURL {
+                        openURL(jumpURL)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.caption.weight(.semibold))
+                        Text("去读这本书")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .background(
+                        PresencePalette.readingBrandBlue,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(jumpURL == nil)
+                .accessibilityIdentifier("peerWeReadOpenBookButton")
+
+                HStack(spacing: 8) {
+                    Button {
+                        dismiss()
+                        onOpenStudy?()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "books.vertical")
+                                .font(.caption.weight(.medium))
+                            Text("进我的书房")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(FeishuSheetPalette.ink)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(
+                            PresencePalette.readingSecondaryFill,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(FeishuSheetPalette.divider, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("peerWeReadOpenStudyButton")
+
+                    Button {
+                        let opening = WeReadPresentation.peerReadingOpeningDraft(for: book)
+                        onQuickChatDraft?(opening)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "bubble.left")
+                                .font(.caption.weight(.medium))
+                            Text("顺手聊聊")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(PresencePalette.readingBrandBlueInk)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(
+                            PresencePalette.readingBrandBlueSoft,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(PresencePalette.readingBrandBlueBorder, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("peerWeReadQuickChatButton")
+                }
+            }
+        }
+        .padding(14)
+        .background(FeishuSheetPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(FeishuSheetPalette.divider, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("peerWeReadReadingRow")
     }
 
     private func compactOfflineRecordRow(presence: MemberPresence?, now: Date) -> some View {
@@ -933,6 +1081,55 @@ struct DirectPresenceDetailSheet: View {
         } catch {
             triggerHaptic(success: false)
             feedback = FeedbackBanner(message: error.localizedDescription, isError: true)
+        }
+    }
+}
+
+private struct PeerReadingBookCover: View {
+    let book: WeReadPeerBook
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Group {
+            if let url = WeReadPresentation.peerBookCoverURL(for: book) {
+                AsyncImage(url: url, transaction: Transaction(animation: .easeIn(duration: 0.18))) { phase in
+                    if let image = phase.image {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        placeholder
+                    }
+                }
+            } else {
+                placeholder
+            }
+        }
+        .frame(width: 40, height: 54)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.6))
+        .accessibilityIdentifier("peerWeReadBookCover")
+    }
+
+    private var placeholder: some View {
+        ZStack(alignment: .leading) {
+            LinearGradient(
+                colors: [
+                    PresencePalette.readingBrandBlue,
+                    PresencePalette.readingBrandBlueInk
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Rectangle()
+                .fill(Color.white.opacity(0.22))
+                .frame(width: 3)
+            VStack(spacing: 2) {
+                Image(systemName: "book.closed.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

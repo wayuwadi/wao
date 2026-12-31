@@ -148,6 +148,7 @@ final class FixtureProtocol: URLProtocol {
     }()
     private static let orcaReceipt = ProcessInfo.processInfo.arguments.contains("-orcaReceipt")
     private static let weReadFixture = ProcessInfo.processInfo.arguments.contains("-weread")
+    private static let peerReadingLongTitle = ProcessInfo.processInfo.arguments.contains("-peerReadingLongTitle")
     private static let chatTyping = ProcessInfo.processInfo.arguments.contains("-chatTyping")
     private static let chatRichTextMd = ProcessInfo.processInfo.arguments.contains("-chatRichTextMd")
     private static let directCallFixture = ProcessInfo.processInfo.arguments.contains("-directCall")
@@ -2688,12 +2689,18 @@ final class FixtureProtocol: URLProtocol {
            let match = path.wholeMatch(of: #/^\/api\/weread\/peer\/([^\/]+)\/reading$/#) {
             let memberId = String(match.1)
             if weReadFixture && memberId == "peer" {
+                let title = peerReadingLongTitle
+                    ? "设计心理学（第一卷）：日常的设计与体验演进"
+                    : "设计心理学"
                 return (200, [
                     "visible": true,
                     "book": [
-                        "title": "设计心理学",
+                        "bookId": "book_design",
+                        "title": title,
                         "author": "唐纳德·诺曼",
+                        "cover": NSNull(),
                         "progress": 68,
+                        "readerLink": "https://weread.qq.com/web/reader/book_design",
                         "updatedAt": "2026-12-29T21:00:00+08:00"
                     ] as Object
                 ] as Object)
