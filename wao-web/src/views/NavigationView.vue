@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, ref, toRefs, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, toRefs, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NAVIGATION_CATALOG } from '@/config/navigationCatalog'
 import { useSessionStore } from '@/stores/session'
+import { useUiStore } from '@/stores/ui'
 import { useWorkbenchRecents } from '@/stores/workbench'
 import { decodeCommon, useWorkbenchCatalog, type WorkbenchEntry } from '@/composables/workbench'
 import { useMemberPreference } from '@/composables/memberPreference'
@@ -19,6 +20,7 @@ const Manager = defineAsyncComponent(() => import('@/components/nav/WorkbenchMan
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
+const ui = useUiStore()
 const recents = useWorkbenchRecents()
 const { nav, links, entries, resolve } = useWorkbenchCatalog()
 const categories = [
@@ -99,7 +101,36 @@ function open(item: WorkbenchEntry) {
   } else void router.push(item.path)
 }
 function openFirst(event: KeyboardEvent) {
-  if (!event.isComposing && term.value && visible.value[0]) open(visible.value[0])
+  if (event.isComposing || !term.value) return
+  const first = visible.value[0] ?? results.value[0]
+  if (!first) return
+  event.preventDefault()
+  open(first)
+}
+function clearSearch(event: KeyboardEvent) {
+  if (!query.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  query.value = ''
+  resetResults()
+}
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+    || target.isContentEditable || !!target.closest('[contenteditable="true"]')
+}
+function hasBlockingOverlay(): boolean {
+  return managing.value || !!ui.modal || ui.searchOpen || ui.helpOpen || !!ui.openTaskId
+    || !!document.querySelector('[role="dialog"], [aria-modal="true"]')
+}
+function handleKeydown(event: KeyboardEvent) {
+  if (governance.value || event.defaultPrevented || event.isComposing) return
+  if (event.ctrlKey || event.metaKey || event.altKey) return
+  if (event.key === '/' && !isEditableTarget(event.target) && !isEditableTarget(document.activeElement) && !hasBlockingOverlay()) {
+    event.preventDefault()
+    searchInput.value?.focus({ preventScroll: true })
+  }
 }
 async function saveCommon(ids: string[], base: string[]) {
   if (JSON.stringify(ids).length > 4000) throw Error('常用列表过长，请减少一些入口后再保存。')
@@ -122,6 +153,10 @@ async function retry() {
 onMounted(() => {
   void nav.loadMenus()
   void links.load()
+  window.addEventListener('keydown', handleKeydown)
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeydown)
 })
 </script>
 
@@ -134,7 +169,7 @@ onMounted(() => {
         <label class="search">
           <i class="ri-search-line" aria-hidden="true" />
           <input ref="searchInput" v-model="query" type="search" maxlength="200" placeholder="搜索功能、应用或链接"
-            aria-label="搜索全部功能" @input="resetResults" @keydown.enter="openFirst" />
+            aria-label="搜索全部功能" @input="resetResults" @keydown.enter="openFirst" @keydown.esc="clearSearch" />
         </label>
         <div class="tools">
           <WaoButton variant="ghost" @click="router.push('/features')">
@@ -245,7 +280,7 @@ h2 { font-size: var(--wao-font-section); }
 .search input { width: 100%; min-width: 0; border: 0; outline: none; background: transparent; font: inherit; color: var(--wao-text); }
 .search i, header :deep(.wao-button i) { font-size: var(--wao-font-section); }
 header :deep(.wao-button--ghost) { padding: 6px var(--wao-space-1); color: var(--wao-text-3); }
-header :deep(.wao-button--ghost:hover) { color: var(--wao-primary-text); }
+header :deep(.wao-button--ghost:hover) { color: var(--wao-text); }
 section > header { min-height: 36px; margin-bottom: 10px; }
 .common { margin-bottom: var(--wao-space-4); }
 .common header { justify-content: space-between; }
@@ -271,8 +306,8 @@ section > header { min-height: 36px; margin-bottom: 10px; }
   border-radius: var(--wao-radius-card);
 }
 .function-row { display: flex; min-width: 0; }
-.tile:hover { border-color: var(--wao-primary-line); background: var(--wao-primary-tint); }
-.tile:active { background: var(--wao-primary-soft); }
+.tile:hover { border-color: var(--wao-line-strong); background: var(--wao-bg-hover); }
+.tile:active { background: var(--wao-bg-hover-2); }
 .info, b { min-width: 0; overflow-wrap: anywhere; }
 b, small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 b { font-size: var(--wao-font-body); font-weight: 550; line-height: 1.45; }
@@ -287,19 +322,21 @@ small { font-size: var(--wao-font-caption); color: var(--wao-text-3); margin-top
 .count, .hint { font-size: var(--wao-font-help); color: var(--wao-text-3); }
 .catalog-section header { margin-bottom: 0; }
 .domains {
-  margin-bottom: var(--wao-space-2); gap: clamp(20px, 2.3cqi, 36px);
-  border-bottom: 1px solid var(--wao-line-control);
+  margin-bottom: var(--wao-space-2); gap: var(--wao-space-1);
+  padding-bottom: var(--wao-space-1);
+  border-bottom: 1px solid var(--wao-line);
   overflow-x: auto; overscroll-behavior-x: contain;
 }
 .domains button {
-  flex: none; border: 0; background: transparent; padding: 0 2px;
-  font: inherit; min-height: 46px; color: var(--wao-text-2); cursor: pointer;
-  border-bottom: 2px solid transparent; outline-offset: -2px;
+  flex: none; border: 1px solid transparent; background: transparent; padding: 6px 12px;
+  border-radius: var(--wao-radius-control);
+  font: inherit; min-height: 36px; color: var(--wao-text-2); cursor: pointer;
+  outline-offset: -2px;
 }
+.domains button:hover { color: var(--wao-text); background: var(--wao-bg-hover); }
 .domains button[aria-pressed=true] {
-  font-weight: 600; color: var(--wao-primary-text); border-color: currentColor;
+  font-weight: 600; color: var(--wao-text); background: var(--wao-bg-hover-2); border-color: var(--wao-line);
 }
-.domains button:hover { color: var(--wao-primary-text); }
 .status {
   color: var(--wao-danger-strong); flex-wrap: wrap; align-items: center; gap: var(--wao-space-1) var(--wao-space-2);
   margin-block: var(--wao-space-1); padding: var(--wao-space-1) var(--wao-space-2);
