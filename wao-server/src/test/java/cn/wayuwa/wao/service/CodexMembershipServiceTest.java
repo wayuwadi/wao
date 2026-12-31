@@ -10,13 +10,23 @@ import cn.wayuwa.wao.dto.CodexQuotaAccountDto;
 import cn.wayuwa.wao.feishu.FeishuWebhookNotifier;
 import cn.wayuwa.wao.mapper.SystemSettingMapper;
 import cn.wayuwa.wao.mapper.QuotaRefreshNotificationStateMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDate;
 import java.util.List;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class CodexMembershipServiceTest {
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, SystemSettingEntity.class);
+    }
     final SystemSettingMapper settings = mock(SystemSettingMapper.class);
     final QuotaRefreshNotificationStateMapper states = mock(QuotaRefreshNotificationStateMapper.class);
     final CodexQuotaService quotas = mock(CodexQuotaService.class);
@@ -74,6 +84,24 @@ class CodexMembershipServiceTest {
         service.sendDueReminders(LocalDate.of(2026, 9, 4));
         verify(notifier, times(2)).notifyCard(any());
         assertThat(state.getValue().getSnapshotJson()).isEqualTo("sent");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void sendDueRemindersUsesMinimalColumnProjection() throws Exception {
+        when(policy.allows(any())).thenReturn(true);
+        when(settings.selectList(any())).thenReturn(List.of(row("2026-09-07")));
+        when(notifier.notifyCard(any())).thenReturn(true);
+
+        service.sendDueReminders(LocalDate.of(2026, 9, 4));
+
+        verify(notifier, times(1)).notifyCard(any());
+        ArgumentCaptor<LambdaQueryWrapper<SystemSettingEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(settings).selectList(captor.capture());
+        String sqlSelect = captor.getValue().getSqlSelect();
+        assertThat(sqlSelect).isEqualTo("cfg_value");
+        assertThat(List.of(sqlSelect.split(","))).doesNotContain("cfg_key", "updated_at");
     }
 
     private SystemSettingEntity row(String expires) throws Exception {

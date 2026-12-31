@@ -5,7 +5,7 @@ import cn.wayuwa.wao.dto.CodexQuotaAccountDto;
 import cn.wayuwa.wao.dto.RunnerCodexQuotaReport;
 import cn.wayuwa.wao.mapper.SystemSettingMapper;
 import cn.wayuwa.wao.common.BadRequestException;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.*;
 import java.util.*;
@@ -79,7 +79,9 @@ public class LocalCodexQuotaService {
     public List<CodexQuotaAccountDto> merge(List<CodexQuotaAccountDto> existing) {
         refresh();
         var candidates = new ArrayList<>(existing);
-        for (var row : settings.selectList(new QueryWrapper<SystemSettingEntity>().likeRight("cfg_key", PREFIX))) {
+        for (var row : settings.selectList(new LambdaQueryWrapper<SystemSettingEntity>()
+                .select(SystemSettingEntity::getCfgValue)
+                .likeRight(SystemSettingEntity::getCfgKey, PREFIX))) {
             Snapshot snapshot = decode(row.getCfgValue());
             if (snapshot == null || snapshot.report() == null || snapshot.observedAt() == null) continue;
             RunnerCodexQuotaReport report = snapshot.report();

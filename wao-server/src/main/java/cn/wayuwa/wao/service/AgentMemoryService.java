@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** Member-owned memories shared by the member's explicitly authorized Agent clients. */
 @Service
 public class AgentMemoryService {
+    static final int CHUNK_SIZE = 500;
     private static final Set<String> KINDS = Set.of("preference", "experience");
     private static final Set<String> SOURCES = Set.of("codex", "agy", "import", "manual");
     private static final Set<String> STATES = Set.of("draft", "active", "rejected", "archived");
@@ -194,11 +195,29 @@ public class AgentMemoryService {
                 .stream().findFirst().orElseThrow(AgentMemoryService::missing);
     }
 
-    private List<MemoryDocumentEntity> lock(String member, String... ids) {
-        return documents.selectList(new LambdaQueryWrapper<MemoryDocumentEntity>()
-                .eq(MemoryDocumentEntity::getScopeType, "agent").eq(MemoryDocumentEntity::getScopeId, member)
-                .in(MemoryDocumentEntity::getId, Arrays.asList(ids))
-                .orderByAsc(MemoryDocumentEntity::getId).last("FOR UPDATE"));
+    List<MemoryDocumentEntity> lock(String member, String... ids) {
+        if (ids == null || ids.length == 0) return List.of();
+        List<String> normalized = Arrays.stream(ids)
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
+        if (normalized.isEmpty()) return List.of();
+        List<MemoryDocumentEntity> locked = new ArrayList<>(normalized.size());
+        for (int from = 0; from < normalized.size(); from += CHUNK_SIZE) {
+            List<String> chunk = normalized.subList(from, Math.min(from + CHUNK_SIZE, normalized.size()));
+            locked.addAll(documents.selectList(new LambdaQueryWrapper<MemoryDocumentEntity>()
+                    .select(MemoryDocumentEntity::getId,
+                            MemoryDocumentEntity::getScopeId,
+                            MemoryDocumentEntity::getCategory,
+                            MemoryDocumentEntity::getCurrentPublishedRevisionId)
+                    .eq(MemoryDocumentEntity::getScopeType, "agent")
+                    .eq(MemoryDocumentEntity::getScopeId, member)
+                    .in(MemoryDocumentEntity::getId, chunk)
+                    .orderByAsc(MemoryDocumentEntity::getId)
+                    .last("FOR UPDATE")));
+        }
+        return locked;
     }
 
     private static MemoryDocumentEntity document(List<MemoryDocumentEntity> documents, String id) {

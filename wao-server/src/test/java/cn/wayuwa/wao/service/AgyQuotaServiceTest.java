@@ -18,13 +18,24 @@ import cn.wayuwa.wao.dto.AgyQuotaBucketDto;
 import cn.wayuwa.wao.dto.AgyQuotaGroupDto;
 import cn.wayuwa.wao.dto.AgyQuotaReport;
 import cn.wayuwa.wao.mapper.SystemSettingMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class AgyQuotaServiceTest {
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, SystemSettingEntity.class);
+    }
     private final ObjectMapper json = new ObjectMapper();
     private final SystemSettingMapper settings = mock(SystemSettingMapper.class);
     private final QuotaRefreshNotificationService notifications = mock(QuotaRefreshNotificationService.class);
@@ -128,5 +139,28 @@ class AgyQuotaServiceTest {
                 .hasMessageContaining("Agy 额度来源");
         assertThatThrownBy(() -> service.report("mac", new AgyQuotaReport("Agy", List.of()), Instant.now()))
                 .hasMessageContaining("至少需要一个有效");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listAccountsUsesMinimalColumnProjectionAndPreservesResult() throws Exception {
+        when(settings.selectList(any())).thenReturn(List.of(row("macbook", 15, false, 88)));
+        var service = new AgyQuotaService(settings, json, notifications, false, "unused", "local", "Agy");
+        var accounts = service.listAccounts();
+
+        assertThat(accounts).singleElement().satisfies(account -> {
+            assertThat(account.key()).isEqualTo("agy");
+            assertThat(account.accountLabel()).isEqualTo("Agy");
+            assertThat(account.sources()).containsExactly("macbook");
+            assertThat(account.groups().get(0).buckets().get(0).remainingPercent()).isEqualTo(88);
+            assertThat(account.fresh()).isTrue();
+        });
+
+        ArgumentCaptor<LambdaQueryWrapper<SystemSettingEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(settings).selectList(captor.capture());
+        String sqlSelect = captor.getValue().getSqlSelect();
+        assertThat(sqlSelect).isEqualTo("cfg_value");
+        assertThat(List.of(sqlSelect.split(","))).doesNotContain("cfg_key", "updated_at");
     }
 }
