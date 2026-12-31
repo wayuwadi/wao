@@ -171,16 +171,23 @@ final class FixtureProtocol: URLProtocol {
         df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
         return df.string(from: Date().addingTimeInterval(TimeInterval(minutes * 60)))
     }
+    private static func chatBranchTodayTimestamp(time: String, suffix: String = "") -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 8 * 3600)!
+        df.dateFormat = "yyyy-MM-dd"
+        return "\(df.string(from: Date()))T\(time)\(suffix)"
+    }
     private static var chatBranchMessages: [Object] = [
         [
             "seq": 1, "senderId": "demo", "author": "阿林",
             "body": "@娃哥（分身） 帮我梳理一下聊天分支回复的 L3 验收要点",
-            "createdAt": "2026-12-30T17:10:00", "revision": 0, "recalled": false
+            "createdAt": chatBranchTodayTimestamp(time: "15:57:00"), "revision": 0, "recalled": false
         ],
         [
             "seq": 2, "senderId": "bot:gbot_branch_twin", "author": "娃哥（分身）",
-            "body": "### 聊天「分支回复」核心要点\n- **白底青边分身卡**：保留顶部标识、Markdown 排版与「复制 / 转小记」。\n- **纯净分支上下文**：深入追问收口至独立分支页，默认免重复 @ 自动续聊。",
-            "createdAt": "2026-12-30T17:11:00", "revision": 2, "recalled": false,
+            "body": "### 聊天「分支回复」核心要点\n- **白底青边分身卡**：保留顶部标识与结构化 Markdown 排版。\n- **独立分支讨论**：深入追问收口至分支页，默认免重复 @ 自动续聊。",
+            "createdAt": chatBranchTodayTimestamp(time: "15:58:00"), "revision": 2, "recalled": false,
             "meta": [
                 "kind": "orca_twin",
                 "state": "succeeded",
@@ -198,7 +205,7 @@ final class FixtureProtocol: URLProtocol {
                 "rootSeq": 2,
                 "replyCount": 4,
                 "participantNames": ["娃哥（分身）", "阿林"],
-                "latestReplyAt": "2026-12-30T17:18:00Z",
+                "latestReplyAt": chatBranchTodayTimestamp(time: "08:01:00", suffix: "Z"),
                 "boundTwinBotId": "gbot_branch_twin",
                 "boundTwinName": "娃哥（分身）",
                 "boundAi": false,
@@ -208,12 +215,12 @@ final class FixtureProtocol: URLProtocol {
         [
             "seq": 3, "senderId": "peer", "author": "小雨",
             "body": "这版交互很干净，顺便看下生成中呼吸态和纯人工讨论模式。",
-            "createdAt": "2026-12-30T17:16:00", "revision": 0, "recalled": false,
+            "createdAt": chatBranchTodayTimestamp(time: "16:04:00"), "revision": 0, "recalled": false,
             "threadSummary": [
                 "rootSeq": 3,
                 "replyCount": 2,
                 "participantNames": ["娃哥（分身）", "小雨"],
-                "latestReplyAt": "2026-12-30T17:19:00Z",
+                "latestReplyAt": chatBranchTodayTimestamp(time: "08:06:00", suffix: "Z"),
                 "boundTwinBotId": "gbot_branch_twin",
                 "boundTwinName": "娃哥（分身）",
                 "boundAi": false,
@@ -223,7 +230,7 @@ final class FixtureProtocol: URLProtocol {
         [
             "seq": 4, "senderId": "demo", "author": "阿林",
             "body": "好的，纯人工分支我也一并核对完成。",
-            "createdAt": "2026-12-30T17:19:00", "revision": 0, "recalled": false
+            "createdAt": chatBranchTodayTimestamp(time: "16:06:00"), "revision": 0, "recalled": false
         ]
     ]
     private static var chatBranchThreadRepliesByRoot: [Int: [Object]] = [
@@ -231,13 +238,13 @@ final class FixtureProtocol: URLProtocol {
             [
                 "seq": 101, "senderId": "demo", "author": "阿林",
                 "body": "SSE 增量推送回来后，主聊天的汇总胶囊和当前分支页都会原地刷新吗？",
-                "createdAt": "2026-12-30T17:12:00", "revision": 0, "recalled": false,
+                "createdAt": chatBranchTodayTimestamp(time: "07:59:00", suffix: "Z"), "revision": 0, "recalled": false,
                 "threadRootSeq": 2
             ],
             [
                 "seq": 102, "senderId": "bot:gbot_branch_twin", "author": "娃哥（分身）",
                 "body": "是的，双路实时同步且自动去重：\n- **主聊天流**：汇总胶囊会原地刷新回复人数、条数与生成状态。\n- **分支详情页**：新回复实时合入当前分支流，无需手动下拉刷新。",
-                "createdAt": "2026-12-30T17:13:00", "revision": 2, "recalled": false,
+                "createdAt": chatBranchTodayTimestamp(time: "07:59:30", suffix: "Z"), "revision": 2, "recalled": false,
                 "threadRootSeq": 2,
                 "meta": [
                     "kind": "orca_twin",
@@ -256,13 +263,13 @@ final class FixtureProtocol: URLProtocol {
             [
                 "seq": 103, "senderId": "peer", "author": "小雨",
                 "body": "如果我们在分支里只想自己先讨论两句，不想每次发消息都唤醒分身怎么办？",
-                "createdAt": "2026-12-30T17:15:00", "revision": 0, "recalled": false,
+                "createdAt": chatBranchTodayTimestamp(time: "08:00:00", suffix: "Z"), "revision": 0, "recalled": false,
                 "threadRootSeq": 2
             ],
             [
                 "seq": 104, "senderId": "bot:wao-ai", "author": "WAO AI",
                 "body": "点击底部输入框上方的 **仅人工讨论** 即可一键切换，切换后本分支发言仅作人工交流，不会自动唤醒分身或 AI。",
-                "createdAt": "2026-12-30T17:18:00", "revision": 2, "recalled": false,
+                "createdAt": chatBranchTodayTimestamp(time: "16:01:00", suffix: "+08:00"), "revision": 2, "recalled": false,
                 "threadRootSeq": 2
             ]
         ],
@@ -270,13 +277,13 @@ final class FixtureProtocol: URLProtocol {
             [
                 "seq": 201, "senderId": "peer", "author": "小雨",
                 "body": "正在生成状态在浅色模式下要保持克制柔和，并且遵循系统的减少动态效果设置。",
-                "createdAt": "2026-12-30T17:17:00", "revision": 0, "recalled": false,
+                "createdAt": chatBranchTodayTimestamp(time: "08:05:00", suffix: "Z"), "revision": 0, "recalled": false,
                 "threadRootSeq": 3
             ],
             [
                 "seq": 202, "senderId": "demo", "author": "阿林",
                 "body": "收到，已经接入 Reduce Motion 开关，关闭动效时保持静止高亮状态。",
-                "createdAt": "2026-12-30T17:18:00", "revision": 0, "recalled": false,
+                "createdAt": chatBranchTodayTimestamp(time: "16:06:00", suffix: "+08:00"), "revision": 0, "recalled": false,
                 "threadRootSeq": 3
             ]
         ]
@@ -2422,7 +2429,7 @@ final class FixtureProtocol: URLProtocol {
                 let nextSeq = max((list.compactMap { $0["seq"] as? Int }.max() ?? (rootSeq * 100)) + 1, 300)
                 let newMsg: Object = [
                     "seq": nextSeq, "senderId": "demo", "author": "阿林",
-                    "body": text, "createdAt": "2026-12-30T17:22:00",
+                    "body": text, "createdAt": chatBranchTodayTimestamp(time: "16:08:00"),
                     "revision": 0, "recalled": false, "nonce": nonce,
                     "threadRootSeq": rootSeq
                 ]
@@ -2440,7 +2447,7 @@ final class FixtureProtocol: URLProtocol {
                     var names = (summary["participantNames"] as? [String]) ?? []
                     if !names.contains("阿林") { names.append("阿林") }
                     summary["participantNames"] = names
-                    summary["latestReplyAt"] = "2026-12-30T17:22:00Z"
+                    summary["latestReplyAt"] = chatBranchTodayTimestamp(time: "08:08:00", suffix: "Z")
                     messages[rootIdx]["threadSummary"] = summary
                 }
                 return (200, nextSeq)

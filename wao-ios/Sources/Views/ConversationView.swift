@@ -89,6 +89,9 @@ struct ConversationView: View {
     @State private var lastObservedDraftText = ""
     @State private var activeBranch: ChatBranchDestination?
     @State private var highlightedJumpSeq: Int?
+    @State private var highlightedJumpToken = 0
+    @State private var jumpingToAnchor = false
+    @State private var viewingAnchorWindow = false
     @State private var directMediaStage: DirectMediaStageLaunchRequest?
 
     init(
@@ -445,6 +448,9 @@ struct ConversationView: View {
                 bots: bots,
                 onSummaryUpdated: { updated in
                     applyLocalThreadSummary(updated)
+                },
+                onJumpToRoot: { rootSeq in
+                    jumpFromBranchToRoot(seq: rootSeq)
                 }
             )
             .environmentObject(space)
@@ -781,17 +787,21 @@ struct ConversationView: View {
         ) {
             beginReply(to: message)
         }
-        .padding(.vertical, highlightedJumpSeq == message.seq ? 4 : 0)
-        .padding(.horizontal, highlightedJumpSeq == message.seq ? 6 : 0)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(highlightedJumpSeq == message.seq ? Color.wao.opacity(0.14) : Color.clear)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(highlightedJumpSeq == message.seq ? Color.wao.opacity(0.45) : Color.clear, lineWidth: 1.2)
-        )
-        .animation(.easeInOut(duration: 0.25), value: highlightedJumpSeq == message.seq)
+        .background {
+            if highlightedJumpSeq == message.seq {
+                ChatJumpHighlightBackdrop(token: highlightedJumpToken)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if highlightedJumpSeq == message.seq {
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityElement()
+                    .accessibilityLabel("已定位到原消息")
+                    .accessibilityIdentifier("chatJumpHighlight-\(message.seq)")
+            }
+        }
         .id(message.seq)
     }
 
@@ -897,7 +907,7 @@ struct ConversationView: View {
             h.combine(selecting)
             h.combine(isSelected)
             h.combine(isActionHighlighted)
-            h.combine(isJumpHighlighted)
+            h.combine(isJumpHighlighted ? highlightedJumpToken : 0)
             h.combine(canRestore)
             h.combine(twinActionBusy)
             h.combine(collectingQuote)
@@ -973,7 +983,7 @@ struct ConversationView: View {
         let botVersions = Dictionary(bots.map { ("bot:" + $0.id, $0.avatarVersion) }, uniquingKeysWith: { first, _ in first })
         let rows = buildTimelineRows(current: current, botVersions: botVersions)
         let latestSeq = timeline.messages.last?.seq
-        let isJumpingToHistory = highlightedJumpSeq != nil || space.pendingChatJump?.roomId == chat.id
+        let isJumpingToHistory = highlightedJumpSeq != nil || jumpingToAnchor || space.pendingChatJump?.roomId == chat.id
 
         return ChatTimelineTableView(
             roomId: chat.id,
@@ -1049,13 +1059,22 @@ struct ConversationView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if ConversationTimelineLayout.shouldShowJumpToBottom(
+            if viewingAnchorWindow || ConversationTimelineLayout.shouldShowJumpToBottom(
                 atEnd: atEnd,
                 ready: ready,
                 hasMessages: !timeline.messages.isEmpty || !pending.isEmpty
             ) {
                 Button {
-                    requestScrollToBottom(animated: true)
+                    if viewingAnchorWindow {
+                        viewingAnchorWindow = false
+                        latestPageEtag = nil
+                        Task {
+                            await refresh()
+                            requestScrollToBottom(animated: true)
+                        }
+                    } else {
+                        requestScrollToBottom(animated: true)
+                    }
                 } label: {
                     Image(systemName: "arrow.down").padding(12).background(.regularMaterial, in: Circle())
                 }.accessibilityLabel("回到最新消息").padding(12)
@@ -1084,19 +1103,88 @@ struct ConversationView: View {
 
     private func applyPendingChatJump(_ target: Workspace.ChatJumpTarget) {
         space.pendingChatJump = nil
-        let targetSeq = target.seq
-        jumpToSeqToken += 1
-        jumpToSeqCommand = ChatJumpToSeqCommand(token: jumpToSeqToken, seq: targetSeq)
-        withAnimation(.easeInOut(duration: 0.25)) {
-            highlightedJumpSeq = targetSeq
-        }
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.4))
-            if highlightedJumpSeq == targetSeq {
-                withAnimation(.easeOut(duration: 0.35)) {
-                    highlightedJumpSeq = nil
+            await jumpToMessage(
+                seq: target.seq,
+                highlightMilliseconds: ChatBranchPresentation.rootJumpHighlightDurationMilliseconds
+            )
+        }
+    }
+
+    private func jumpFromBranchToRoot(seq: Int) {
+        activeBranch = nil
+        Task { @MainActor in
+            await jumpToMessage(
+                seq: seq,
+                highlightMilliseconds: ChatBranchPresentation.rootJumpHighlightDurationMilliseconds,
+                afterPopDelayMs: 260
+            )
+        }
+    }
+
+    @MainActor
+    private func jumpToMessage(
+        seq: Int,
+        highlightMilliseconds: Int = ChatBranchPresentation.rootJumpHighlightDurationMilliseconds,
+        afterPopDelayMs: Int = 0
+    ) async {
+        guard seq > 0 else { return }
+        let start = ContinuousClock.now
+        jumpingToAnchor = true
+        defer { jumpingToAnchor = false }
+
+        var isDisjointReload = false
+        if !timeline.messages.contains(where: { $0.seq == seq }) {
+            let before = ChatBranchPresentation.anchorFetchBeforeSeq(for: seq)
+            do {
+                let page = try await space.api.messages(chat.id, before: before)
+                guard page.messages.contains(where: { $0.seq == seq && !$0.recalled }) else {
+                    await sleepRemaining(since: start, targetMs: afterPopDelayMs)
+                    showToast("原消息暂不可定位")
+                    return
                 }
+                var next = timeline
+                isDisjointReload = next.applyAnchorPage(page, before: before)
+                timeline = next
+                if isDisjointReload {
+                    viewingAnchorWindow = true
+                    latestPageEtag = nil
+                } else {
+                    space.storeTimeline(timeline, in: chat.id)
+                }
+            } catch {
+                await sleepRemaining(since: start, targetMs: afterPopDelayMs)
+                showToast("原消息暂不可定位")
+                return
             }
+        }
+
+        await sleepRemaining(since: start, targetMs: afterPopDelayMs)
+
+        jumpToSeqToken += 1
+        jumpToSeqCommand = ChatJumpToSeqCommand(
+            token: jumpToSeqToken,
+            seq: seq,
+            animated: !isDisjointReload
+        )
+        highlightedJumpToken += 1
+        let activeToken = highlightedJumpToken
+        highlightedJumpSeq = seq
+
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(highlightMilliseconds + 50))
+            if highlightedJumpToken == activeToken && highlightedJumpSeq == seq {
+                highlightedJumpSeq = nil
+            }
+        }
+    }
+
+    private func sleepRemaining(since start: ContinuousClock.Instant, targetMs: Int) async {
+        guard targetMs > 0 else { return }
+        let elapsed = start.duration(to: ContinuousClock.now)
+        let target = Duration.milliseconds(targetMs)
+        if elapsed < target {
+            try? await Task.sleep(for: target - elapsed)
         }
     }
 
@@ -2298,6 +2386,10 @@ struct ConversationView: View {
             lastStoredNonce = draft.nonce
             sendError = nil
             storageError = nil
+            if viewingAnchorWindow {
+                viewingAnchorWindow = false
+                latestPageEtag = nil
+            }
             requestScrollToBottom(animated: true)
             Task { await space.thumbnails.prepareSent(outbound.media, nonce: outbound.nonce) }
         } catch {
@@ -2308,6 +2400,7 @@ struct ConversationView: View {
     @discardableResult
     private func refresh(earlier: Bool = false) async -> Bool {
         guard !loading else { return false }
+        if !earlier && viewingAnchorWindow { return false }
         loading = true
         if earlier { loadingEarlier = true }
         defer {
@@ -2403,5 +2496,41 @@ struct ConversationView: View {
         lastRead = max(seq, lastRead)
         space.markRoomRead(chat.id, through: seq)
         return true
+    }
+}
+
+private struct ChatJumpHighlightBackdrop: View {
+    let token: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var intensity: Double = 0.25
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(Color.wao.opacity(0.14 * intensity))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.wao.opacity(0.48 * intensity), lineWidth: 1.25)
+            }
+            .padding(.horizontal, -8)
+            .padding(.vertical, -4)
+            .allowsHitTesting(false)
+            .task(id: token) {
+                if reduceMotion {
+                    intensity = 1.0
+                    return
+                }
+                intensity = 0.25
+                withAnimation(.easeOut(duration: 0.18)) {
+                    intensity = 1.0
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(870))
+                } catch {
+                    return
+                }
+                withAnimation(.easeOut(duration: 0.45)) {
+                    intensity = 0.0
+                }
+            }
     }
 }

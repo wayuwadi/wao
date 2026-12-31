@@ -342,6 +342,12 @@ enum ChatBranchPresentation {
         }
     }
 
+    static let rootJumpHighlightDurationMilliseconds = 1500
+
+    static func anchorFetchBeforeSeq(for targetSeq: Int) -> Int {
+        targetSeq + 21
+    }
+
     static func navigationTitle(replyCount: Int) -> String {
         replyCount > 0 ? "分支回复 · \(replyCount) 条" : "分支回复"
     }
@@ -486,7 +492,13 @@ enum ChatBranchPresentation {
         }
         return list.sorted { lhs, rhs in
             if lhs.seq > 0 && rhs.seq > 0 { return lhs.seq < rhs.seq }
-            if lhs.seq <= 0 && rhs.seq <= 0 { return lhs.createdAt < rhs.createdAt }
+            if lhs.seq <= 0 && rhs.seq <= 0 {
+                if let lhsDate = ChatTimestampFormatter.parse(lhs.createdAt),
+                   let rhsDate = ChatTimestampFormatter.parse(rhs.createdAt) {
+                    return lhsDate < rhsDate
+                }
+                return lhs.createdAt < rhs.createdAt
+            }
             return lhs.seq > 0
         }
     }
