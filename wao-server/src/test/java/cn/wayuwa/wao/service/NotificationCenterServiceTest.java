@@ -175,6 +175,91 @@ class NotificationCenterServiceTest {
         assertThat(result.unreadCount()).isEqualTo(1);
     }
 
+    @Test
+    void appendsCommentIdToTaskAndSubtaskMentionTargetPathsWithBackwardCompatibility() {
+        when(notificationSettings.personalPolicy("wd")).thenReturn(allEvents());
+        NotificationEventRow mainMention = aiEvent("mention-comment:t1:1", "INFO", "@娃弟 请看主任务评论");
+        mainMention.setEventType("INTERNAL");
+        mainMention.setTargetPath("/projects/p1?task=t1");
+
+        NotificationEventRow legacyMention = aiEvent("mention-comment:t1:2", "INFO", "@娃弟 旧评论无 id");
+        legacyMention.setEventType("INTERNAL");
+        legacyMention.setTargetPath("/projects/p1?task=t1");
+
+        NotificationEventRow subMention = aiEvent("mention-sub-comment:t1:s1:1", "INFO", "@娃弟 请看子任务评论");
+        subMention.setEventType("INTERNAL");
+        subMention.setTargetPath("/projects/p1?task=t1&sub=s1");
+
+        when(center.recentEvents(120, "wd")).thenReturn(List.of(mainMention, legacyMention, subMention));
+        when(center.eventsSince(org.mockito.ArgumentMatchers.any(), eq("wd")))
+                .thenReturn(List.of(mainMention, legacyMention, subMention));
+        when(center.taskDetailsByIds(List.of("t1"))).thenReturn(List.of(
+                new NotificationCenterMapper.TaskDetailRow(
+                        "t1",
+                        """
+                        {
+                          "comments": [
+                            {"id":"c-101","who":"wg","time":"2026-08-28T10:00:00+08:00","text":"@娃弟 请看主任务评论"},
+                            {"who":"wg","time":"2026-08-28T10:01:00+08:00","text":"@娃弟 旧评论无 id"}
+                          ],
+                          "subs": [
+                            {
+                              "id":"s1",
+                              "text":"子项A",
+                              "done":false,
+                              "comments":[
+                                {"id":"sc-202","who":"wg","time":"2026-08-28T10:02:00+08:00","text":"@娃弟 请看子任务评论"}
+                              ]
+                            }
+                          ]
+                        }
+                        """)));
+        when(center.loginUsage(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(List.of());
+
+        var result = service.get("wd");
+        assertThat(result.events())
+                .extracting("id", "targetPath")
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("mention-comment:t1:1", "/projects/p1?task=t1&comment=c-101"),
+                        org.assertj.core.groups.Tuple.tuple("mention-comment:t1:2", "/projects/p1?task=t1"),
+                        org.assertj.core.groups.Tuple.tuple("mention-sub-comment:t1:s1:1", "/projects/p1?task=t1&sub=s1&comment=sc-202"));
+    }
+
+    @Test
+    void upgradesLegacyChatTargetPathAndPreservesNewConversationDeepLinks() {
+        when(notificationSettings.personalPolicy("wd")).thenReturn(allEvents());
+        NotificationEventRow legacyChat = aiEvent("mention-chat:m1", "INFO", "@娃弟 旧聊天室提醒");
+        legacyChat.setEventType("INTERNAL");
+        legacyChat.setTargetPath("/?chat=1");
+
+        NotificationEventRow roomWithSeq = aiEvent("mention-chat:im-1", "INFO", "@娃弟 新会话精确消息");
+        roomWithSeq.setEventType("INTERNAL");
+        roomWithSeq.setTargetPath("/communication?room=room-7&message=88");
+
+        NotificationEventRow roomOnly = aiEvent("mention-chat:im-2", "INFO", "@娃弟 新会话房间入口");
+        roomOnly.setEventType("INTERNAL");
+        roomOnly.setTargetPath("/communication?room=room-7");
+
+        when(center.recentEvents(120, "wd")).thenReturn(List.of(legacyChat, roomWithSeq, roomOnly));
+        when(center.eventsSince(org.mockito.ArgumentMatchers.any(), eq("wd")))
+                .thenReturn(List.of(legacyChat, roomWithSeq, roomOnly));
+        when(center.loginUsage(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(List.of());
+
+        var result = service.get("wd");
+        assertThat(result.events())
+                .extracting("id", "targetPath", "deepLink")
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("mention-chat:m1", "/communication", null),
+                        org.assertj.core.groups.Tuple.tuple("mention-chat:im-1", "/communication?room=room-7&message=88", null),
+                        org.assertj.core.groups.Tuple.tuple("mention-chat:im-2", "/communication?room=room-7", null));
+        assertThat(NotificationCenterService.normalizeLegacyChatTarget("/?chat=1&room=r3&message=19"))
+                .isEqualTo("/communication?room=r3&message=19");
+        assertThat(NotificationCenterService.normalizeLegacyChatTarget("/?chat=1&room=r3"))
+                .isEqualTo("/communication?room=r3");
+        assertThat(NotificationCenterService.normalizeLegacyChatTarget("/?chat=1&review=cr-1"))
+                .isEqualTo("/?chat=1&review=cr-1");
+    }
+
     private static NotificationEventRow aiEvent(String id, String severity, String detail) {
         NotificationEventRow event = new NotificationEventRow();
         event.setEventId(id);

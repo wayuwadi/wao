@@ -138,7 +138,16 @@ async function handleOpenPanorama() {
 
 function openUnreadChat() {
   close(false)
-  void router.push({ path: '/communication', query: chats.unreadTarget })
+  const target = chats.unreadTarget
+  if (!target?.room) {
+    void router.push({ path: '/communication' })
+    return
+  }
+  const query: Record<string, string> = { room: target.room }
+  if (typeof target.message === 'number' && Number.isInteger(target.message) && target.message > 0) {
+    query.message = String(target.message)
+  }
+  void router.push({ path: '/communication', query })
 }
 
 function openMemberUsageFromUpdates() {

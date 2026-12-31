@@ -16,6 +16,7 @@ import cn.wayuwa.wao.dto.Step;
 import cn.wayuwa.wao.dto.TaskDetail;
 import cn.wayuwa.wao.service.MemberService;
 import cn.wayuwa.wao.service.NotificationCenterService;
+import cn.wayuwa.wao.service.NotificationSettingsService;
 import cn.wayuwa.wao.service.TaskMentionService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
@@ -76,7 +77,7 @@ class TaskMentionAndNotificationCenterTest {
 
         jdbc.execute("CREATE TABLE member (id VARCHAR(32) PRIMARY KEY, name VARCHAR(64), color VARCHAR(7), directory_visible INT DEFAULT 1)");
         jdbc.execute("CREATE TABLE project (id VARCHAR(32) PRIMARY KEY, owner_id VARCHAR(32), detail_json CLOB)");
-        jdbc.execute("CREATE TABLE task (id VARCHAR(32) PRIMARY KEY, title VARCHAR(256), project_id VARCHAR(32))");
+        jdbc.execute("CREATE TABLE task (id VARCHAR(32) PRIMARY KEY, title VARCHAR(256), project_id VARCHAR(32), detail_json CLOB)");
         jdbc.execute("""
                 CREATE TABLE task_mention (
                     mentioned_member_id VARCHAR(32) NOT NULL,
@@ -97,11 +98,11 @@ class TaskMentionAndNotificationCenterTest {
 
         jdbc.update("INSERT INTO member(id,name,color) VALUES ('wg','娃哥','#4358d6'),('wd','娃弟','#2c8a5b'),('wd2','娃弟二号','#d64358')");
         jdbc.update("INSERT INTO project(id,owner_id,detail_json) VALUES ('p1','wg','{\"members\":[\"wg\",\"wd\"]}'),('p-private','wg','{\"members\":[\"wg\"]}')");
-        jdbc.update("INSERT INTO task(id,title,project_id) VALUES ('t1','性能优化','p1'),('t-priv','私有任务','p-private')");
+        jdbc.update("INSERT INTO task(id,title,project_id,detail_json) VALUES ('t1','性能优化','p1',NULL),('t-priv','私有任务','p-private',NULL)");
     }
 
     @Test
-    void syncMaintainsTaskAndSubtaskMentionsRespectsBoundariesAndCleansUpOnUpdateAndDelete() {
+    void syncMaintainsTaskAndSubtaskMentionsRespectsBoundariesAndCleansUpOnUpdateAndDelete() throws Exception {
         var detail = new TaskDetail(
                 List.of(), List.of(),
                 List.of(new Step("子项A", false, "s1", null, null, null, null, null, null, null, null, null, null,
@@ -115,8 +116,9 @@ class TaskMentionAndNotificationCenterTest {
         mentionService.sync("t1", detail);
         mentionService.sync("t-priv", detail);
 
-        // NotificationCenterMapper 不再依赖 JSON_TABLE，直接查 task_mention 且实时过滤项目可见性。
+        // NotificationCenterMapper 不再依赖 JSON_TABLE，也不再输出遗留 /?chat=1 入口。
         assertThat(NotificationCenterMapper.EVENT_UNION).doesNotContain("JSON_TABLE");
+        assertThat(NotificationCenterMapper.EVENT_UNION).doesNotContain("/?chat=1");
         var events = jdbc.query(
                 NotificationCenterMapper.TASK_MENTION_EVENTS.replace("#{memberId}", "?"),
                 (rs, n) -> rs.getString("event_id") + "|" + rs.getString("target_path") + "|" + rs.getString("actor_name"),
@@ -124,6 +126,47 @@ class TaskMentionAndNotificationCenterTest {
         assertThat(events).containsExactlyInAnyOrder(
                 "mention-comment:t1:1|/projects/p1?task=t1|娃哥",
                 "mention-sub-comment:t1:s1:1|/projects/p1?task=t1&sub=s1|娃哥");
+
+        // 结合 task.detail_json 后，服务层批量补齐 &comment=<commentId>（无 id 的历史评论保持兼容）。
+        jdbc.update("UPDATE task SET detail_json = ? WHERE id = 't1'", json.writeValueAsString(detail));
+        var preferences = mock(MemberPreferenceMapper.class);
+        var settings = mock(NotificationSettingsService.class);
+        when(settings.personalPolicy("wd")).thenReturn(
+                new cn.wayuwa.wao.dto.NotificationSettingsDto.PersonalPolicy(true, true, true, true, true, true));
+        var centerService = new NotificationCenterService(notificationMapper, preferences, settings);
+        var taskRows = jdbc.query(
+                NotificationCenterMapper.TASK_MENTION_EVENTS.replace("#{memberId}", "?"),
+                (rs, n) -> {
+                    var row = new cn.wayuwa.wao.domain.NotificationEventRow();
+                    row.setEventId(rs.getString("event_id"));
+                    row.setEventType(rs.getString("event_type"));
+                    row.setTitle(rs.getString("title"));
+                    row.setDetail(rs.getString("detail"));
+                    row.setActorName(rs.getString("actor_name"));
+                    row.setTargetPath(rs.getString("target_path"));
+                    row.setSeverity(rs.getString("severity"));
+                    return row;
+                },
+                "wd", "wd", "wd");
+        var loadedDetails = notificationMapper.taskDetailsByIds(List.of("t1"));
+        assertThat(loadedDetails).singleElement().satisfies(r -> assertThat(r.id()).isEqualTo("t1"));
+        var detailMap = java.util.Map.of("t1", detail);
+        assertThat(taskRows)
+                .extracting(r -> r.getEventId() + "|" + NotificationCenterService.resolveTargetPath(r, detailMap))
+                .containsExactlyInAnyOrder(
+                        "mention-comment:t1:1|/projects/p1?task=t1&comment=c1",
+                        "mention-sub-comment:t1:s1:1|/projects/p1?task=t1&sub=s1&comment=sc1");
+        assertThat(centerService).isNotNull();
+
+        // 新会话消息通知（带 room 与可选 message）进入 feedStamp，旧共享聊通知不再指向 /?chat=1。
+        jdbc.update(
+                "INSERT INTO internal_notification(id,member_id,title,body,target_path,created_at) VALUES (?,?,?,?,?,CURRENT_TIMESTAMP)",
+                "mention-chat:room-1:42", "wd", "娃哥 在会话中 @ 了你", "请看第 42 条", "/communication?room=room-1&message=42");
+        jdbc.update(
+                "INSERT INTO internal_notification(id,member_id,title,body,target_path,created_at) VALUES (?,?,?,?,?,CURRENT_TIMESTAMP)",
+                "mention-chat:room-2", "wd", "娃哥 在会话中 @ 了你", "请进房间查看", "/communication?room=room-2");
+        var stampWithChat = notificationMapper.feedStamp("wd");
+        assertThat(stampWithChat.routineCount()).isEqualTo(2L);
 
         // 娃弟二号应匹配到 c2（不含误匹配）
         Integer wd2Rows = jdbc.queryForObject(
