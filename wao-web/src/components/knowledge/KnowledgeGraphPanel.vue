@@ -5,8 +5,10 @@ import { useDataStore } from '@/stores/data'
 import { touchWikiDocsShallow } from '@/utils/wikiBacklinks'
 import {
   buildKnowledgeGraph,
+  DEFAULT_GRAPH_LABEL_MAX_CHARS,
   KNOWLEDGE_GRAPH_NODE_STYLES,
   searchKnowledgeGraphNodes,
+  truncateGraphLabel,
   type KnowledgeGraphNode,
   type KnowledgeGraphNodeType,
   type KnowledgeGraphScope,
@@ -143,6 +145,10 @@ const adjacency = computed(() => {
 const searchMatches = computed(() => searchKnowledgeGraphNodes(graph.value.nodes, searchQuery.value))
 const searchMatchKeySet = computed(() => new Set(searchMatches.value.map((n) => n.key)))
 const primarySearchMatch = computed(() => searchMatches.value[0] ?? null)
+const hasActiveSearchMatches = computed(
+  () => Boolean(searchQuery.value.trim()) && searchMatchKeySet.value.size > 0,
+)
+const isGraphEmpty = computed(() => graph.value.nodes.length === 0)
 
 const selectedNode = computed(() => (selectedKey.value ? nodeByKey.value.get(selectedKey.value) ?? null : null))
 
@@ -161,8 +167,12 @@ const activeNeighborSet = computed(() => {
 const renderedEdges = computed(() => {
   const byKey = nodeByKey.value
   const focus = activeFocusKey.value
+  const searchActive = !focus && hasActiveSearchMatches.value
+  const matchedKeys = searchMatchKeySet.value
   const result: Array<{
     id: string
+    source: string
+    target: string
     x1: number
     y1: number
     x2: number
@@ -186,9 +196,23 @@ const renderedEdges = computed(() => {
     const y1 = dist > startPad + endPad ? s.y + uy * startPad : s.y
     const x2 = dist > startPad + endPad ? t.x - ux * endPad : t.x
     const y2 = dist > startPad + endPad ? t.y - uy * endPad : t.y
-    const highlighted = Boolean(focus && (edge.source === focus || edge.target === focus))
-    const dimmed = Boolean(focus && !highlighted)
-    result.push({ id: edge.id, x1, y1, x2, y2, highlighted, dimmed })
+    const highlighted = focus
+      ? edge.source === focus || edge.target === focus
+      : searchActive
+        ? matchedKeys.has(edge.source) || matchedKeys.has(edge.target)
+        : false
+    const dimmed = (Boolean(focus) || searchActive) && !highlighted
+    result.push({
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      x1,
+      y1,
+      x2,
+      y2,
+      highlighted,
+      dimmed,
+    })
   }
   return result
 })
@@ -363,7 +387,7 @@ function isNodeDimmed(node: KnowledgeGraphNode): boolean {
   if (activeNeighborSet.value) {
     return !activeNeighborSet.value.has(node.key)
   }
-  if (searchQuery.value.trim() && searchMatchKeySet.value.size > 0) {
+  if (hasActiveSearchMatches.value) {
     return !searchMatchKeySet.value.has(node.key)
   }
   return false
@@ -377,9 +401,9 @@ function isNodeLabelVisible(node: KnowledgeGraphNode): boolean {
   return node.showLabel
 }
 
-function truncateLabel(title: string, maxLen = 16): string {
-  if (title.length <= maxLen) return title
-  return `${title.slice(0, maxLen - 1)}…`
+function displayNodeLabel(node: KnowledgeGraphNode): string {
+  if (hoveredKey.value === node.key) return node.title
+  return truncateGraphLabel(node.title, DEFAULT_GRAPH_LABEL_MAX_CHARS)
 }
 
 function nodeFillVar(type: KnowledgeGraphNodeType): string {
@@ -481,7 +505,7 @@ defineExpose({ fitToView, centerOnNode })
       </div>
 
       <div class="toolbar-right">
-        <label class="graph-search">
+        <label class="graph-search" :class="{ disabled: isGraphEmpty }">
           <i class="ri-search-line" aria-hidden="true" />
           <input
             v-model="searchQuery"
@@ -489,12 +513,13 @@ defineExpose({ fitToView, centerOnNode })
             aria-label="搜索图谱节点"
             placeholder="搜索节点…"
             maxlength="120"
+            :disabled="isGraphEmpty"
           />
-          <span v-if="searchQuery.trim()" class="search-count" role="status">
+          <span v-if="searchQuery.trim() && !isGraphEmpty" class="search-count" role="status">
             {{ searchMatches.length ? `${searchMatches.length} 项` : '无匹配' }}
           </span>
           <button
-            v-if="searchQuery"
+            v-if="searchQuery && !isGraphEmpty"
             type="button"
             class="search-clear"
             aria-label="清除节点搜索"
@@ -510,18 +535,18 @@ defineExpose({ fitToView, centerOnNode })
             class="tool-icon-btn"
             aria-label="缩小画布"
             title="缩小"
-            :disabled="zoom <= MIN_ZOOM"
+            :disabled="isGraphEmpty || zoom <= MIN_ZOOM"
             @click="adjustZoom(-ZOOM_STEP)"
           >
             <i class="ri-subtract-line" aria-hidden="true" />
           </button>
-          <span class="zoom-readout" aria-live="polite">{{ zoomPercent }}</span>
+          <span class="zoom-readout" :class="{ disabled: isGraphEmpty }" aria-live="polite">{{ zoomPercent }}</span>
           <button
             type="button"
             class="tool-icon-btn"
             aria-label="放大画布"
             title="放大"
-            :disabled="zoom >= MAX_ZOOM"
+            :disabled="isGraphEmpty || zoom >= MAX_ZOOM"
             @click="adjustZoom(ZOOM_STEP)"
           >
             <i class="ri-add-line" aria-hidden="true" />
@@ -531,6 +556,7 @@ defineExpose({ fitToView, centerOnNode })
             class="tool-btn"
             aria-label="居中适应画布"
             title="居中适应"
+            :disabled="isGraphEmpty"
             @click="fitToView"
           >
             <i class="ri-focus-3-line" aria-hidden="true" />
@@ -561,7 +587,7 @@ defineExpose({ fitToView, centerOnNode })
         <span class="empty-icon" aria-hidden="true"><i class="ri-mind-map" /></span>
         <h2>还没有双向引用连接</h2>
         <p>在任意文档或小记输入 <code>[[</code> 引用另一篇内容，即可自动织就你的知识图谱</p>
-        <WaoButton @click="openRecentDocument">
+        <WaoButton class="empty-primary-btn" @click="openRecentDocument">
           <i class="ri-file-text-line" aria-hidden="true" />
           打开最近一篇文档
         </WaoButton>
@@ -616,6 +642,8 @@ defineExpose({ fitToView, centerOnNode })
             <line
               v-for="edge in renderedEdges"
               :key="edge.id"
+              :data-edge-source="edge.source"
+              :data-edge-target="edge.target"
               :x1="edge.x1"
               :y1="edge.y1"
               :x2="edge.x2"
@@ -652,6 +680,7 @@ defineExpose({ fitToView, centerOnNode })
               @keydown.enter.prevent="openNode(node)"
               @keydown.space.prevent="selectNode(node)"
             >
+              <title>{{ node.title }}</title>
               <circle
                 v-if="selectedKey === node.key || searchMatchKeySet.has(node.key)"
                 :r="node.radius + 5"
@@ -668,7 +697,7 @@ defineExpose({ fitToView, centerOnNode })
                 text-anchor="middle"
                 class="node-label"
               >
-                {{ truncateLabel(node.title) }}
+                {{ displayNodeLabel(node) }}
               </text>
             </g>
           </g>
@@ -706,7 +735,7 @@ defineExpose({ fitToView, centerOnNode })
           </button>
         </div>
 
-        <h3 class="preview-title">{{ selectedNode.title }}</h3>
+        <h3 class="preview-title" :title="selectedNode.title">{{ selectedNode.title }}</h3>
 
         <p class="preview-metrics">
           <span>入链 <strong>{{ selectedNode.inDegree }}</strong></span>
@@ -715,11 +744,12 @@ defineExpose({ fitToView, centerOnNode })
         </p>
 
         <div class="preview-actions">
-          <WaoButton size="sm" @click="openNode(selectedNode)">打开</WaoButton>
+          <WaoButton size="sm" class="preview-open-btn" @click="openNode(selectedNode)">打开</WaoButton>
           <WaoButton
             v-if="scope === 'global'"
             size="sm"
-            variant="ghost"
+            variant="secondary"
+            class="preview-local-btn"
             @click="focusLocalFromSelected"
           >
             2 跳局部
@@ -878,6 +908,15 @@ defineExpose({ fitToView, centerOnNode })
   box-shadow: var(--wao-focus-ring);
 }
 
+.graph-search.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.graph-search.disabled input {
+  cursor: not-allowed;
+}
+
 .graph-search input {
   flex: 1;
   min-width: 0;
@@ -948,7 +987,8 @@ defineExpose({ fitToView, centerOnNode })
   color: var(--wao-text);
 }
 
-.tool-icon-btn:disabled {
+.tool-icon-btn:disabled,
+.tool-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -971,6 +1011,10 @@ defineExpose({ fitToView, centerOnNode })
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   font-variant-numeric: tabular-nums;
+}
+
+.zoom-readout.disabled {
+  opacity: 0.45;
 }
 
 .graph-stage {
@@ -1016,7 +1060,7 @@ defineExpose({ fitToView, centerOnNode })
 }
 
 .graph-edge.dimmed {
-  opacity: 0.14;
+  opacity: 0.16;
 }
 
 .graph-node {
@@ -1051,6 +1095,10 @@ defineExpose({ fitToView, centerOnNode })
   fill: var(--wao-text);
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-body);
+  paint-order: stroke;
+  stroke: var(--wao-bg-canvas, var(--wao-bg-sub));
+  stroke-width: 3px;
+  stroke-linejoin: round;
   pointer-events: none;
 }
 
@@ -1162,6 +1210,11 @@ defineExpose({ fitToView, centerOnNode })
   color: var(--wao-text);
   line-height: var(--wao-line-heading);
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .preview-metrics {
@@ -1183,6 +1236,27 @@ defineExpose({ fitToView, centerOnNode })
   display: flex;
   align-items: center;
   gap: var(--wao-space-1);
+}
+
+.preview-open-btn.wao-button,
+.empty-primary-btn.wao-button {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+
+.preview-open-btn.wao-button:hover:not(:disabled),
+.preview-open-btn.wao-button:focus-visible:not(:disabled),
+.empty-primary-btn.wao-button:hover:not(:disabled),
+.empty-primary-btn.wao-button:focus-visible:not(:disabled) {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft-2);
+  color: var(--wao-primary-text);
+}
+
+.preview-local-btn.wao-button {
+  color: var(--wao-text-2);
 }
 
 .graph-empty {

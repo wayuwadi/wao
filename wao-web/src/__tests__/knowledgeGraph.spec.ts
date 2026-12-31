@@ -4,9 +4,12 @@ import type { Doc, KnowledgeBase, Task } from '@/types'
 import {
   buildKnowledgeGraph,
   computeNodeRadius,
+  DEFAULT_GRAPH_LABEL_MAX_CHARS,
   KNOWLEDGE_GRAPH_NODE_STYLES,
+  MIN_GRAPH_NODE_CENTER_DIST,
   nodeKey,
   searchKnowledgeGraphNodes,
+  truncateGraphLabel,
 } from '@/utils/knowledgeGraph'
 
 function makeDoc(overrides: Partial<Doc> & { id: string; title: string }): Doc {
@@ -240,5 +243,66 @@ describe('knowledgeGraph 确定性关系图谱引擎', () => {
     })
     const hits = searchKnowledgeGraphNodes(graph.nodes, '图谱')
     expect(hits.map((n) => n.id)).toEqual(['d1', 'd2'])
+  })
+
+  it('Wave 7C：12 节点与 80 节点场景任意相邻节点最小中心距 >= 140px，长标题按 11 字截断且默认标签零叠字', () => {
+    // 1) 截断规则：默认 11 字符
+    expect(DEFAULT_GRAPH_LABEL_MAX_CHARS).toBe(11)
+    expect(truncateGraphLabel('短标题文档')).toBe('短标题文档')
+    expect(truncateGraphLabel('这是一篇超过十二个字的非常长的知识库标题')).toBe('这是一篇超过十二个字…')
+    expect(truncateGraphLabel('这是一篇超过十二个字的非常长的知识库标题').length).toBe(11)
+
+    const minPairDist = (nodes: ReadonlyArray<{ x: number; y: number }>) => {
+      let min = Infinity
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const d = Math.hypot(nodes[i]!.x - nodes[j]!.x, nodes[i]!.y - nodes[j]!.y)
+          if (d < min) min = d
+        }
+      }
+      return min
+    }
+
+    // 2) 12 节点工作区拓扑
+    const docs12: Record<string, Doc> = {}
+    for (let i = 1; i <= 12; i++) {
+      const next = (i % 12) + 1
+      const cross = ((i + 3) % 12) + 1
+      docs12[`n${i}`] = makeDoc({
+        id: `n${i}`,
+        title: `知识图谱长标题节点示例第${i}篇`,
+        content: {
+          version: 1,
+          markdown: `[下一篇](wao://doc/n${next}) [交叉引用](wao://doc/n${cross})`,
+        },
+      })
+    }
+    const g12 = buildKnowledgeGraph({ docs: docs12, kbs: sampleKbs })
+    expect(g12.nodes).toHaveLength(12)
+    expect(minPairDist(g12.nodes)).toBeGreaterThanOrEqual(MIN_GRAPH_NODE_CENTER_DIST)
+
+    // 3) 80 节点高密度星型+网状拓扑
+    const docs80: Record<string, Doc> = {}
+    const hubLinks: string[] = []
+    for (let i = 1; i <= 79; i++) {
+      const id = `dense-${i}`
+      hubLinks.push(`[节点${i}](wao://doc/${id})`)
+      docs80[id] = makeDoc({
+        id,
+        title: `超长主题文档架构设计规范第${i}章`,
+        content: {
+          version: 1,
+          markdown: i < 79 ? `[相邻](wao://doc/dense-${i + 1})` : '[枢纽](wao://doc/hub)',
+        },
+      })
+    }
+    docs80.hub = makeDoc({
+      id: 'hub',
+      title: '核心枢纽总览文档',
+      content: { version: 1, markdown: hubLinks.join(' ') },
+    })
+    const g80 = buildKnowledgeGraph({ docs: docs80, kbs: sampleKbs })
+    expect(g80.nodes).toHaveLength(80)
+    expect(minPairDist(g80.nodes)).toBeGreaterThanOrEqual(MIN_GRAPH_NODE_CENTER_DIST)
   })
 })

@@ -433,7 +433,7 @@ it('闪卡复习：0 生词温和空态、全部已掌握可切换随机重温�
 
   await page.get('.flashcard-trigger').trigger('click')
   await flushPromises()
-  expect(page.get('.flashcard-stage').text()).toContain('查词后点星标收藏，即可开启闪卡复习')
+  expect(page.get('.flashcard-stage').text()).toContain('查词自动收录或星标收藏后，即可开启闪卡复习')
   page.unmount()
 
   // 全部已掌握时支持切换随机重温已掌握
@@ -461,4 +461,42 @@ it('闪卡复习：0 生词温和空态、全部已掌握可切换随机重温�
   await flushPromises()
   expect(page.find('.flashcard-front').exists()).toBe(true)
   fakeInput.remove()
+})
+
+it('Wave 7C 视觉抛光：顶栏激活态柔和选中、移除词条正面徽标、首张最小进度高亮段与翻面快捷键亮度切换', async () => {
+  const w1: Word = { ...word, id: 'p-1', term: 'coherent', meaning: 'adj. 连贯的', mastered: false }
+  const w2: Word = { ...word, id: 'p-2', term: 'nuance', meaning: 'n. 细微差别', mastered: false }
+  vi.mocked(searchWords).mockResolvedValue([w1, w2])
+
+  page = mount(LookupView)
+  await flushPromises()
+
+  const trigger = page.get('.flashcard-trigger')
+  expect(trigger.classes()).not.toContain('is-active')
+  await trigger.trigger('click')
+  await flushPromises()
+
+  // #W7A-P1-1: 顶栏胶囊切换为柔和选中态（is-active 且非 WaoButton--primary），保证单实心主钮
+  expect(trigger.classes()).toContain('is-active')
+  expect(trigger.attributes('aria-pressed')).toBe('true')
+  expect(trigger.classes()).not.toContain('wao-button--primary')
+
+  // #W7A-P2-1: 移除自解释「词条正面」徽标；首张未评分具备最小高亮进度段与明确语义
+  expect(page.find('.face-tag').exists()).toBe(false)
+  expect(page.get('.flashcard-front').text()).not.toContain('词条正面')
+  const track = page.get('.progress-track')
+  expect(track.attributes('aria-valuetext')).toBe('已完成 0 / 2')
+  const fill = page.get('.progress-fill')
+  expect(fill.classes()).toContain('is-starting')
+  expect(fill.attributes('style')).toContain('width: 8%')
+
+  // #W7A-P2-1: 正面未翻面时 1/2/3 快捷键提示降弱透明度，翻面后恢复高亮
+  const frontRatings = page.findAll('.keyboard-legend .legend-rating')
+  expect(frontRatings).toHaveLength(3)
+  expect(frontRatings.every((el) => el.classes().includes('is-muted'))).toBe(true)
+
+  await page.get('.flashcard-front').trigger('click')
+  await flushPromises()
+  const backRatings = page.findAll('.keyboard-legend .legend-rating')
+  expect(backRatings.every((el) => el.classes().includes('is-active') && !el.classes().includes('is-muted'))).toBe(true)
 })

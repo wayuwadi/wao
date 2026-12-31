@@ -115,6 +115,9 @@ interface RawNodeMeta {
   updated?: string
 }
 
+export const DEFAULT_GRAPH_LABEL_MAX_CHARS = 11
+export const MIN_GRAPH_NODE_CENTER_DIST = 140
+
 const DEFAULT_MAX_NODES = 80
 const MAX_LAYOUT_STEPS = 120
 const DEFAULT_LAYOUT_STEPS = 96
@@ -122,8 +125,19 @@ const DEFAULT_WIDTH = 960
 const DEFAULT_HEIGHT = 600
 const MIN_RADIUS = 6
 const MAX_RADIUS = 14
+const HARD_MIN_CENTER_DIST = 146
 const DETERMINISTIC_SEED = 0x57414f37
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5))
+
+/** 画布默认节点单行标签截断（默认最多 11 字符，超出省略号；Hover / 预览卡展示全称）。 */
+export function truncateGraphLabel(
+  title: string,
+  maxLen: number = DEFAULT_GRAPH_LABEL_MAX_CHARS,
+): string {
+  const limit = Math.max(2, Math.floor(maxLen))
+  if (title.length <= limit) return title
+  return `${title.slice(0, limit - 1)}…`
+}
 
 function unwrap<T>(value: T): T {
   return value && typeof value === 'object' ? toRaw(value) : value
@@ -537,10 +551,13 @@ export function buildKnowledgeGraph(input: BuildKnowledgeGraphInput): KnowledgeG
     }
   })
 
-  // 9) 确定性同心螺旋初始位置 + 轻量斥力弹簧布局（<= 120 步同步收敛）
+  // 9) 确定性同心螺旋初始位置 + 轻量斥力弹簧布局（<= 120 步同步收敛，最小中心距 >= 140px）
   runDeterministicLayout(nodes, keptEdges, width, height, maxSteps, effectiveFocusKey)
 
-  // 10) 计算紧凑包围盒
+  // 9b) 轻量 AABB 标签避让（基于截断后标签尺寸，确保 12–80 节点场景零叠字）
+  applyLabelCollisionAvoidance(nodes, effectiveFocusKey)
+
+  // 10) 计算紧凑包围盒（预留左右标签绘制留白，防止外圈节点标签裁切）
   let minX = Infinity
   let maxX = -Infinity
   let minY = Infinity
@@ -551,14 +568,15 @@ export function buildKnowledgeGraph(input: BuildKnowledgeGraphInput): KnowledgeG
     if (node.y - node.radius < minY) minY = node.y - node.radius
     if (node.y + node.radius > maxY) maxY = node.y + node.radius
   }
-  const pad = 48
+  const padX = 72
+  const padY = 56
   const bounds: KnowledgeGraphBounds = {
-    minX: Number.isFinite(minX) ? minX - pad : 0,
-    maxX: Number.isFinite(maxX) ? maxX + pad : width,
-    minY: Number.isFinite(minY) ? minY - pad : 0,
-    maxY: Number.isFinite(maxY) ? maxY + pad : height,
-    width: Number.isFinite(minX) ? Math.max(160, maxX - minX + pad * 2) : width,
-    height: Number.isFinite(minY) ? Math.max(120, maxY - minY + pad * 2) : height,
+    minX: Number.isFinite(minX) ? minX - padX : 0,
+    maxX: Number.isFinite(maxX) ? maxX + padX : width,
+    minY: Number.isFinite(minY) ? minY - padY : 0,
+    maxY: Number.isFinite(maxY) ? maxY + padY : height,
+    width: Number.isFinite(minX) ? Math.max(180, maxX - minX + padX * 2) : width,
+    height: Number.isFinite(minY) ? Math.max(140, maxY - minY + padY * 2) : height,
   }
 
   return {
@@ -593,9 +611,13 @@ function runDeterministicLayout(
 
   const rand = createSeededRandom(DETERMINISTIC_SEED)
   const indexByKey = new Map<string, number>()
-  const spread = Math.min(width, height) * 0.38
+  const aspectX = Math.max(1.28, Math.min(1.55, width / Math.max(height, 1)))
+  const baseSpread = Math.max(
+    Math.min(width, height) * 0.44,
+    Math.sqrt(n) * HARD_MIN_CENTER_DIST * 0.62,
+  )
 
-  // 初始位置：按连接度排布的同心黄金角螺旋（核心节点居中，外围自然铺展）
+  // 初始位置：按连接度排布的水平拉伸同心黄金角螺旋（核心节点居中，充分利用宽屏留白）
   for (let i = 0; i < n; i++) {
     const node = nodes[i]!
     indexByKey.set(node.key, i)
@@ -604,10 +626,10 @@ function runDeterministicLayout(
       node.y = cy
       continue
     }
-    const r = spread * Math.sqrt((i + 0.5) / n)
+    const r = baseSpread * Math.sqrt((i + 0.65) / n)
     const angle = i * GOLDEN_ANGLE + (rand() - 0.5) * 0.14
-    node.x = cx + Math.cos(angle) * r
-    node.y = cy + Math.sin(angle) * r
+    node.x = cx + Math.cos(angle) * r * aspectX * 0.92
+    node.y = cy + Math.sin(angle) * r * 0.9
   }
 
   const edgePairs: Array<[number, number]> = []
@@ -619,10 +641,14 @@ function runDeterministicLayout(
     }
   }
 
-  const idealDist = Math.max(112, Math.min(176, Math.sqrt((width * height) / Math.max(n, 4)) * 0.78))
-  const repulsionK = idealDist * idealDist * 0.88
-  const springK = 0.075
-  const gravityK = 0.022
+  const idealDist = Math.max(
+    172,
+    Math.min(232, Math.sqrt((width * height) / Math.max(n, 4)) * 0.92),
+  )
+  const repulsionK = idealDist * idealDist * 1.48
+  const springK = 0.056
+  const gravityX = 0.011
+  const gravityY = 0.018
 
   const dx = new Float64Array(n)
   const dy = new Float64Array(n)
@@ -631,7 +657,7 @@ function runDeterministicLayout(
     dx.fill(0)
     dy.fill(0)
 
-    // 1) 节点两两斥力（含防重叠最小距离推开）
+    // 1) 节点两两斥力（强排斥 + 最小中心距推开 + 轻微水平拉伸）
     for (let i = 0; i < n; i++) {
       const ni = nodes[i]!
       for (let j = i + 1; j < n; j++) {
@@ -645,12 +671,12 @@ function runDeterministicLayout(
           distSq = vx * vx + vy * vy + 0.01
         }
         const dist = Math.sqrt(distSq)
-        const minSep = ni.radius + nj.radius + 72
+        const minSep = Math.max(HARD_MIN_CENTER_DIST, ni.radius + nj.radius + 124)
         let force = repulsionK / distSq
         if (dist < minSep) {
-          force += (minSep - dist) * 0.85
+          force += (minSep - dist) * 1.35
         }
-        const fx = (vx / dist) * force
+        const fx = (vx / dist) * force * 1.12
         const fy = (vy / dist) * force
         dx[i] = (dx[i] ?? 0) + fx
         dy[i] = (dy[i] ?? 0) + fy
@@ -676,13 +702,13 @@ function runDeterministicLayout(
       dy[ti] = (dy[ti] ?? 0) - fy
     }
 
-    // 3) 向心重力 + 温度衰减位移
-    const temp = Math.max(0.6, 26 * (1 - step / maxSteps))
+    // 3) 各向异性向心重力（X 轴更宽松以充分利用画布横向空间）+ 温度衰减位移
+    const temp = Math.max(0.8, 34 * (1 - step / maxSteps))
     let maxMove = 0
     for (let i = 0; i < n; i++) {
       const node = nodes[i]!
-      const curX = (dx[i] ?? 0) + (cx - node.x) * gravityK
-      const curY = (dy[i] ?? 0) + (cy - node.y) * gravityK
+      const curX = (dx[i] ?? 0) + (cx - node.x) * gravityX
+      const curY = (dy[i] ?? 0) + (cy - node.y) * gravityY
       dx[i] = curX
       dy[i] = curY
       const disp = Math.sqrt(curX * curX + curY * curY) || 1
@@ -697,10 +723,85 @@ function runDeterministicLayout(
     if (maxMove < 0.25 && step > 24) break
   }
 
+  // 4) 确定性最小中心距硬松弛，保证任意两节点中心距 >= 140px
+  for (let pass = 0; pass < 48; pass++) {
+    let moved = false
+    for (let i = 0; i < n; i++) {
+      const ni = nodes[i]!
+      for (let j = i + 1; j < n; j++) {
+        const nj = nodes[j]!
+        let vx = ni.x - nj.x
+        let vy = ni.y - nj.y
+        let dist = Math.hypot(vx, vy)
+        if (dist < HARD_MIN_CENTER_DIST) {
+          if (dist < 0.001) {
+            const angle = ((i * 19 + j * 37) % 360) * (Math.PI / 180)
+            vx = Math.cos(angle)
+            vy = Math.sin(angle)
+            dist = 1
+          }
+          const push = (HARD_MIN_CENTER_DIST - dist) * 0.52
+          const ux = vx / dist
+          const uy = vy / dist
+          ni.x += ux * push
+          ni.y += uy * push
+          nj.x -= ux * push
+          nj.y -= uy * push
+          moved = true
+        }
+      }
+    }
+    if (!moved) break
+  }
+
   // 四舍五入到 0.1px，保证 SVG DOM 与快照完全确定
   for (let i = 0; i < n; i++) {
     nodes[i]!.x = Math.round(nodes[i]!.x * 10) / 10
     nodes[i]!.y = Math.round(nodes[i]!.y * 10) / 10
+  }
+}
+
+interface LabelBox {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
+
+function estimateLabelBox(node: KnowledgeGraphNode): LabelBox {
+  const label = truncateGraphLabel(node.title, DEFAULT_GRAPH_LABEL_MAX_CHARS)
+  let width = 10
+  for (const ch of label) {
+    width += ch.charCodeAt(0) > 127 ? 12.2 : 7.2
+  }
+  const halfW = Math.max(24, width / 2 + 4)
+  const baselineY = node.y + node.radius + 15
+  return {
+    x1: node.x - halfW,
+    x2: node.x + halfW,
+    y1: baselineY - 13,
+    y2: baselineY + 5,
+  }
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox): boolean {
+  return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1
+}
+
+function applyLabelCollisionAvoidance(
+  nodes: KnowledgeGraphNode[],
+  focusKey: string | null,
+): void {
+  const placed: LabelBox[] = []
+  for (const node of nodes) {
+    if (!node.showLabel) continue
+    const box = estimateLabelBox(node)
+    const isFocus = node.key === focusKey
+    if (!isFocus && placed.some((other) => boxesOverlap(box, other))) {
+      node.showLabel = false
+      continue
+    }
+    placed.push(box)
   }
 }
 

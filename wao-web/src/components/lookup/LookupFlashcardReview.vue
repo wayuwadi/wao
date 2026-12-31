@@ -97,10 +97,20 @@ const currentStep = computed(() =>
   queue.value.length ? Math.min(currentIndex.value + 1, queue.value.length) : 0,
 )
 
+const completedSteps = computed(() =>
+  !queue.value.length ? 0 : isFinished.value ? queue.value.length : currentIndex.value,
+)
+
 const progressPercent = computed(() => {
   if (!queue.value.length) return 0
   if (isFinished.value) return 100
   return Math.round((currentIndex.value / queue.value.length) * 100)
+})
+
+const progressFillPercent = computed(() => {
+  if (!queue.value.length) return 0
+  if (isFinished.value) return 100
+  return Math.max(8, progressPercent.value)
 })
 
 const reviewedTotal = computed(() => reviewedIds.value.size)
@@ -307,11 +317,16 @@ onBeforeUnmount(() => {
       class="progress-track"
       role="progressbar"
       :aria-valuenow="progressPercent"
+      :aria-valuetext="`已完成 ${completedSteps} / ${queue.length}`"
       aria-valuemin="0"
       aria-valuemax="100"
       aria-label="复习进度"
     >
-      <div class="progress-fill" :style="{ width: `${progressPercent}%` }" />
+      <div
+        class="progress-fill"
+        :class="{ 'is-starting': !isFinished && currentIndex === 0 }"
+        :style="{ width: `${progressFillPercent}%` }"
+      />
     </div>
 
     <div v-if="loading && !words.length" class="stage-loading" role="status">
@@ -322,7 +337,7 @@ onBeforeUnmount(() => {
       <WaoEmptyState
         icon="ri-sparkling-2-line"
         title="暂无可复习生词"
-        description="查词后点星标收藏，即可开启闪卡复习"
+        description="查词自动收录或星标收藏后，即可开启闪卡复习"
       >
         <template #actions>
           <WaoButton variant="primary" @click="emit('close')">返回生词本</WaoButton>
@@ -412,7 +427,6 @@ onBeforeUnmount(() => {
           @keydown.enter.prevent="flipCard"
         >
           <div class="card-top-meta">
-            <span class="face-tag">词条正面</span>
             <span class="hits-tag">查过 {{ currentWord.hits }} 次</span>
           </div>
 
@@ -553,9 +567,15 @@ onBeforeUnmount(() => {
       <footer class="keyboard-legend" aria-hidden="true">
         <span><kbd class="legend-key">Space</kbd> 翻面</span>
         <span><kbd class="legend-key">R</kbd> 发音</span>
-        <span><kbd class="legend-key">1</kbd> 生疏</span>
-        <span><kbd class="legend-key">2</kbd> 模糊</span>
-        <span><kbd class="legend-key">3</kbd> 已掌握</span>
+        <span class="legend-rating" :class="{ 'is-muted': !flipped, 'is-active': flipped }"
+          ><kbd class="legend-key">1</kbd> 生疏</span
+        >
+        <span class="legend-rating" :class="{ 'is-muted': !flipped, 'is-active': flipped }"
+          ><kbd class="legend-key">2</kbd> 模糊</span
+        >
+        <span class="legend-rating" :class="{ 'is-muted': !flipped, 'is-active': flipped }"
+          ><kbd class="legend-key">3</kbd> 已掌握</span
+        >
         <span><kbd class="legend-key">Esc</kbd> 退出</span>
       </footer>
     </div>
@@ -625,9 +645,14 @@ onBeforeUnmount(() => {
 
 .progress-fill {
   height: 100%;
+  min-width: 24px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-primary);
   transition: width 0.24s ease;
+}
+
+.progress-fill.is-starting {
+  opacity: 0.72;
 }
 
 .stage-loading {
@@ -687,21 +712,15 @@ onBeforeUnmount(() => {
   outline: none;
 }
 
+.flashcard-back {
+  max-height: min(680px, calc(100dvh - 210px));
+}
+
 .card-top-meta {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
-}
-
-.face-tag {
-  font-size: var(--wao-font-caption);
-  color: var(--wao-primary-text);
-  background: var(--wao-primary-tint);
-  border: 1px solid var(--wao-primary-line);
-  border-radius: var(--wao-radius-pill);
-  padding: 2px 10px;
-  font-weight: 600;
 }
 
 .hits-tag {
@@ -800,6 +819,7 @@ onBeforeUnmount(() => {
   padding-bottom: 14px;
   border-bottom: 1px solid var(--wao-divider);
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .back-term-group {
@@ -844,7 +864,10 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .meaning-line {
@@ -895,6 +918,7 @@ onBeforeUnmount(() => {
 }
 
 .submit-error {
+  flex-shrink: 0;
   margin: 0;
   padding: 8px 12px;
   border-radius: var(--wao-radius-control);
@@ -905,6 +929,7 @@ onBeforeUnmount(() => {
 }
 
 .rating-group {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
@@ -1016,6 +1041,27 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+.keyboard-legend .legend-rating {
+  transition:
+    opacity 0.16s ease,
+    color 0.16s ease;
+}
+
+.keyboard-legend .legend-rating.is-muted {
+  opacity: 0.42;
+}
+
+.keyboard-legend .legend-rating.is-active {
+  opacity: 1;
+  color: var(--wao-text-2);
+}
+
+.keyboard-legend .legend-rating.is-active .legend-key {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-tint);
+  color: var(--wao-primary-text);
 }
 
 .summary-card.wao-card {
@@ -1154,10 +1200,27 @@ onBeforeUnmount(() => {
   }
 }
 
-@container (max-width: 620px) {
+@container (max-width: 640px) {
+  .back-btn.wao-button,
+  .stage-state-card .wao-button,
+  .summary-actions .wao-button {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+
   .flashcard {
-    min-height: 300px;
-    padding: 18px 16px;
+    min-height: 260px;
+    padding: 14px 14px;
+    gap: 10px;
+  }
+
+  .flashcard-back {
+    max-height: min(496px, calc(100dvh - 336px));
+  }
+
+  .back-header {
+    padding-bottom: 10px;
+    gap: 8px;
   }
 
   .headword-text {
@@ -1167,6 +1230,7 @@ onBeforeUnmount(() => {
   .rating-group {
     grid-template-columns: 1fr;
     gap: 8px;
+    padding-top: 10px;
   }
 
   .rating-btn {
@@ -1176,8 +1240,22 @@ onBeforeUnmount(() => {
     padding: 8px 14px;
   }
 
+  .rating-head {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .rating-sub {
+    text-align: right;
+    white-space: nowrap;
+  }
+
   .keyboard-legend {
-    display: none;
+    justify-content: flex-start;
+    gap: 6px 12px;
+    width: 100%;
+    padding-right: 56px;
+    box-sizing: border-box;
   }
 
   .summary-card.wao-card {
