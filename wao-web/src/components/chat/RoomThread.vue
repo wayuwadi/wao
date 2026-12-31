@@ -43,7 +43,13 @@ import {
   localDayBoundsForIso,
 } from '@/utils/chatMessageTime'
 import { hasBranchUnread, markBranchSeen, recordBranchIncoming } from '@/utils/chatBranchUnread'
-import { copyText } from '@/utils/clipboard'
+import { copyText, copyToClipboard } from '@/utils/clipboard'
+import { useOverlayDismiss } from '@/composables/overlayDismiss'
+import {
+  formatMultiSelectMinutes,
+  MAX_SPLIT_TODO_MESSAGES,
+  runSplitTodoBatch,
+} from '@/utils/chatMultiSelectExport'
 import {
   copyChatMarkdownWithToast,
   copyChatMessageWithToast,
@@ -2410,6 +2416,15 @@ const chosenForAction = computed(() =>
     .filter((m) => selected.value.includes(m.seq) && !m.recalled && m.seq > 0 && canSaveToNote(m))
     .sort((a, b) => a.seq - b.seq),
 )
+const chosenForExport = computed(() => chosenForAction.value)
+const splitTodoOverLimit = computed(() => chosenForAction.value.length > MAX_SPLIT_TODO_MESSAGES)
+const canSplitToTodo = computed(
+  () => chosenForAction.value.length > 0 && !splitTodoOverLimit.value,
+)
+const todoSplitMenuOpen = ref(false)
+const todoSplitAnchor = ref<HTMLButtonElement>()
+const chooseMoreMenuOpen = ref(false)
+const chooseMoreAnchor = ref<HTMLButtonElement>()
 const chosenForDelete = computed(() =>
   rows.value
     .filter((m) => selected.value.includes(m.seq) && canDeleteMessage(m))
@@ -2478,10 +2493,75 @@ function enterMultiSelect(initialSeq?: number) {
 }
 function exitMultiSelect() {
   stopCheckboxDrag()
+  todoSplitMenuOpen.value = false
+  chooseMoreMenuOpen.value = false
   choosing.value = false
   selected.value = []
   lastAnchorSeq.value = null
 }
+function toggleTodoSplitMenu() {
+  if (!chosenForAction.value.length || busy.value) return
+  chooseMoreMenuOpen.value = false
+  todoSplitMenuOpen.value = !todoSplitMenuOpen.value
+}
+function toggleChooseMoreMenu() {
+  if (busy.value) return
+  todoSplitMenuOpen.value = false
+  chooseMoreMenuOpen.value = !chooseMoreMenuOpen.value
+}
+function runMergeToTodoFromMenu() {
+  todoSplitMenuOpen.value = false
+  void toInbox(chosenForAction.value)
+}
+function runSplitToTodoFromMenu() {
+  todoSplitMenuOpen.value = false
+  void toInboxSplit(chosenForAction.value)
+}
+function runAiOrganizeFromMenu() {
+  chooseMoreMenuOpen.value = false
+  void prepare()
+}
+function runDeleteFromMenu() {
+  chooseMoreMenuOpen.value = false
+  if (chosenForDelete.value.length) confirmDeleteMessages(chosenForDelete.value)
+}
+async function copySelectedMinutes() {
+  if (busy.value) return
+  const result = formatMultiSelectMinutes(chosenForExport.value, {
+    attachmentsFor: messageAttachmentsFor,
+  })
+  if (!result.count || !result.text) {
+    toast('当前所选消息没有可复制的内容', 'ri-information-line')
+    return
+  }
+  const ok = await copyToClipboard(result.text)
+  toast(
+    ok ? `已复制 ${result.count} 条纯文本纪要` : '复制失败，请手动选中复制',
+    ok ? 'ri-file-copy-line' : 'ri-error-warning-line',
+  )
+}
+function canDismissMultiSelect() {
+  return (
+    choosing.value &&
+    !busy.value &&
+    !imeComposing &&
+    !orcaPayload.value &&
+    !confirmation.value &&
+    !activeConfirm.value &&
+    !previewSource.value &&
+    !editing.value &&
+    !urgentOpen.value &&
+    !todoSplitMenuOpen.value &&
+    !chooseMoreMenuOpen.value
+  )
+}
+const multiSelectOverlay = useOverlayDismiss(
+  () => Boolean(props.visible && choosing.value),
+  () => {
+    if (!canDismissMultiSelect()) return
+    exitMultiSelect()
+  },
+)
 function onMessageRowClick(event: MouseEvent, m: im.Message, pending?: Outgoing) {
   if (!choosing.value || pending || isOrcaTwinNotice(m) || !(m.seq > 0)) return
   if (suppressNextChooseClick) {
@@ -2620,12 +2700,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
 function onWindowKeydown(event: KeyboardEvent) {
   if (
     event.key === 'Escape' &&
-    choosing.value &&
-    !orcaPayload.value &&
-    !confirmation.value &&
-    !activeConfirm.value &&
-    !previewSource.value &&
-    !editing.value
+    !event.defaultPrevented &&
+    !event.isComposing &&
+    event.keyCode !== 229 &&
+    multiSelectOverlay.isTopmost() &&
+    canDismissMultiSelect()
   ) {
     event.preventDefault()
     exitMultiSelect()
@@ -6369,6 +6448,8 @@ async function toInbox(messages: im.Message[]) {
     }
     choosing.value = false
     selected.value = []
+    todoSplitMenuOpen.value = false
+    chooseMoreMenuOpen.value = false
     toast(
       seqs.length > 1 ? `已合并 ${seqs.length} 条消息并创建 1 条任务` : '任务已添加到我的收集箱',
       'ri-checkbox-circle-line',
@@ -6378,6 +6459,118 @@ async function toInbox(messages: im.Message[]) {
       const msg = reporting(error)
       failure.value = msg
       toast('转任务失败：' + msg, 'ri-error-warning-line', { tone: 'error', duration: 4000 })
+    }
+  } finally {
+    busy.value = false
+    multiAction.value = null
+  }
+}
+async function toInboxSplit(messages: im.Message[]) {
+  const ordered = normalizeActionMessages(messages).filter((m) => canSaveToNote(m))
+  if (busy.value || !active() || !ordered.length) return
+  if (ordered.length > MAX_SPLIT_TODO_MESSAGES) {
+    toast(`逐条拆转单次最多支持 ${MAX_SPLIT_TODO_MESSAGES} 条消息`, 'ri-information-line')
+    return
+  }
+  todoSplitMenuOpen.value = false
+  busy.value = true
+  multiAction.value = 'todo'
+  failure.value = ''
+  try {
+    const summary = await runSplitTodoBatch(ordered, async (m) => {
+      const single = [m]
+      const key = selectionKey(single)
+      let taskId = inboxTasks.get(key)
+      let title = ''
+      const existingTask = taskId ? data.taskById(taskId) : undefined
+      if (taskId && existingTask) {
+        title = existingTask.title
+        if (data.taskSaveState(taskId) !== 'saved') await data.flushTask(taskId)
+        if (!active()) throw new Error('会话已切换')
+        if (data.taskSaveState(taskId) !== 'saved') throw new Error('任务尚未同步，请在收集箱重试')
+        pendingInboxImages.delete(key)
+      } else {
+        let imageCache = pendingInboxImages.get(key)
+        if (!imageCache) {
+          imageCache = new Map<string, string>()
+          pendingInboxImages.set(key, imageCache)
+        }
+        const imageUrls = await materializeChatAttachments({
+          roomId: id,
+          target: 'todo',
+          messages: single,
+          attachmentsFor: messageAttachmentsFor,
+          cache: imageCache,
+        })
+        if (!active()) throw new Error('会话已切换')
+        const payload = buildChatTodoPayload({
+          roomId: id,
+          roomTitle: props.title,
+          messages: single,
+          attachmentsFor: messageAttachmentsFor,
+          segmentsFor: (msg) => messageSegments.value.get(msg.seq),
+          imageUrls,
+        })
+        if (!payload.title.trim() && !payload.desc.trim()) {
+          throw new Error('消息没有可转为待办的内容')
+        }
+        title = payload.title
+        const result = await data.addTask({
+          title: payload.title,
+          desc: payload.desc,
+          owner: me,
+          project: '',
+          pr: 'P2',
+          due: '',
+          sourceConversation: { roomId: id, seqs: [m.seq] },
+        })
+        if (!active()) throw new Error('会话已切换')
+        taskId = result.task.id
+        inboxTasks.set(key, taskId)
+        if (!result.persisted) throw new Error('任务尚未同步，请在收集箱重试')
+        pendingInboxImages.delete(key)
+      }
+      if (taskId) {
+        store.stageOptimisticConversions(props.room, [m.seq], {
+          kind: 'todo',
+          targetId: taskId,
+          creatorId: me,
+          creatorName: session.account?.member.name || '我',
+          status: 'active',
+          targetTitle: title,
+          targetStatus: '待办',
+          targetRoute: '/todo?task=' + taskId,
+        })
+        if (window.waoDesktop?.localFirst && typeof window.waoDesktop.sync === 'function') {
+          void store.syncTodoConversion(props.room, [m.seq], taskId, true).then((ok) => {
+            if (ok) serverSupportsConversions = true
+          })
+        } else {
+          const ok = await store.syncTodoConversion(props.room, [m.seq], taskId, false)
+          if (ok) serverSupportsConversions = true
+        }
+      }
+      return taskId
+    })
+    if (!active()) return
+    const okCount = summary.succeeded.length
+    const failCount = summary.failed.length
+    if (failCount === 0 && okCount > 0) {
+      exitMultiSelect()
+      toast(`已拆分为 ${okCount} 条待办`, 'ri-checkbox-circle-line')
+    } else if (okCount > 0 && failCount > 0) {
+      selected.value = summary.failed.map((item) => item.seq)
+      toast(`已拆分为 ${okCount} 条待办，${failCount} 条失败`, 'ri-error-warning-line', {
+        tone: 'error',
+        duration: 4000,
+      })
+    } else if (failCount > 0) {
+      const firstMsg = reporting(summary.failed[0]?.error)
+      failure.value = firstMsg
+      toast(`逐条拆转失败（${failCount} 条）：${firstMsg}`, 'ri-error-warning-line', {
+        tone: 'error',
+        duration: 4000,
+      })
     }
   } finally {
     busy.value = false
@@ -7319,55 +7512,165 @@ onBeforeUnmount(() => {
     <footer v-if="choosing" class="im-compose im-choose-bar" role="region" aria-label="多选消息操作">
       <span class="im-choose-count">已选 {{ selected.length }}/{{ MAX_ORCA_SELECT_MESSAGES }} 条</span>
       <div class="im-choose-actions">
-        <WaoButton
-          variant="primary"
-          :loading="busy && multiAction === 'note'"
-          :disabled="!chosenForAction.length || busy"
-          @click="toNote(chosenForAction)"
-        >
-          <i v-if="!(busy && multiAction === 'note')" class="ri-sticky-note-line" aria-hidden="true" />
-          转小记 ({{ chosenForAction.length }})
-        </WaoButton>
-        <WaoButton
-          variant="secondary"
-          :loading="busy && multiAction === 'todo'"
-          :disabled="!chosenForAction.length || busy"
-          @click="toInbox(chosenForAction)"
-        >
-          <i v-if="!(busy && multiAction === 'todo')" class="ri-task-line" aria-hidden="true" />
-          转任务 ({{ chosenForAction.length }})
-        </WaoButton>
-        <WaoButton
-          variant="secondary"
-          :disabled="!chosenForAction.length || busy"
-          @click="openOrcaHandoff(chosenForAction)"
-        >
-          <i class="ri-terminal-box-line" aria-hidden="true" />
-          转到 Orca ({{ chosenForAction.length }})
-        </WaoButton>
-        <WaoButton
-          variant="ghost"
-          class="im-choose-ai"
-          :disabled="!chosen.length || busy"
-          title="打开右侧 AI 整理面板生成摘要后再保存"
-          @click="prepare()"
-        >
-          <i class="ri-sparkling-line" aria-hidden="true" />
-          AI 整理 ({{ chosen.length }})
-        </WaoButton>
-        <WaoButton
-          variant="danger"
-          :loading="busy && multiAction === 'delete'"
-          :disabled="!chosenForDelete.length || busy"
-          @click="confirmDeleteMessages(chosenForDelete)"
-        >
-          <i v-if="!(busy && multiAction === 'delete')" class="ri-delete-bin-line" aria-hidden="true" />
-          删除 ({{ chosenForDelete.length }})
-        </WaoButton>
-        <WaoButton variant="ghost" class="im-choose-cancel" :disabled="busy" @click="exitMultiSelect">
-          取消
-        </WaoButton>
+        <div class="im-choose-primary">
+          <WaoButton
+            variant="primary"
+            :loading="busy && multiAction === 'note'"
+            :disabled="!chosenForAction.length || busy"
+            @click="toNote(chosenForAction)"
+          >
+            <i v-if="!(busy && multiAction === 'note')" class="ri-sticky-note-line" aria-hidden="true" />
+            存小记 ({{ chosenForAction.length }})
+          </WaoButton>
+          <WaoButton
+            variant="secondary"
+            :disabled="!chosenForExport.length || busy"
+            title="将已选消息按时间线整理为纯文本纪要并复制"
+            @click="copySelectedMinutes()"
+          >
+            <i class="ri-file-copy-line" aria-hidden="true" />
+            复制纪要
+          </WaoButton>
+          <div class="im-choose-split-group">
+            <WaoButton
+              variant="secondary"
+              class="im-choose-split-main"
+              :loading="busy && multiAction === 'todo'"
+              :disabled="!chosenForAction.length || busy"
+              @click="toInbox(chosenForAction)"
+            >
+              <i v-if="!(busy && multiAction === 'todo')" class="ri-task-line" aria-hidden="true" />
+              转待办 ({{ chosenForAction.length }})
+            </WaoButton>
+            <button
+              ref="todoSplitAnchor"
+              type="button"
+              class="im-choose-split-caret"
+              aria-label="更多转待办方式"
+              aria-haspopup="menu"
+              :aria-expanded="todoSplitMenuOpen"
+              :disabled="!chosenForAction.length || busy"
+              @click.stop="toggleTodoSplitMenu"
+            >
+              <i class="ri-arrow-down-s-line" aria-hidden="true" />
+            </button>
+          </div>
+          <WaoButton
+            variant="secondary"
+            :disabled="!chosenForAction.length || busy"
+            @click="openOrcaHandoff(chosenForAction)"
+          >
+            <i class="ri-terminal-box-line" aria-hidden="true" />
+            转到 Orca ({{ chosenForAction.length }})
+          </WaoButton>
+        </div>
+        <div class="im-choose-secondary">
+          <div class="im-choose-secondary-inline">
+            <WaoButton
+              variant="ghost"
+              class="im-choose-ai"
+              :disabled="!chosen.length || busy"
+              title="打开右侧 AI 整理面板生成摘要后再保存"
+              @click="prepare()"
+            >
+              <i class="ri-sparkling-line" aria-hidden="true" />
+              AI 整理 ({{ chosen.length }})
+            </WaoButton>
+            <WaoButton
+              variant="danger"
+              class="im-choose-delete"
+              :loading="busy && multiAction === 'delete'"
+              :disabled="!chosenForDelete.length || busy"
+              @click="confirmDeleteMessages(chosenForDelete)"
+            >
+              <i v-if="!(busy && multiAction === 'delete')" class="ri-delete-bin-line" aria-hidden="true" />
+              删除 ({{ chosenForDelete.length }})
+            </WaoButton>
+          </div>
+          <button
+            ref="chooseMoreAnchor"
+            type="button"
+            class="im-choose-more-trigger"
+            aria-label="更多多选操作"
+            aria-haspopup="menu"
+            :aria-expanded="chooseMoreMenuOpen"
+            :disabled="busy"
+            @click.stop="toggleChooseMoreMenu"
+          >
+            <span>更多</span>
+            <i class="ri-arrow-down-s-line" aria-hidden="true" />
+          </button>
+          <WaoButton variant="ghost" class="im-choose-cancel" :disabled="busy" @click="exitMultiSelect">
+            取消
+          </WaoButton>
+        </div>
       </div>
+      <WaoPopover
+        v-if="todoSplitMenuOpen && todoSplitAnchor"
+        :anchor="todoSplitAnchor"
+        width="236px"
+        above
+        class="im-choose-popover"
+        aria-label="转待办方式"
+        @close="todoSplitMenuOpen = false"
+      >
+        <div class="im-choose-menu" role="menu">
+          <button
+            type="button"
+            class="im-choose-menu-item"
+            role="menuitem"
+            :disabled="!chosenForAction.length || busy"
+            @click="runMergeToTodoFromMenu"
+          >
+            <i class="ri-task-line" aria-hidden="true" />
+            <span class="im-choose-menu-label">合并为 1 条待办</span>
+          </button>
+          <button
+            type="button"
+            class="im-choose-menu-item"
+            role="menuitem"
+            :disabled="!canSplitToTodo || busy"
+            :title="splitTodoOverLimit ? `单次逐条拆转最多支持 ${MAX_SPLIT_TODO_MESSAGES} 条消息` : undefined"
+            @click="runSplitToTodoFromMenu"
+          >
+            <i class="ri-list-check-2" aria-hidden="true" />
+            <span class="im-choose-menu-label">逐条拆转待办（{{ chosenForAction.length }} 条）</span>
+            <span v-if="splitTodoOverLimit" class="im-choose-menu-hint">限 {{ MAX_SPLIT_TODO_MESSAGES }} 条</span>
+          </button>
+        </div>
+      </WaoPopover>
+      <WaoPopover
+        v-if="chooseMoreMenuOpen && chooseMoreAnchor"
+        :anchor="chooseMoreAnchor"
+        width="188px"
+        above
+        class="im-choose-popover"
+        aria-label="更多多选操作"
+        @close="chooseMoreMenuOpen = false"
+      >
+        <div class="im-choose-menu" role="menu">
+          <button
+            type="button"
+            class="im-choose-menu-item"
+            role="menuitem"
+            :disabled="!chosen.length || busy"
+            @click="runAiOrganizeFromMenu"
+          >
+            <i class="ri-sparkling-line" aria-hidden="true" />
+            <span class="im-choose-menu-label">AI 整理 ({{ chosen.length }})</span>
+          </button>
+          <button
+            type="button"
+            class="im-choose-menu-item is-danger"
+            role="menuitem"
+            :disabled="!chosenForDelete.length || busy"
+            @click="runDeleteFromMenu"
+          >
+            <i class="ri-delete-bin-line" aria-hidden="true" />
+            <span class="im-choose-menu-label">删除 ({{ chosenForDelete.length }})</span>
+          </button>
+        </div>
+      </WaoPopover>
     </footer>
     <div
       v-else
@@ -8285,11 +8588,209 @@ onBeforeUnmount(() => {
   width: 100%;
 }
 
+.im-choose-bar {
+  flex-wrap: nowrap;
+  gap: var(--wao-space-1);
+}
+
+.im-choose-actions {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--wao-space-1);
+}
+
+.im-choose-primary,
+.im-choose-secondary,
+.im-choose-secondary-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.im-choose-secondary {
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--wao-divider);
+}
+
+.im-choose-split-group {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.im-choose-split-group :deep(.im-choose-split-main) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.im-choose-split-group > button.im-choose-split-caret[type='button'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--wao-line-control);
+  border-inline-start: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-top-right-radius: var(--wao-radius-control);
+  border-bottom-right-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.im-choose-split-group > button.im-choose-split-caret[type='button']:hover:not(:disabled),
+.im-choose-split-group > button.im-choose-split-caret[type='button'][aria-expanded='true'] {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+  border-color: var(--wao-line-strong);
+}
+
+.im-choose-split-group > button.im-choose-split-caret[type='button']:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.im-choose-bar :deep(.im-choose-delete) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--wao-danger);
+}
+
+.im-choose-bar :deep(.im-choose-delete:hover:not(:disabled)) {
+  background: var(--wao-danger-soft);
+  border-color: transparent;
+  color: var(--wao-danger);
+}
+
+.im-choose-secondary > button.im-choose-more-trigger[type='button'] {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.im-choose-secondary > button.im-choose-more-trigger[type='button']:hover:not(:disabled),
+.im-choose-secondary > button.im-choose-more-trigger[type='button'][aria-expanded='true'] {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.im-choose-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.im-choose-menu > button.im-choose-menu-item[type='button'] {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.im-choose-menu > button.im-choose-menu-item[type='button']:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.im-choose-menu > button.im-choose-menu-item[type='button'].is-danger {
+  color: var(--wao-danger);
+}
+
+.im-choose-menu > button.im-choose-menu-item[type='button'].is-danger:hover:not(:disabled) {
+  background: var(--wao-danger-soft);
+  color: var(--wao-danger);
+}
+
+.im-choose-menu > button.im-choose-menu-item[type='button']:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.im-choose-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.im-choose-menu-hint {
+  flex: none;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+
+@media (max-width: 960px) {
+  .im-choose-bar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .im-choose-actions {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    width: 100%;
+    gap: 6px;
+  }
+
+  .im-choose-primary {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .im-choose-secondary {
+    margin-inline-start: auto;
+    padding-inline-start: 0;
+    border-inline-start: 0;
+  }
+
+  .im-choose-secondary-inline {
+    display: none;
+  }
+
+  .im-choose-secondary > button.im-choose-more-trigger[type='button'] {
+    display: inline-flex;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .im-dm-switch-track,
   .im-dm-switch-track::after,
   .im-modal-scroll-wrap::after,
-  .im-group-drawer-wrap::after {
+  .im-group-drawer-wrap::after,
+  .im-choose-split-group > button.im-choose-split-caret[type='button'],
+  .im-choose-secondary > button.im-choose-more-trigger[type='button'],
+  .im-choose-menu > button.im-choose-menu-item[type='button'] {
     transition: none;
   }
 }
