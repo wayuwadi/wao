@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { avatarMonogram } from '@/utils/avatarMonogram'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   fetchSkill,
@@ -185,8 +185,44 @@ async function showFile(path: string) {
   }
 }
 
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented) return
+  const target = event.target as HTMLElement | null
+  if (
+    target &&
+    (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable)
+  ) {
+    return
+  }
+  if (activeTab.value === 'files' && selectedFilePath.value) {
+    event.preventDefault()
+    clearFile()
+    activeTab.value = 'overview'
+    return
+  }
+  if (viewingHistory.value && detail.value) {
+    event.preventDefault()
+    selectVersion(detail.value.publishedVersion)
+    return
+  }
+  if (activeTab.value !== 'overview') {
+    event.preventDefault()
+    activeTab.value = 'overview'
+  }
+}
+
 watch(() => route.fullPath, load)
-onMounted(load)
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  void load()
+})
+onBeforeUnmount(() => {
+  previewRequest += 1
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>
@@ -240,10 +276,7 @@ onMounted(load)
 
         <section v-if="activeTab === 'overview'" class="overview-panel">
           <header>
-            <div>
-              <small>README · v{{ selectedVersion.version }}</small>
-              <h2>Skill 概述</h2>
-            </div>
+            <h2>Skill 概述</h2>
             <button @click="showFile('SKILL.md')"><i class="ri-code-line"></i>查看原文</button>
           </header>
           <div v-if="overviewHtml" class="skill-markdown" v-html="overviewHtml"></div>
@@ -283,7 +316,6 @@ onMounted(load)
 
         <section v-else class="versions-panel">
           <header>
-            <small>所有条目均为已通过审核的不可变版本</small>
             <h2>版本历史</h2>
           </header>
           <article
@@ -309,9 +341,8 @@ onMounted(load)
 
       <aside class="detail-side">
         <section class="market-card prompt-card">
-          <span class="prompt-icon"><i class="ri-sparkling-2-line"></i></span>
           <h2>让你的 AI 安装这个 Skill</h2>
-          <p>复制包含不可变下载地址与 SHA-256 的提示词，发送给支持 Skills 的 AI。</p>
+          <p>复制含 SHA-256 校验的安装提示词，发送给支持 Skills 的 AI。</p>
           <button
             class="market-button primary"
             @click="copyText(installPrompt, '安装提示词已复制')"
@@ -380,13 +411,14 @@ onMounted(load)
 .detail-icon {
   width: 70px;
   height: 70px;
-  border-radius: 19px;
-  background: linear-gradient(140deg, #33449e, #7889ed);
-  color: #fff;
+  border-radius: var(--wao-radius-modal);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text);
   display: grid;
   place-items: center;
-  font-size: 30px;
-  font-weight: 900;
+  font-size: var(--wao-font-stat);
+  font-weight: 700;
 }
 .detail-title {
   display: flex;
@@ -396,30 +428,30 @@ onMounted(load)
 }
 .detail-title h1 {
   margin: 0;
-  font-size: 29px;
+  font-size: var(--wao-font-title);
 }
 .detail-title span,
 .detail-title em {
-  padding: 4px 7px;
-  border-radius: 7px;
-  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
   font-style: normal;
-}
-.detail-title span {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  font-weight: 600;
 }
 .detail-title em {
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-sub-2);
 }
 .detail-main p {
   margin: 10px 0;
-  color: var(--market-sub);
+  color: var(--wao-text-3);
   line-height: 1.7;
 }
 .detail-main small {
-  color: var(--market-sub);
+  color: var(--wao-text-3);
 }
 .badges {
   display: flex;
@@ -428,21 +460,30 @@ onMounted(load)
   margin: 14px 0;
 }
 .badges span {
-  font-size: 11px;
-  background: var(--wao-bg-hover-2);
-  padding: 5px 8px;
-  border-radius: 7px;
+  font-size: var(--wao-font-caption);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  border: 1px solid var(--wao-line-control);
+  padding: 4px 8px;
+  border-radius: var(--wao-radius-control);
 }
 .badges .license {
-  background: var(--wao-success-bg);
-  color: var(--wao-success-strong);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  border-color: var(--wao-line-strong);
 }
 .latest-button {
-  border: 0;
-  background: transparent;
-  color: var(--market-blue);
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  padding: 6px 12px;
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
   cursor: pointer;
-  font-weight: 700;
+  font-weight: 600;
+}
+.latest-button:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .detail-grid {
   display: grid;
@@ -456,19 +497,20 @@ onMounted(load)
   overflow: hidden;
 }
 .detail-tabs {
-  height: 58px;
+  height: 54px;
   padding: 0 22px;
   display: flex;
   align-items: stretch;
   gap: 28px;
   border-bottom: 1px solid var(--market-line);
   overflow-x: auto;
+  overflow-y: hidden;
 }
 .detail-tabs button {
   position: relative;
   border: 0;
   background: transparent;
-  color: var(--market-sub);
+  color: var(--wao-text-3);
   font-weight: 650;
   cursor: pointer;
   white-space: nowrap;
@@ -478,7 +520,7 @@ onMounted(load)
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -1px;
+  bottom: 0;
   height: 2px;
   background: transparent;
 }
@@ -547,18 +589,20 @@ onMounted(load)
   max-width: 100%;
   padding: 14px;
   overflow: auto;
-  border-radius: 10px;
-  background: #171b2b;
-  color: #e8eaf3;
+  border-radius: var(--wao-radius-nav);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text);
 }
 .skill-markdown :deep(code) {
   font-size: 0.9em;
 }
 .skill-markdown :deep(:not(pre) > code) {
   padding: 2px 5px;
-  border-radius: 5px;
-  background: var(--wao-bg-sub);
-  color: var(--wao-primary-text);
+  border-radius: var(--wao-radius-checkbox);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text);
 }
 .skill-markdown :deep(a) {
   color: var(--market-blue);
@@ -614,14 +658,17 @@ onMounted(load)
   padding: 25px;
 }
 .versions-panel > article {
+  margin-top: 0;
+  padding: 16px 12px;
+  border-top: 1px solid var(--wao-divider);
+  border-left: 2px solid transparent;
+}
+.versions-panel > article:first-of-type {
   margin-top: 14px;
-  padding: 18px;
-  border: 1px solid var(--market-line);
-  border-radius: 12px;
 }
 .versions-panel > article.selected {
-  border-color: var(--wao-primary-line);
-  background: var(--market-soft);
+  border-left-color: var(--wao-text-2);
+  background: var(--wao-bg-sub);
 }
 .version-name {
   display: flex;
@@ -629,33 +676,35 @@ onMounted(load)
   gap: 8px;
 }
 .version-name b {
-  font-size: 15px;
+  font-size: var(--wao-font-doc);
 }
 .version-name span {
-  padding: 3px 6px;
-  border-radius: 6px;
-  background: var(--wao-success-bg);
-  color: var(--wao-success-strong);
-  font-size: 9px;
+  padding: 2px 7px;
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
 }
 .version-name time {
   margin-left: auto;
-  color: var(--market-sub);
-  font-size: 10px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
 }
 .versions-panel article p {
   max-height: 7em;
   overflow: auto;
-  margin: 12px 0;
-  color: var(--market-sub);
+  margin: 10px 0;
+  color: var(--wao-text-3);
   white-space: pre-wrap;
-  font-size: 12px;
+  font-size: var(--wao-font-help);
   line-height: 1.6;
 }
 .version-actions {
   display: flex;
   gap: 16px;
-  font-size: 11px;
+  font-size: var(--wao-font-caption);
 }
 .detail-side {
   display: grid;
@@ -667,27 +716,16 @@ onMounted(load)
   padding: 19px;
 }
 .prompt-card {
-  text-align: center;
-}
-.prompt-icon {
-  width: 42px;
-  height: 42px;
-  margin: 0 auto 11px;
-  border-radius: 13px;
-  display: grid;
-  place-items: center;
-  background: var(--market-soft);
-  color: var(--market-blue);
-  font-size: 21px;
+  text-align: left;
 }
 .prompt-card h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--wao-font-section);
 }
 .prompt-card p {
-  margin: 9px 0 15px;
-  color: var(--market-sub);
-  font-size: 11px;
+  margin: 8px 0 14px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
   line-height: 1.6;
 }
 .prompt-card .market-button {
@@ -699,14 +737,17 @@ onMounted(load)
   gap: 8px;
 }
 .action-card .download {
-  grid-column: 1/-1;
-  background: var(--market-blue);
-  border-color: var(--market-blue);
-  color: #fff;
+  grid-column: 1 / -1;
+  background: var(--wao-bg-card);
+  border-color: var(--wao-line-control);
+  color: var(--wao-text);
+}
+.action-card .download:hover {
+  background: var(--wao-bg-hover);
 }
 .side-card h3 {
   margin: 0 0 13px;
-  font-size: 14px;
+  font-size: var(--wao-font-body);
 }
 .side-card dl {
   margin: 0;
@@ -717,10 +758,10 @@ onMounted(load)
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12px;
+  font-size: var(--wao-font-help);
 }
 .side-card dt {
-  color: var(--market-sub);
+  color: var(--wao-text-3);
 }
 .side-card dd {
   margin: 0;
@@ -732,10 +773,11 @@ onMounted(load)
 .hash dd {
   margin-top: 6px;
   padding: 8px;
-  border-radius: 7px;
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
-  font-family: monospace;
-  font-size: 10px;
+  color: var(--wao-text-2);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
   word-break: break-all;
 }
 .tested {
@@ -743,19 +785,12 @@ onMounted(load)
   gap: 8px;
 }
 .tested span {
-  font-size: 12px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
 }
 .tested i {
   margin-right: 6px;
-  color: var(--wao-success);
-}
-.spin {
-  animation: spin 1s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+  color: var(--wao-success-strong);
 }
 @media (max-width: 900px) {
   .detail-hero {
