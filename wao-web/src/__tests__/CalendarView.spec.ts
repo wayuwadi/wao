@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -1971,5 +1973,167 @@ describe('日历成员隔离、清单与时间轴', () => {
         }),
       }),
     )
+  })
+
+  it('源码永久红线：CalendarView.vue 0 backdrop-filter、0 will-change、0 无限阴影脉冲动画', () => {
+    const src = readFileSync(resolve(__dirname, '../views/CalendarView.vue'), 'utf8')
+    expect(src).not.toMatch(/backdrop-filter\s*:/i)
+    expect(src).not.toMatch(/will-change\s*:/i)
+    const keyframes = src.match(/@keyframes\s+[\w-]+\s*\{[\s\S]*?\}\s*\}/g) ?? []
+    for (const block of keyframes) {
+      expect(block).not.toMatch(/\bbox-shadow\s*:/i)
+    }
+  })
+
+  it('侧栏搜索展示本地日期与时间，点击回跳呈现 1.5s 轻高亮且支持可重入与卸载清理', async () => {
+    vi.useFakeTimers()
+    try {
+      const data = useDataStore(pinia)
+      const session = useSessionStore(pinia)
+      const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+      session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+      session.members = [me]
+      data.tasks = [
+        {
+          ...data.tasks[0]!,
+          id: 'search-hit-1',
+          title: '虚构架构评审',
+          owner: me.id,
+          status: '待办',
+          start: '2026-12-16',
+          due: '',
+          startAt: '2026-12-16T09:30',
+          endAt: '2026-12-16T10:30',
+          editVersion: 'v0',
+          subs: [],
+          activity: [],
+        },
+        {
+          ...data.tasks[0]!,
+          id: 'search-hit-2',
+          title: '虚构复盘对齐',
+          owner: me.id,
+          status: '待办',
+          start: '2026-12-17',
+          due: '',
+          startAt: '2026-12-17T14:00',
+          endAt: '2026-12-17T15:00',
+          editVersion: 'v0',
+          subs: [],
+          activity: [],
+        },
+      ]
+
+      const w = mount(CalendarView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { teleport: true } } })
+      await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+      await w.findAll('.view-switch button')[2]!.trigger('click')
+      await flushPromises()
+
+      // 搜索第一项：校验列表展示准确本地日期与时间
+      await w.get('[aria-label="搜索日程事项"]').setValue('虚构架构评审')
+      const resultsText = w.get('.calendar-search-results').text()
+      expect(resultsText).toContain('2026-12-16')
+      expect(resultsText).toContain('09:30–10:30')
+      expect(resultsText).toContain('虚构架构评审')
+
+      // 点击回跳：下拉收起、命中 DOM 卡片获得 1.5s 轻高亮
+      await w.get('.calendar-search-results button').trigger('click')
+      await flushPromises()
+      expect(w.find('.calendar-search-results').exists()).toBe(false)
+      expect(w.findAll('.timeline-event.is-search-highlight').some((el) => el.text().includes('虚构架构评审'))).toBe(true)
+
+      // 推进 1000ms 时仍高亮，触发第二项搜索回跳应清除旧定时器并重新计时 1500ms
+      vi.advanceTimersByTime(1000)
+      await flushPromises()
+      expect(w.findAll('.timeline-event.is-search-highlight').some((el) => el.text().includes('虚构架构评审'))).toBe(true)
+
+      await w.get('[aria-label="搜索日程事项"]').setValue('虚构复盘对齐')
+      await w.get('.calendar-search-results button').trigger('click')
+      await flushPromises()
+      expect((w.get('[aria-label="选择日程日期"]').element as HTMLInputElement).value).toBe('2026-12-17')
+      expect(w.findAll('.timeline-event.is-search-highlight').some((el) => el.text().includes('虚构复盘对齐'))).toBe(true)
+
+      // 超过第一次的 1500ms（再过 600ms）第二项仍保持高亮
+      vi.advanceTimersByTime(600)
+      await flushPromises()
+      expect(w.findAll('.timeline-event.is-search-highlight').some((el) => el.text().includes('虚构复盘对齐'))).toBe(true)
+
+      // 再过 950ms（累计 1550ms）自动清除高亮
+      vi.advanceTimersByTime(950)
+      await flushPromises()
+      expect(w.find('.is-search-highlight').exists()).toBe(false)
+
+      // 再次触发后立即卸载，验证卸载清理定时器无异常
+      await w.get('[aria-label="搜索日程事项"]').setValue('虚构复盘对齐')
+      await w.get('.calendar-search-results button').trigger('click')
+      await flushPromises()
+      expect(w.find('.is-search-highlight').exists()).toBe(true)
+      w.unmount()
+      vi.advanceTimersByTime(2000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('非输入态支持 /、t、[、] 键盘导航，输入态与弹窗打开时不拦截，卸载彻底移除监听', async () => {
+    const data = useDataStore(pinia)
+    const ui = useUiStore(pinia)
+    const w = mount(CalendarView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { teleport: true } } })
+    await flushPromises()
+
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+    await w.find('.view-switch button:last-child').trigger('click')
+    await flushPromises()
+
+    // ] 切换下一天，[ 切换上一天
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect((w.get('[aria-label="选择日程日期"]').element as HTMLInputElement).value).toBe('2026-12-17')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect((w.get('[aria-label="选择日程日期"]').element as HTMLInputElement).value).toBe('2026-12-16')
+
+    // t 一键回到今天
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect((w.get('[aria-label="选择日程日期"]').element as HTMLInputElement).value).toBe(data.today)
+
+    // 先收起侧栏，再按 / 应自动展开侧栏并聚焦搜索框
+    const sidebarBtn = w.get('.sidebar-btn')
+    if (sidebarBtn.attributes('aria-expanded') === 'true') {
+      await sidebarBtn.trigger('click')
+      await flushPromises()
+    }
+    expect(sidebarBtn.attributes('aria-expanded')).toBe('false')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(sidebarBtn.attributes('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(w.get('[aria-label="搜索日程事项"]').element)
+
+    // 输入态（焦点在搜索框 input 中）按 ] / [ / t 不应触发日期跳转
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+    const searchEl = w.get('[aria-label="搜索日程事项"]').element as HTMLInputElement
+    searchEl.focus()
+    searchEl.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true, cancelable: true }))
+    searchEl.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect((w.get('[aria-label="选择日程日期"]').element as HTMLInputElement).value).toBe('2026-12-16')
+    searchEl.blur()
+
+    // 模态弹窗打开时不触发快捷键
+    ui.openModal('task')
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect((w.get('[aria-label="选择日程日期"]').element as HTMLInputElement).value).toBe('2026-12-16')
+    ui.closeModal()
+    await flushPromises()
+
+    // 卸载时移除监听
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    w.unmount()
+    expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
+    removeSpy.mockRestore()
   })
 })
