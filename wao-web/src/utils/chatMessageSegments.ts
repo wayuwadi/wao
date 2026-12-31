@@ -332,10 +332,29 @@ export function buildMessageSegments(input: {
 }): MessageSegment[] {
   const segments: MessageSegment[] = []
   const attachments = input.attachments
-  if (!input.richBody && attachments.length === 1 && attachments[0]?.idx === 0) {
-    const item = attachments[0]
-    const card = chatSnapshotCard(input.body, item.fileName)
-    if (card) return [{ kind: 'snapshot', card, item }]
+  if (!input.richBody && attachments.length >= 1) {
+    const primary = attachments.find((a) => a.idx === 0)
+    if (primary) {
+      const card = chatSnapshotCard(input.body, primary.fileName)
+      if (card) {
+        if (card.version === 2) {
+          const extras = attachments
+            .filter((a) => a.idx >= 1)
+            .sort((a, b) => a.idx - b.idx)
+          if (extras.every((a) => isImageAttachment(a))) {
+            return [
+              {
+                kind: 'snapshot',
+                card: { ...card, imageCount: extras.length, images: extras },
+                item: primary,
+              },
+            ]
+          }
+        } else if (attachments.length === 1) {
+          return [{ kind: 'snapshot', card, item: primary }]
+        }
+      }
+    }
   }
   const byIdx = new Map(attachments.map((item) => [item.idx, item]))
   const used = new Set<number>()

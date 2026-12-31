@@ -31,7 +31,7 @@ const targetRow = (name: string) => body().findAll('.share-target-row').find(b =
 const saved: Doc = {
   id: 'n-1', title: '分享实验', author: 'me', kbId: 'kb-notes', rev: 3,
   blocks: [], links: [], backlinks: [], created: '', updated: '',
-  content: { version: 1, document: null, markdown: '**正文**\n\n![配图](/private/image)' },
+  content: { version: 1, document: null, markdown: '**正文**' },
 }
 async function open() {
   const wrapper = mount(ChatShareDialog, { props: { source: { kind: 'note', id: saved.id } }, global })
@@ -337,9 +337,10 @@ describe('从小记分享到成员会话', () => {
     await wrapper.get('button').trigger('click')
     await vi.waitFor(() => expect(body().text()).toContain('附件不可用'))
     expect(im.readConversationFile).toHaveBeenCalledWith(item.source, expect.any(AbortSignal))
-    expect(button('定位原小记')).toBeUndefined()
+    await body().get('[aria-label="更多操作"]').trigger('click')
+    expect(button('打开原小记')).toBeUndefined()
     await wrapper.setProps({ mine: true })
-    await button('定位原小记').trigger('click')
+    await button('打开原小记').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/notes')
     expect(router.currentRoute.value.query.note).toBe(saved.id)
@@ -417,15 +418,15 @@ describe('聊天中的只读文字副本', () => {
     const noteCard = mount(ChatSnapshotCard, { props: { ...noteSeg, mine: false }, global })
     expect(noteCard.find('.card-heading').exists()).toBe(false)
     expect(noteCard.get('.card-excerpt').text()).toBe(`${legacyTitle}，心情很好。 中午做什么呢`)
-    expect(noteCard.get('.card-footer').text()).toContain('小记 · 发送时的副本')
+    expect(noteCard.get('.card-footer').text()).toContain('小记')
     expect(noteCard.find('.card-footer .footer-icon.ri-sticky-note-line').exists()).toBe(true)
 
     await noteCard.get('button.card-action').trigger('click')
     await vi.waitFor(() => expect(body().text()).toContain('中午做什么呢'))
-    expect(body().get('header').text()).toContain('小记 · 发送时的副本')
-    expect(body().get('header').text()).not.toContain('.txt')
+    expect(body().get('.snap-reader-header').text()).toContain('小记')
+    expect(body().get('.snap-reader-header').text()).not.toContain('.txt')
     // 全文内容已去除历史附件中重复的伪标题前缀，正文第一句只出现一次
-    const readerText = body().text()
+    const readerText = body().get('.snap-reader-body').text()
     expect(readerText.split(legacyTitle).length - 1).toBe(1)
     noteCard.unmount()
 
@@ -475,8 +476,8 @@ describe('聊天中的只读文字副本', () => {
 
     // 无旧版大段常驻提示，安全只读边界收敛至底栏单行备注与发送按钮 title
     expect(body().find('.share-preview-hint').exists()).toBe(false)
-    expect(body().get('.share-footer-note').text()).toContain('只读文字副本')
-    expect(button('发送').attributes('title')).toContain('文字副本')
+    expect(body().get('.share-footer-note').text()).toContain('只读副本')
+    expect(button('发送').attributes('title')).toContain('副本')
 
     // 可滚动会话列表具备条件底部渐隐遮罩
     const targetList = body().get('.share-target-list').element as HTMLElement
@@ -506,7 +507,7 @@ describe('聊天中的只读文字副本', () => {
     expect(body().find('header.dialog-heading .title-icon').exists()).toBe(false)
     expect(body().find('.confirm-hint').exists()).toBe(false)
     expect(body().get('.share-footer-note').text()).toContain('讨论群')
-    expect(button('发送副本').attributes('title')).toContain('文字副本')
+    expect(button('发送副本').attributes('title')).toContain('副本')
     await button('只发链接').trigger('click')
     expect(confirmDialog.emitted('confirm')?.[0]).toEqual(['link'])
     await button('发送副本').trigger('click')
