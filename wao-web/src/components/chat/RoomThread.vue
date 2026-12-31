@@ -37,7 +37,11 @@ import { useCurrentDay } from '@/composables/now'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import ChatBranchDrawer from './ChatBranchDrawer.vue'
 import ChatMessageStream, { type ChatTimelineItem } from './ChatMessageStream.vue'
-import { createChatMessageTimeFormatter, localDayBoundsForIso } from '@/utils/chatMessageTime'
+import {
+  createChatMessageTimeFormatter,
+  formatChatLocalIso,
+  localDayBoundsForIso,
+} from '@/utils/chatMessageTime'
 import { hasBranchUnread, markBranchSeen, recordBranchIncoming } from '@/utils/chatBranchUnread'
 import { copyText } from '@/utils/clipboard'
 import {
@@ -2011,7 +2015,11 @@ function onQuoteClick(m: im.Message) {
     toast('原消息已删除', 'ri-information-line')
     return
   }
-  void jump(m.replySeq)
+  if (rows.value.some((row) => row.seq === m.replySeq)) {
+    void jump(m.replySeq)
+  } else {
+    void locateHistory(m.replySeq)
+  }
 }
 const todayIso = useCurrentDay()
 const localDayBounds = computed(() => localDayBoundsForIso(todayIso.value))
@@ -2190,6 +2198,20 @@ function openBranchByRootSeq(rootSeq: number, messageSeq?: number) {
 function closeBranchDrawer() {
   activeBranchRootSeq.value = null
   activeBranchFocusSeq.value = null
+}
+function branchDrawerCoversStream() {
+  if (activeBranchRootSeq.value === null) return false
+  const el = stream.value?.closest('.im')?.querySelector('.im-branch-drawer')
+  return el instanceof HTMLElement && getComputedStyle(el).position === 'absolute'
+}
+async function locateBranchRoot(seq: number) {
+  if (!(seq > 0)) return
+  if (branchDrawerCoversStream()) closeBranchDrawer()
+  if (rows.value.some((m) => m.seq === seq)) {
+    await jump(seq, undefined, true, 1500)
+  } else {
+    await locateHistory(seq, 1500)
+  }
 }
 function onBranchSummaryUpdated(rootSeq: number, summary: im.ThreadSummary | null) {
   const normalized = summary && (summary.replyCount > 0 || summary.generating) ? summary : null
@@ -3700,9 +3722,7 @@ const timeline = computed<ChatTimelineItem[]>(() => {
     ...outgoing.value.map((entry, index) => {
       const quoted = quoteBySeq.get(entry.draft.reply ?? 0)
       const sentAt = entry.queuedAt === undefined ? undefined : new Date(entry.queuedAt)
-      const createdAt = sentAt
-        ? new Date(sentAt.getTime() - sentAt.getTimezoneOffset() * 60_000).toISOString().slice(0, -1)
-        : ''
+      const createdAt = sentAt ? formatChatLocalIso(sentAt) : ''
       const message: im.Message = {
         seq: entry.seq ?? 0,
         senderId: me,
@@ -4796,7 +4816,7 @@ async function history() {
 }
 let jumpRequest = 0
 let highlightTimer: ReturnType<typeof setTimeout> | undefined
-async function locateHistory(seq: number) {
+async function locateHistory(seq: number, highlightMs = 2400) {
   if (older.value) return
   cancelPendingAnchorRestore()
   const target = ++jumpRequest
@@ -4819,9 +4839,9 @@ async function locateHistory(seq: number) {
       return
     }
   }
-  await jump(seq, undefined, true)
+  await jump(seq, undefined, true, highlightMs)
 }
-async function jump(seq: number, imageIndex?: number, keepPanel = false) {
+async function jump(seq: number, imageIndex?: number, keepPanel = false, highlightMs = 2400) {
   cancelPendingAnchorRestore()
   cancelLayoutBottomGuard()
   pinnedTop = undefined
@@ -4838,11 +4858,11 @@ async function jump(seq: number, imageIndex?: number, keepPanel = false) {
   const el = stream.value?.querySelector('[data-seq="' + seq + '"]')
   if (el) {
     highlight.value = seq
-    highlightTimer = setTimeout(() => { highlight.value = 0 }, 2400)
+    highlightTimer = setTimeout(() => { highlight.value = 0 }, highlightMs)
     const image = imageIndex === undefined ? null : el.querySelector<HTMLButtonElement>(`[data-attachment-index="${imageIndex}"]`)
     image?.focus({ preventScroll: true })
     const target = image ?? el
-    target.scrollIntoView({ block: 'center' })
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' })
   } else failure.value = '暂时无法定位原消息'
 }
 let focusedMessage: number | undefined
@@ -7651,6 +7671,7 @@ onBeforeUnmount(() => {
     :is-todo-busy="(seq) => isConversionBusy(seq, 'todo')"
     :is-note-busy="(seq) => isConversionBusy(seq, 'note')"
     @close="closeBranchDrawer"
+    @locate-root="locateBranchRoot"
     @summary-updated="onBranchSummaryUpdated"
     @cancel-twin="cancelOrcaTwinAction"
     @retry-twin="retryOrcaTwinAction"

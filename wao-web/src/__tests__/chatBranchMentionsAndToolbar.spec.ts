@@ -91,9 +91,11 @@ describe('分支回复 @ 真实成员与通知深链直达 + 悬浮条避让分�
     })
     await flushPromises()
 
-    // 1. 提示文案不再只写「手敲 @ 可唤醒分身」
+    // 1. 不再显示常驻工程话术横幅或底栏解释语，仅保留简洁输入框 placeholder
     expect(wrapper.text()).not.toContain('手敲 @ 可唤醒分身')
-    expect(wrapper.text()).toContain('输入 @ 可提及成员或唤醒分身')
+    expect(wrapper.text()).not.toContain('独立分支讨论')
+    expect(wrapper.text()).not.toContain('纯净上下文')
+    expect(wrapper.get('textarea.im-branch-input').attributes('placeholder')).toContain('@ 提及成员或分身')
 
     // 2. 消息中 @娃弟（自己）与 @娃哥（分身）均被独立高亮渲染且互不误拆
     const mentions = wrapper.findAll('.im-branch-mention')

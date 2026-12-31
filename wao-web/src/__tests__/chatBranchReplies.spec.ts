@@ -25,7 +25,7 @@ describe('chat-branch-v1 UI & SSE isolation', () => {
     wrapper = null
   })
 
-  it('OrcaTwinMessageView & ChatAiAnswerView 保留精致卡片底栏并升级为分支回复 + 纯净上下文标签', async () => {
+  it('OrcaTwinMessageView & ChatAiAnswerView 保留精致卡片底栏并清除纯净上下文等工程技术标签', async () => {
     wrapper = mount(OrcaTwinMessageView, {
       props: {
         body: '已完成线上核验，2 项改动均已收敛。',
@@ -40,14 +40,15 @@ describe('chat-branch-v1 UI & SSE isolation', () => {
         },
       },
     })
-    expect(wrapper.text()).toContain('纯净上下文')
+    expect(wrapper.text()).not.toContain('纯净上下文')
+    expect(wrapper.text()).not.toContain('已仅继承本分支上下文')
     const branchBtn = wrapper.findAll('button').find((b) => b.text().includes('分支回复'))
     expect(branchBtn).toBeTruthy()
     await branchBtn!.trigger('click')
     expect(wrapper.emitted('branch')).toHaveLength(1)
     wrapper.unmount()
 
-    // 抽屉内渲染：显示「已仅继承本分支上下文」，不重复渲染「分支回复」按钮
+    // 抽屉内渲染：不渲染「已仅继承本分支上下文」技术标签，也不重复渲染「分支回复」按钮
     wrapper = mount(OrcaTwinMessageView, {
       props: {
         body: 'Mac 本机包号为 2.0.0-alpha.1976。',
@@ -62,7 +63,8 @@ describe('chat-branch-v1 UI & SSE isolation', () => {
         },
       },
     })
-    expect(wrapper.text()).toContain('已仅继承本分支上下文')
+    expect(wrapper.text()).not.toContain('纯净上下文')
+    expect(wrapper.text()).not.toContain('已仅继承本分支上下文')
     expect(wrapper.findAll('button').some((b) => b.text().includes('分支回复'))).toBe(false)
     wrapper.unmount()
 
@@ -83,7 +85,7 @@ describe('chat-branch-v1 UI & SSE isolation', () => {
     wrapper = mount(ChatAiAnswerView, {
       props: { body: '0 新建房间 + 上下文隔离。', ask },
     })
-    expect(wrapper.text()).toContain('纯净上下文')
+    expect(wrapper.text()).not.toContain('纯净上下文')
     const aiBranchBtn = wrapper.findAll('button').find((b) => b.text().includes('分支回复'))
     expect(aiBranchBtn).toBeTruthy()
     await aiBranchBtn!.trigger('click')
@@ -93,7 +95,7 @@ describe('chat-branch-v1 UI & SSE isolation', () => {
     wrapper = mount(ChatAiAnswerView, {
       props: { body: '仅扩展 1 列 thread_root_seq。', ask, inBranch: true },
     })
-    expect(wrapper.text()).toContain('已仅继承本分支上下文')
+    expect(wrapper.text()).not.toContain('已仅继承本分支上下文')
     expect(wrapper.findAll('button').some((b) => b.text().includes('分支回复'))).toBe(false)
   })
 
@@ -250,11 +252,15 @@ describe('chat-branch-v1 UI & SSE isolation', () => {
     })
     await flushPromises()
 
-    // 1. 顶部固定原提问 + 固定精致根卡 + 绿条纯净上下文 + 抽屉内同款精致分身卡
+    // 1. 顶部固定原提问 + 固定精致根卡 + 零绿色技术横幅 + 抽屉内同款精致分身卡 + 点击根卡回跳原文
     expect(wrapper.get('[data-testid="branch-root-pin"]').text()).toContain('原提问 · 娃哥')
     expect(wrapper.get('[data-testid="branch-pinned-root-card"]').text()).toContain('首答卡')
-    expect(wrapper.get('[data-testid="branch-context-bar"]').text()).toContain('纯净上下文：仅含本分支 · 0 主聊闲聊')
+    expect(wrapper.find('[data-testid="branch-context-bar"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('纯净上下文')
+    expect(wrapper.text()).not.toContain('隔离态')
     expect(wrapper.findAllComponents(OrcaTwinMessageView).length).toBeGreaterThanOrEqual(1)
+    await wrapper.get('[data-testid="branch-root-pin"]').trigger('click')
+    expect(wrapper.emitted('locateRoot')).toEqual([[101]])
 
     // 2. 默认免 @ 自动续聊
     expect(wrapper.get('[data-testid="branch-auto-bar"]').text()).toContain('免重复 @，自动续聊 娃哥（分身）')
@@ -514,5 +520,77 @@ describe('chat-branch-v1 UI & SSE isolation', () => {
     await wrapper.findAll('button.im-quick-branch')[0]!.trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="chat-branch-drawer"]').exists()).toBe(true)
+
+    // 点击抽屉顶部根消息卡片回跳主聊原文并轻高亮
+    Element.prototype.scrollIntoView = vi.fn()
+    await wrapper.get('[data-testid="branch-root-pin"]').trigger('click')
+    await flushPromises()
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
+  })
+
+  it('普通分支乐观回复使用本地 ISO 时间戳，杜绝东八区 8 小时偏移（15:58 vs 07:59）', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-31T15:59:00+08:00'))
+    try {
+      const rootMsg: imApi.Message = {
+        seq: 6330,
+        senderId: 'wd',
+        author: '娃弟',
+        body: '服务端本地时间 15:58 的根消息',
+        replySeq: null,
+        quote: null,
+        fileName: null,
+        mediaType: null,
+        createdAt: '2026-12-31T15:58:00.123456',
+        revision: 0,
+        recalled: false,
+      }
+      vi.spyOn(imApi, 'threadMessages').mockResolvedValue({
+        rootMessage: rootMsg,
+        originQuestion: null,
+        messages: [],
+        hasMore: false,
+        threadSummary: {
+          rootSeq: 6330,
+          replyCount: 0,
+          participantNames: [],
+          boundTwinBotId: null,
+          boundTwinName: null,
+          boundAi: false,
+          generating: false,
+        },
+        aiAsks: [],
+      })
+      vi.spyOn(imApi, 'send').mockResolvedValue(6331)
+
+      wrapper = mount(ChatBranchDrawer, {
+        props: {
+          roomId: 'r1',
+          rootSeq: 6330,
+          me: 'wg',
+          people: [
+            { roomId: 'r1', memberId: 'wg', name: '娃哥', joinedSeq: 0, readSeq: 6330 },
+            { roomId: 'r1', memberId: 'wd', name: '娃弟', joinedSeq: 0, readSeq: 6330 },
+          ],
+          initialRootMessage: rootMsg,
+        },
+      })
+      await flushPromises()
+
+      expect(wrapper.get('.im-branch-root-time').text()).toBe('15:58')
+      await wrapper.get('textarea.im-branch-input').setValue('刚发的普通分支回复')
+      await wrapper.get('[data-testid="branch-send-btn"]').trigger('click')
+      await flushPromises()
+
+      const replyTime = wrapper.get('[data-branch-seq="6331"] .im-branch-time').text()
+      expect(replyTime).toBe('15:59')
+      expect(replyTime).not.toBe('07:59')
+      const summaryEmits = wrapper.emitted('summaryUpdated') ?? []
+      const lastSummary = summaryEmits[summaryEmits.length - 1]?.[1] as imApi.ThreadSummary | undefined
+      expect(lastSummary?.latestReplyAt).toMatch(/^2026-12-31T15:59:00/)
+      expect(lastSummary?.latestReplyAt).not.toContain('Z')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

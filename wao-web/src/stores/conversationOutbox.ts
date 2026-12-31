@@ -14,6 +14,7 @@ import {
 } from '@/api/conversations'
 import { toast } from '@/composables/toast'
 import { chatImageType } from '@/utils/chatImage'
+import { formatChatLocalIso } from '@/utils/chatMessageTime'
 import { useSessionStore } from './session'
 import { roomReadTarget, useConversations, type RoomReadTarget } from './conversations'
 
@@ -265,7 +266,7 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
         quoteMediaType: null,
         fileName: entry.fileName ?? null,
         mediaType: entry.mediaType ?? null,
-        createdAt: new Date(entry.queuedAt ?? Date.now()).toISOString(),
+        createdAt: formatChatLocalIso(entry.queuedAt ?? Date.now()),
         nonce: entry.draft.nonce,
       }
       try {

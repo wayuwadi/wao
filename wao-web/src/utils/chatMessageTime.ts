@@ -10,6 +10,34 @@ function pad2(value: number): string {
   return value < 10 ? '0' + value : String(value)
 }
 
+function pad3(value: number): string {
+  return value < 10 ? '00' + value : value < 100 ? '0' + value : String(value)
+}
+
+/**
+ * 按本机本地时区格式化为与服务端 LocalDateTime 同口径的 ISO 字符串（YYYY-MM-DDTHH:mm:ss.SSS，无 UTC `Z`），
+ * 避免乐观消息使用 `new Date().toISOString()` 写入 UTC 时间导致东八区出现 8 小时偏移。
+ */
+export function formatChatLocalIso(input: Date | number = new Date()): string {
+  const date = input instanceof Date ? input : new Date(input)
+  if (Number.isNaN(date.getTime())) return ''
+  return (
+    `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}` +
+    `T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}.${pad3(date.getMilliseconds())}`
+  )
+}
+
+/** 将任意 ISO 时间戳（无偏移 LocalDateTime / UTC Z / 带偏移量）按本机时区格式化为 YYYY-MM-DD HH:mm。 */
+export function formatChatDateTime(createdAt: string): string {
+  if (!createdAt) return ''
+  const ts = Date.parse(createdAt)
+  if (!Number.isFinite(ts)) {
+    return createdAt.slice(0, 16).replace('T', ' ')
+  }
+  const date = new Date(ts)
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+}
+
 /** 按本地日历 YYYY-MM-DD 构造当日 [00:00:00.000, 次日 00:00:00.000) 毫秒边界。 */
 export function localDayBoundsForIso(dayIso: string): LocalDayBounds {
   const parts = dayIso.split('-')
