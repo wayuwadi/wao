@@ -20,9 +20,28 @@ export function useNoteDiscoveries(member: () => string, ready: () => boolean, s
   const pendingCurrent = ref<Discovery | null | undefined>()
   const loadError = ref('')
   const supported = ref(true)
-  let generation = 0, request = 0, timer: ReturnType<typeof setInterval> | undefined, windowBlurred = false
+  let generation = 0, request = 0, timer: ReturnType<typeof setInterval> | undefined, windowBlurred = false, mounted = false
+  const isPageHidden = () =>
+    typeof document !== 'undefined' && (document.visibilityState === 'hidden' || document.hidden)
+  function stopTimer() {
+    if (timer !== undefined) {
+      clearInterval(timer)
+      timer = undefined
+    }
+  }
+  function startTimer() {
+    if (!mounted || timer !== undefined || isPageHidden() || windowBlurred || !supported.value) return
+    timer = setInterval(() => {
+      if (isPageHidden() || windowBlurred || !supported.value) {
+        stopTimer()
+        return
+      }
+      applyPending()
+      void refresh()
+    }, 60_000)
+  }
   async function refresh() {
-    if (!ready() || document.hidden || windowBlurred || !supported.value) return
+    if (!ready() || isPageHidden() || windowBlurred || !supported.value) return
     const mine = generation, sequence = ++request
     try {
       const result = await fetchDiscoveryCurrent()
@@ -36,18 +55,43 @@ export function useNoteDiscoveries(member: () => string, ready: () => boolean, s
       else pendingCurrent.value = next
     } catch (error) {
       if (mine !== generation || sequence !== request) return
-      if ([404, 410].includes(discoveryHttpStatus(error) ?? 0)) { supported.value = false; current.value = null }
+      if ([404, 410].includes(discoveryHttpStatus(error) ?? 0)) { supported.value = false; current.value = null; stopTimer() }
       else loadError.value = '顺手发现读取失败'
     }
   }
   function applyPending() {
     if (pendingCurrent.value !== undefined && safe()) { current.value = pendingCurrent.value; pendingCurrent.value = undefined }
   }
-  watch(member, () => { generation++; current.value = null; pendingCurrent.value = undefined; supported.value = true; void refresh() })
+  watch(member, () => { generation++; current.value = null; pendingCurrent.value = undefined; supported.value = true; void refresh(); startTimer() })
   watch(ready, value => { if (value) void refresh() })
-  function onWindowBlur() { windowBlurred = true }
-  function onWindowFocus() { windowBlurred = false; if (!document.hidden) void refresh() }
-  onMounted(() => { void refresh(); window.addEventListener('blur', onWindowBlur); window.addEventListener('focus', onWindowFocus); timer = setInterval(() => { if (document.hidden || windowBlurred) return; applyPending(); void refresh() }, 60_000) })
-  onBeforeUnmount(() => { generation++; window.removeEventListener('blur', onWindowBlur); window.removeEventListener('focus', onWindowFocus); if (timer) clearInterval(timer) })
+  function onWindowBlur() { windowBlurred = true; stopTimer() }
+  function onWindowFocus() { windowBlurred = false; if (!isPageHidden()) { applyPending(); void refresh(); startTimer() } }
+  function onVisibilityChange() {
+    if (isPageHidden()) {
+      stopTimer()
+      return
+    }
+    if (!windowBlurred) {
+      applyPending()
+      void refresh()
+      startTimer()
+    }
+  }
+  onMounted(() => {
+    mounted = true
+    void refresh()
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
+    startTimer()
+  })
+  onBeforeUnmount(() => {
+    mounted = false
+    generation++
+    window.removeEventListener('blur', onWindowBlur)
+    window.removeEventListener('focus', onWindowFocus)
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+    stopTimer()
+  })
   return { current, hidden, hide, pendingCurrent, loadError, supported, refresh, applyPending }
 }
