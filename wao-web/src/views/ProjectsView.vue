@@ -70,9 +70,14 @@ function armSuppressProjectClick() {
 }
 
 watch(showGroupDialog, async (open) => {
-  if (!open) return
+  if (!open) {
+    groupDialogError.value = ''
+    return
+  }
   await nextTick()
-  document.getElementById('project-group-name')?.focus()
+  const input = document.getElementById('project-group-name') as HTMLInputElement | null
+  input?.focus()
+  if (editingGroupId.value) input?.select()
 })
 
 watch(contextMenu, async (menu) => {
@@ -109,6 +114,17 @@ const filteredProjects = computed(() => {
 })
 const { pageCount: projectPageCount, visible: visibleProjects } = useClientPagination(filteredProjects, [q, sortBy], 10, { page: projectPage, ready: () => data.loadStates.projects === 'loaded' && layout.state.loaded })
 
+function cardProgress(projectId: string) {
+  const stat = projectCompletion(data.tasksByProject(projectId))
+  const percent = stat.total > 0 ? Math.round((stat.finished / stat.total) * 100) : 0
+  return {
+    total: stat.total,
+    finished: stat.finished,
+    percent,
+    allDone: stat.total > 0 && stat.open === 0,
+  }
+}
+
 const projGroups = computed(() => {
   const list = visibleProjects.value
   let groups: { id: string; label: string; dot: string; items: Project[]; hide?: boolean }[]
@@ -127,7 +143,10 @@ const projGroups = computed(() => {
     id: g.id, label: g.label, dot: g.dot,
     count: g.hide ? filteredProjects.value.length : projectGroups.value.find((group) => group.id === g.id)?.projectIds.filter((id) => filteredProjects.value.some((project) => project.id === id)).length ?? g.items.length,
     showHead: !g.hide,
-    items: g.items.map(decoProj),
+    items: g.items.map((project) => ({
+      ...decoProj(project),
+      taskProgress: cardProgress(project.id),
+    })),
   }))
 })
 
@@ -288,9 +307,13 @@ function toggleGroup(groupId: string) {
   layout.toggleGroup(groupId)
 }
 
+function closeGroupDialog() {
+  showGroupDialog.value = false
+  groupDialogError.value = ''
+}
 function closeContextMenu() { contextMenu.value = null }
 function onGlobalKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') { closeContextMenu(); showGroupDialog.value = false }
+  if (event.key === 'Escape') { closeContextMenu(); closeGroupDialog() }
 }
 onMounted(() => { document.addEventListener('pointerdown', closeContextMenu); document.addEventListener('keydown', onGlobalKeydown) })
 onBeforeUnmount(() => {
@@ -391,7 +414,7 @@ onBeforeUnmount(() => {
               {{ g.label }}<i class="ri-edit-line" aria-hidden="true"></i>
             </button>
             <span class="group-count wao-tabular">{{ g.count }}</span>
-            <span class="group-reorder-hint"><i class="ri-drag-move-2-line"></i>拖动排序</span>
+            <span class="group-reorder-hint" aria-hidden="true" title="拖动排序"><i class="ri-draggable"></i></span>
           </div>
           <div v-if="!collapsedGroups.includes(g.id)" class="card-grid" @dragover.prevent @drop.prevent="dropOnGroup($event, g.id)">
             <div v-for="p in g.items" :key="p.id" class="proj-card" :class="{ dragging: dragProjectId === p.id, 'card-drop-target': dragProjectId && dragProjectId !== p.id }" :draggable="layout.state.loaded"
@@ -412,6 +435,21 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div class="pc-goal">{{ p.goalShort }}</div>
+              <div class="pc-progress" :class="{ 'is-empty': !p.taskProgress.total, 'is-complete': p.taskProgress.allDone }">
+                <div
+                  class="pc-progress-track"
+                  role="progressbar"
+                  :aria-valuenow="p.taskProgress.percent"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  :aria-label="p.taskProgress.total ? `任务进度 ${p.taskProgress.finished}/${p.taskProgress.total}` : '暂无任务'"
+                >
+                  <span class="pc-progress-fill" :style="{ width: `${p.taskProgress.percent}%` }"></span>
+                </div>
+                <span class="pc-progress-text wao-tabular">
+                  {{ p.taskProgress.total ? `${p.taskProgress.finished}/${p.taskProgress.total}` : '暂无任务' }}
+                </span>
+              </div>
               <div class="pc-meta">
                 <span v-if="p.due" class="pc-m" :style="{ color: p.dueColor }"><i class="ri-calendar-line"></i>{{ p.dueStr }}</span>
                 <span class="spacer"></span>
@@ -457,15 +495,22 @@ onBeforeUnmount(() => {
       <button role="menuitem" @click="refreshProjectList(); closeContextMenu()"><i class="ri-refresh-line"></i>刷新项目列表</button>
     </div>
 
-    <div v-if="showGroupDialog" class="group-dialog-backdrop" @click.self="showGroupDialog = false">
+    <div
+      v-if="showGroupDialog"
+      class="group-dialog-backdrop"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="editingGroupId ? '重命名分组' : '新建分组'"
+      @click.self="closeGroupDialog"
+      @keydown.esc.stop.prevent="closeGroupDialog"
+    >
       <form class="group-dialog" @submit.prevent="saveGroup">
         <div class="dialog-icon"><i class="ri-folder-add-line"></i></div>
         <h2>{{ editingGroupId ? '重命名分组' : '新建分组' }}</h2>
-        <p>自定义分组只调整你的项目视图，不会修改项目所属领域或影响其他成员。</p>
         <label for="project-group-name">分组名称</label>
         <input id="project-group-name" v-model="newGroupName" autofocus maxlength="40" placeholder="例如：近期重点" @input="groupDialogError = ''" />
         <p v-if="groupDialogError" class="dialog-error" role="alert">{{ groupDialogError }}</p>
-        <div class="dialog-actions"><button type="button" class="dialog-cancel" @click="showGroupDialog = false">取消</button><button type="submit" class="dialog-save" :disabled="!newGroupName.trim() || !layout.state.loaded">{{ editingGroupId ? '保存名称' : '添加分组' }}</button></div>
+        <div class="dialog-actions"><button type="button" class="dialog-cancel" @click="closeGroupDialog">取消</button><button type="submit" class="dialog-save" :disabled="!newGroupName.trim() || !layout.state.loaded">{{ editingGroupId ? '保存名称' : '添加分组' }}</button></div>
       </form>
     </div>
     <div v-if="notice" class="project-notice" role="status"><i class="ri-information-line"></i>{{ notice }}<button aria-label="关闭" @click="notice = ''"><i class="ri-close-line"></i></button></div>
@@ -793,6 +838,42 @@ onBeforeUnmount(() => {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.pc-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+.pc-progress-track {
+  flex: 1;
+  min-width: 0;
+  height: 3px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  overflow: hidden;
+}
+.pc-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--wao-primary) 72%, var(--wao-bg-card));
+  transition: width 0.2s ease;
+}
+.pc-progress.is-complete .pc-progress-fill {
+  background: var(--wao-success);
+}
+.pc-progress-text {
+  flex-shrink: 0;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  line-height: 1;
+}
+.pc-progress.is-complete .pc-progress-text {
+  color: var(--wao-success);
+}
+.pc-progress.is-empty .pc-progress-text {
+  color: var(--wao-text-weak);
+}
 .pc-meta {
   display: flex;
   align-items: center;
@@ -891,15 +972,16 @@ onBeforeUnmount(() => {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-help);
-  font-weight: 400;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: var(--wao-text-weak);
   opacity: 0;
   transition: opacity .15s ease;
 }
-.group-head:hover .group-reorder-hint { opacity: 1; }
-.group-reorder-hint i { font-size: 13px; }
+.group-head:hover .group-reorder-hint,
+.group-head:focus-within .group-reorder-hint { opacity: 1; }
+.group-reorder-hint i { font-size: var(--wao-font-body); }
 .proj-card { position: relative; transition: transform .16s ease, border-color .16s ease, opacity .16s ease; }
 .proj-card[draggable='true'] { cursor: grab; }
 .proj-card:active { cursor: grabbing; }
@@ -959,8 +1041,10 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
   padding: 18px;
-  background: rgba(9, 12, 20, .56);
-  backdrop-filter: blur(3px);
+  background: rgba(15, 23, 42, 0.36);
+}
+:global([data-wao-theme='dark']) .group-dialog-backdrop {
+  background: rgba(2, 6, 23, 0.58);
 }
 .group-dialog {
   width: min(420px, 100%);
@@ -972,7 +1056,7 @@ onBeforeUnmount(() => {
   animation: waoPop .16s ease-out;
 }
 .dialog-icon { width: 39px; height: 39px; display: grid; place-items: center; border-radius: 11px; background: var(--wao-primary-tint); color: var(--wao-primary-text); font-size: 19px; }
-.group-dialog h2 { margin: 15px 0 5px; color: var(--wao-text); font-size: 18px; }
+.group-dialog h2 { margin: 14px 0 14px; color: var(--wao-text); font-size: 18px; }
 .group-dialog p { margin: 0 0 19px; color: var(--wao-text-weak); font-size: 12px; line-height: 1.6; }
 .group-dialog label { display: block; margin-bottom: 6px; color: var(--wao-text-2); font-size: 12px; font-weight: 600; }
 .group-dialog input { width: 100%; height: 39px; box-sizing: border-box; border: 1px solid var(--wao-line-control); border-radius: 8px; padding: 0 11px; background: var(--wao-bg-page); color: var(--wao-text); outline: none; font: inherit; font-size: 13px; }

@@ -122,17 +122,55 @@ watch(
 
 const displaySettings = ref<HTMLDetailsElement>()
 const displaySettingsTrigger = ref<HTMLElement>()
+const filterMenuWrap = ref<HTMLElement>()
+const filterMenuTrigger = ref<HTMLButtonElement>()
+const projectMoreWrap = ref<HTMLElement>()
+const projectMoreTrigger = ref<HTMLButtonElement>()
+const filterMenuOpen = ref(false)
 function closeDisplaySettings(restoreFocus = false) {
   if (!displaySettings.value?.open) return
   displaySettings.value.open = false
   if (restoreFocus) displaySettingsTrigger.value?.focus()
 }
-function dismissDisplaySettings(event: PointerEvent) {
-  if (event.target instanceof Node && !displaySettings.value?.contains(event.target)) closeDisplaySettings()
+function closeFilterMenu(restoreFocus = false) {
+  if (!filterMenuOpen.value) return
+  filterMenuOpen.value = false
+  if (restoreFocus) filterMenuTrigger.value?.focus()
 }
-onMounted(() => document.addEventListener('pointerdown', dismissDisplaySettings))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissDisplaySettings))
-watch([pid, projTab, pdTaskView], () => closeDisplaySettings())
+function closeProjectMenu(restoreFocus = false) {
+  if (!projectMenuOpen.value) return
+  projectMenuOpen.value = false
+  if (restoreFocus) projectMoreTrigger.value?.focus()
+}
+function dismissTopMenus(event: PointerEvent) {
+  if (!(event.target instanceof Node)) return
+  if (!displaySettings.value?.contains(event.target)) closeDisplaySettings()
+  if (!filterMenuWrap.value?.contains(event.target)) closeFilterMenu()
+  if (!projectMoreWrap.value?.contains(event.target)) closeProjectMenu()
+}
+function onGlobalMenuKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (filterMenuOpen.value) {
+    event.preventDefault()
+    closeFilterMenu(true)
+  } else if (projectMenuOpen.value) {
+    event.preventDefault()
+    closeProjectMenu(true)
+  }
+}
+onMounted(() => {
+  document.addEventListener('pointerdown', dismissTopMenus)
+  document.addEventListener('keydown', onGlobalMenuKeydown)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', dismissTopMenus)
+  document.removeEventListener('keydown', onGlobalMenuKeydown)
+})
+watch([pid, projTab, pdTaskView], () => {
+  closeDisplaySettings()
+  closeFilterMenu()
+  closeProjectMenu()
+})
 
 const settingsOpen = ref(false)
 const projectInfoOpen = ref(false)
@@ -276,8 +314,6 @@ function finishSelection() {
 const selectedTaskIds = ref<string[]>([])
 const aiBatchStarting = ref(false)
 const aiBatchMode = ref<'separate' | 'merge' | null>(null)
-const creatorFilterOpen = ref(false)
-const ownerFilterOpen = ref(false)
 /** 负责人筛选：同样按项目记在本地，「只看我的」刷新后还在。 */
 const ownerFilter = computed<string | null>({
   get: () => ui.ownerFilterOf(pid.value) || null,
@@ -957,9 +993,9 @@ watch(visibleTaskIds, (ids) => {
       <div class="phead-avs">
         <span v-for="(mv, i) in pd.memberAvs" :key="i" class="phead-av" :style="{ background: mv.color }">{{ mv.initial }}</span>
       </div>
-      <div class="project-more">
-        <button class="btn-icon" aria-label="项目更多操作" :aria-expanded="projectMenuOpen" @click="projectMenuOpen = !projectMenuOpen"><i class="ri-more-line"></i></button>
-        <div v-if="projectMenuOpen" class="project-more-menu" @keydown.esc="projectMenuOpen = false">
+      <div ref="projectMoreWrap" class="project-more">
+        <button ref="projectMoreTrigger" class="btn-icon" aria-label="项目更多操作" :aria-expanded="projectMenuOpen" @click="projectMenuOpen = !projectMenuOpen"><i class="ri-more-line"></i></button>
+        <div v-if="projectMenuOpen" class="project-more-menu" @keydown.esc.stop.prevent="closeProjectMenu(true)">
           <button @click="projectInfoOpen = !projectInfoOpen; projectMenuOpen = false"><i class="ri-information-line"></i>项目简介与周期</button>
           <button @click="settingsOpen = true; projectMenuOpen = false"><i class="ri-settings-3-line"></i>项目设置</button>
           <button @click="favorites.toggle('project', pid, pd.name); projectMenuOpen = false"><i class="ri-star-line"></i>{{ favorites.isFav('project', pid) ? '取消收藏' : '收藏到左侧菜单' }}</button>
@@ -982,43 +1018,88 @@ watch(visibleTaskIds, (ids) => {
         :error="subtaskDisplay.error.value"
         @update:show="setShowSubtasks" @update:show-done="showDone = $event" @expand="expandAllSubtasks" @collapse="collapseAllSubtasks" @retry="subtaskDisplay.retry" />
 
-      <div class="creator-filter">
+      <div ref="filterMenuWrap" class="task-filter-wrap">
         <button
-          class="creator-filter-btn"
-          :class="{ on: effectiveOwner }"
-          title="按负责人筛选；主任务或其中子任务派给了此人都算"
-          @click="ownerFilterOpen = !ownerFilterOpen; creatorFilterOpen = false"
+          ref="filterMenuTrigger"
+          type="button"
+          class="task-filter-btn"
+          :class="{ on: Boolean(effectiveOwner || effectiveCreator), open: filterMenuOpen }"
+          aria-haspopup="menu"
+          :aria-expanded="filterMenuOpen"
+          title="按负责人或创建人筛选任务"
+          @click="filterMenuOpen = !filterMenuOpen"
         >
-          <i class="ri-user-follow-line"></i>{{ activeOwnerName }}<i class="ri-arrow-down-s-line"></i>
+          <i class="ri-filter-3-line" aria-hidden="true"></i>
+          <span>筛选</span>
+          <span v-if="effectiveOwner || effectiveCreator" class="task-filter-badge wao-tabular">
+            {{ (effectiveOwner ? 1 : 0) + (effectiveCreator ? 1 : 0) }}
+          </span>
+          <i class="ri-arrow-down-s-line" aria-hidden="true"></i>
         </button>
-        <div v-if="ownerFilterOpen" class="creator-filter-menu">
-          <button :class="{ on: !effectiveOwner }" @click="ownerFilter = null; ownerFilterOpen = false">全部负责人</button>
-          <button
-            v-for="owner in ownerOptions"
-            :key="owner.id"
-            :class="{ on: effectiveOwner === owner.id }"
-            @click="ownerFilter = owner.id; ownerFilterOpen = false"
-          >{{ owner.name }}</button>
-        </div>
-      </div>
-      <div class="creator-filter">
-        <button
-          class="creator-filter-btn"
-          :class="{ on: creatorFilter }"
-          :disabled="!creatorOptions.length"
-          :title="creatorOptions.length ? '按创建人筛选任务' : '历史任务没有可靠的创建人记录'"
-          @click="creatorFilterOpen = !creatorFilterOpen; ownerFilterOpen = false"
+        <div
+          v-if="filterMenuOpen"
+          class="task-filter-popover"
+          role="menu"
+          aria-label="任务筛选"
+          @keydown.esc.stop.prevent="closeFilterMenu(true)"
         >
-          <i class="ri-user-search-line"></i>{{ activeCreatorName }}<i class="ri-arrow-down-s-line"></i>
-        </button>
-        <div v-if="creatorFilterOpen" class="creator-filter-menu">
-          <button :class="{ on: !creatorFilter }" @click="creatorFilter = null; creatorFilterOpen = false">全部创建人</button>
-          <button
-            v-for="creator in creatorOptions"
-            :key="creator.id"
-            :class="{ on: creatorFilter === creator.id }"
-            @click="creatorFilter = creator.id; creatorFilterOpen = false"
-          >{{ creator.name }}</button>
+          <div class="filter-section">
+            <div class="filter-section-title">负责人</div>
+            <button
+              type="button"
+              class="filter-opt"
+              :class="{ on: !effectiveOwner }"
+              role="menuitemradio"
+              :aria-checked="!effectiveOwner"
+              @click="ownerFilter = null"
+            >
+              <span>全部负责人</span>
+              <i v-if="!effectiveOwner" class="ri-check-line" aria-hidden="true"></i>
+            </button>
+            <button
+              v-for="owner in ownerOptions"
+              :key="owner.id"
+              type="button"
+              class="filter-opt"
+              :class="{ on: effectiveOwner === owner.id }"
+              role="menuitemradio"
+              :aria-checked="effectiveOwner === owner.id"
+              @click="ownerFilter = effectiveOwner === owner.id ? null : owner.id"
+            >
+              <span>{{ owner.name }}</span>
+              <i v-if="effectiveOwner === owner.id" class="ri-check-line" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div v-if="creatorOptions.length" class="filter-section">
+            <div class="filter-section-title">创建人</div>
+            <button
+              type="button"
+              class="filter-opt"
+              :class="{ on: !effectiveCreator }"
+              role="menuitemradio"
+              :aria-checked="!effectiveCreator"
+              @click="creatorFilter = null"
+            >
+              <span>全部创建人</span>
+              <i v-if="!effectiveCreator" class="ri-check-line" aria-hidden="true"></i>
+            </button>
+            <button
+              v-for="creator in creatorOptions"
+              :key="creator.id"
+              type="button"
+              class="filter-opt"
+              :class="{ on: effectiveCreator === creator.id }"
+              role="menuitemradio"
+              :aria-checked="effectiveCreator === creator.id"
+              @click="creatorFilter = effectiveCreator === creator.id ? null : creator.id"
+            >
+              <span>{{ creator.name }}</span>
+              <i v-if="effectiveCreator === creator.id" class="ri-check-line" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div v-if="effectiveOwner || effectiveCreator" class="filter-popover-foot">
+            <button type="button" class="filter-clear-link" @click="ownerFilter = null; creatorFilter = null; closeFilterMenu()">重置筛选</button>
+          </div>
         </div>
       </div>
       <button v-if="pdTaskView !== 'list' && !batchSelectionOpen && !selectedTaskIds.length" class="creator-filter-btn batch-selection-toggle" @click="batchSelectionOpen = true"><i class="ri-checkbox-multiple-line"></i>批量选择</button>
@@ -1033,7 +1114,6 @@ watch(visibleTaskIds, (ids) => {
             <div class="table-seg" role="group" aria-label="字段快捷配置"><button type="button" @click="saveColumns([...DEFAULT_PROJECT_TABLE_COLUMNS])">常用字段</button><button type="button" @click="saveColumns(PROJECT_TABLE_COLUMNS.map(column => column.key))">全部字段</button></div>
             <div class="column-choices" role="group" aria-label="表格可见字段"><label v-for="column in PROJECT_TABLE_COLUMNS" :key="column.key"><input type="checkbox" :checked="visibleColumnKeys.includes(column.key)" :disabled="column.key === 'title'" @change="toggleColumn(column.key)" />{{ column.label }}</label></div>
             <p v-if="taskPreferences.columnsError" role="alert">{{ taskPreferences.columnsError }}<button type="button" @click="taskPreferences.retryColumns()">重试同步字段</button></p>
-            <small v-else role="status">{{ taskPreferences.columnsState === 'loading' ? '' : taskPreferences.columnsState === 'saving' ? '正在同步字段…' : taskPreferences.columnsState === 'saved' ? '已同步到账号，其他设备打开时恢复' : '登录后可同步到其他设备' }}</small>
             <button type="button" class="width-reset" @click="columnWidths.set({})">恢复默认列宽</button>
             <span class="display-settings-label">表格分组方式</span>
             <div class="table-seg" role="group" aria-label="表格分组方式">
@@ -1052,12 +1132,21 @@ watch(visibleTaskIds, (ids) => {
         {{ ptasks.length ? '任务刷新失败，当前保留已读取的任务及未保存输入；以下数量和结果可能不是最新。' : '任务加载失败，暂时无法确认任务数量；输入仍保留。' }}{{ data.taskLoadError }}
         <button @click="data.hydrate()">重新加载任务</button>
       </div>
-      <div v-if="effectiveCreator || effectiveOwner || actionFilter !== 'all'" class="task-scope" role="status">
-        当前仅显示{{ effectiveOwner ? ` ${activeOwnerName} 负责的` : '' }}{{ effectiveCreator ? ` ${activeCreatorName} 创建的` : '' }}{{ activeActionLabel ? ` ${activeActionLabel}的` : '' }}任务
-        <template v-if="!tasksUnavailable"> · 筛选内未收尾 {{ filteredCompletion.open }}／共 {{ resultTasks.length }} 项任务（项目共 {{ ptasks.length }} 项；任务按全部子项判定收尾）</template>
-        <button v-if="actionFilter !== 'all'" @click="actionFilter = 'all'">清除快捷筛选</button>
-        <button v-if="effectiveOwner" @click="ownerFilter = null">查看全部负责人</button>
-        <button v-if="effectiveCreator" @click="creatorFilter = null">查看全部创建人</button>
+      <div v-if="effectiveCreator || effectiveOwner || actionFilter !== 'all'" class="active-filter-pills" role="status" aria-label="当前筛选">
+        <span v-if="effectiveOwner" class="filter-pill">
+          <span>负责人：{{ activeOwnerName }}</span>
+          <button type="button" class="filter-pill-x" aria-label="清除负责人筛选" @click="ownerFilter = null"><i class="ri-close-line" aria-hidden="true"></i></button>
+        </span>
+        <span v-if="effectiveCreator" class="filter-pill">
+          <span>创建人：{{ activeCreatorName }}</span>
+          <button type="button" class="filter-pill-x" aria-label="清除创建人筛选" @click="creatorFilter = null"><i class="ri-close-line" aria-hidden="true"></i></button>
+        </span>
+        <span v-if="actionFilter !== 'all'" class="filter-pill">
+          <span>{{ activeActionLabel }}</span>
+          <button type="button" class="filter-pill-x" aria-label="清除快捷筛选" @click="actionFilter = 'all'"><i class="ri-close-line" aria-hidden="true"></i></button>
+        </span>
+        <span v-if="!tasksUnavailable" class="filter-pill-summary wao-tabular">{{ filteredCompletion.open }}/{{ resultTasks.length }}</span>
+        <button type="button" class="filter-pills-clear" @click="clearTaskFilters()">清除</button>
       </div>
       <div v-if="hiddenFinishedOnly" class="task-scope" role="status">
         当前范围内 {{ doneTasks.length }} 项任务已收尾并收起；项目共 {{ ptasks.length }} 项任务。
@@ -2841,6 +2930,180 @@ watch(visibleTaskIds, (ids) => {
 .ptab:not(.on), .task-view-toolbar .seg-btn:not(.on) { color: var(--wao-text-3); }
 .task-view-toolbar .seg { flex-shrink: 0; }
 .task-view-toolbar .seg-btn { height: 28px; font-size: var(--wao-font-body); }
+.task-filter-wrap {
+  position: relative;
+}
+.task-filter-btn {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.task-filter-btn:hover,
+.task-filter-btn.open {
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
+}
+.task-filter-btn.on {
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
+  font-weight: 500;
+}
+.task-filter-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+  font-size: var(--wao-font-caption);
+  line-height: 16px;
+  text-align: center;
+}
+.task-filter-popover {
+  position: absolute;
+  z-index: 24;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 224px;
+  max-width: min(240px, calc(100vw - 32px));
+  max-height: 380px;
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-nav);
+  box-shadow: var(--wao-shadow-modal);
+}
+.filter-section + .filter-section {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--wao-divider);
+}
+.filter-section-title {
+  padding: 4px 8px 3px;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  color: var(--wao-text-3);
+}
+.filter-opt {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-body);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.filter-opt:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.filter-opt.on {
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+  font-weight: 600;
+}
+.filter-opt i {
+  font-size: var(--wao-font-body);
+  color: var(--wao-text-2);
+  flex-shrink: 0;
+}
+.filter-popover-foot {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--wao-divider);
+  display: flex;
+  justify-content: flex-end;
+}
+.filter-clear-link {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.filter-clear-link:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.active-filter-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+.filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1;
+}
+.filter-pill-x {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.filter-pill-x:hover {
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+}
+.filter-pill-x i {
+  font-size: var(--wao-font-help);
+}
+.filter-pill-summary {
+  margin-left: 2px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.filter-pills-clear {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.filter-pills-clear:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
 .task-view-toolbar .creator-filter-btn, .task-view-toolbar .table-toolbar-btn { height: 32px; white-space: nowrap; }
 .task-view-toolbar .project-search-bar { flex: 1 1 240px; max-width: 360px; min-width: 0; padding: 0; position: relative; }
 .task-view-toolbar .project-search-bar > i { position: absolute; left: 9px; color: var(--wao-text-3); pointer-events: none; }
@@ -2865,11 +3128,11 @@ watch(visibleTaskIds, (ids) => {
 @media (max-width: 760px) {
   .task-view-toolbar { gap: 8px; }
   .task-view-toolbar .project-search-bar { order: 2; flex-basis: 100%; max-width: none; }
-  .task-view-toolbar .creator-filter, .task-view-toolbar > .table-toolbar-btn, .task-view-toolbar > .batch-selection-toggle { order: 3; }
+  .task-view-toolbar .task-filter-wrap, .task-view-toolbar .creator-filter, .task-view-toolbar > .table-toolbar-btn, .task-view-toolbar > .batch-selection-toggle { order: 3; }
   .task-view-toolbar .project-display-settings { order: 4; }
   .task-view-toolbar .seg-btn { flex: 1; height: 32px; padding: 0 5px; gap: 4px; white-space: nowrap; }
-  .task-view-toolbar .creator-filter-btn, .task-view-toolbar .table-toolbar-btn, .project-display-settings summary { height: 36px; }
-  .task-view-toolbar .creator-filter-menu { max-width: calc(100vw - 32px); }
+  .task-view-toolbar .task-filter-btn, .task-view-toolbar .creator-filter-btn, .task-view-toolbar .table-toolbar-btn, .project-display-settings summary { height: 36px; }
+  .task-view-toolbar .task-filter-popover, .task-view-toolbar .creator-filter-menu { max-width: calc(100vw - 32px); }
 }
 
 .project-action-filters button { min-height: 30px; }
