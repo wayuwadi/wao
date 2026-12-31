@@ -10,7 +10,13 @@ import { useSessionStore } from '@/stores/session'
 import ConversationDailyArchiveSettings from '@/components/capabilities/ConversationDailyArchiveSettings.vue'
 import DirectPresencePill from './DirectPresencePill.vue'
 import TypingIndicatorDots from './TypingIndicatorDots.vue'
-import { fetchWeReadPeerReading, type WeReadPeerReading } from '@/api/weread'
+import {
+  fetchWeReadPeerReading,
+  getCachedWeReadPeerReading,
+  setCachedWeReadPeerReading,
+  type WeReadPeerReading,
+  type WeReadPeerReadingBook,
+} from '@/api/weread'
 import {
   createNativeTypingPoller,
   createTypingSender,
@@ -693,13 +699,19 @@ watch(
       peerReading.value = null
       return
     }
+    const cached = getCachedWeReadPeerReading(peerId)
+    if (cached) {
+      peerReading.value = cached.data
+      if (cached.fresh) return
+    }
     if (!visible && peerReading.value) return
     const req = ++peerReadingReq
     try {
       const res = await fetchWeReadPeerReading(peerId)
+      setCachedWeReadPeerReading(peerId, res)
       if (req === peerReadingReq) peerReading.value = res
     } catch {
-      if (req === peerReadingReq) peerReading.value = null
+      if (req === peerReadingReq && !cached) peerReading.value = null
     }
   },
   { immediate: true },
@@ -5421,6 +5433,26 @@ function prefillUpgradeReminder() {
     })
   }
 }
+function openWeReadStudy() {
+  void router.push('/reading')
+}
+function prefillPeerReadingChat(book: WeReadPeerReadingBook) {
+  const cleanTitle = (book.title || '').trim()
+  if (!cleanTitle) return
+  const text = `看你在读《${cleanTitle}》，这本怎么样？`
+  if (formatted.value) {
+    rich.value?.insert(text)
+    rich.value?.focus()
+  } else {
+    draft.value = draft.value ? `${draft.value}\n${text}` : text
+    void nextTick(() => {
+      const el = editor.value
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(draft.value.length, draft.value.length)
+    })
+  }
+}
 function toggle(seq: number) {
   if (selected.value.includes(seq)) {
     selected.value = selected.value.filter((k) => k !== seq)
@@ -7055,6 +7087,8 @@ onBeforeUnmount(() => {
           :peer-reading="peerReading"
           :typing-text="headerTypingText"
           @prefill-upgrade="prefillUpgradeReminder"
+          @open-study="openWeReadStudy"
+          @prefill-reading-chat="prefillPeerReadingChat"
         />
       </div>
       <div v-if="peer && !isSelfChat" class="im-direct-statuses">

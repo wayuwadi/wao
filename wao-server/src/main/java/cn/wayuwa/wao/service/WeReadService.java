@@ -409,7 +409,10 @@ public class WeReadService {
                 latestPublic.title(),
                 latestPublic.author(),
                 latestPublic.progress(),
-                formatEpochDateTime(latestPublic.readUpdateTime())
+                formatEpochDateTime(latestPublic.readUpdateTime()),
+                latestPublic.bookId(),
+                normalizeCoverUrl(latestPublic.cover()),
+                normalizeReaderUrl(latestPublic.readerLink())
         ));
     }
 

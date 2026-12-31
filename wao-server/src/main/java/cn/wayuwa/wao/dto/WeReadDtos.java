@@ -115,7 +115,10 @@ public final class WeReadDtos {
             String title,
             String author,
             int progress,
-            String updatedAt) {}
+            String updatedAt,
+            String bookId,
+            String cover,
+            String readerLink) {}
 
     public record WeReadPeerReadingDto(
             boolean visible,

@@ -115,6 +115,9 @@ export interface WeReadPeerReadingBook {
   author: string
   progress: number
   updatedAt: string
+  bookId?: string | null
+  cover?: string | null
+  readerLink?: string | null
 }
 
 export interface WeReadPeerReading {
@@ -179,6 +182,107 @@ export async function importToWeRead(
       sourceId,
     }),
   )
+}
+
+export const PEER_READING_CACHE_TTL_MS = 5 * 60 * 1000
+export const PEER_READING_CACHE_MAX_ENTRIES = 20
+
+interface PeerReadingCacheEntry {
+  data: WeReadPeerReading
+  cachedAt: number
+}
+
+const peerReadingCache = new Map<string, PeerReadingCacheEntry>()
+
+export function getCachedWeReadPeerReading(
+  memberId: string,
+  now = Date.now(),
+): { data: WeReadPeerReading; fresh: boolean } | null {
+  const key = (memberId || '').trim()
+  if (!key) return null
+  const entry = peerReadingCache.get(key)
+  if (!entry) return null
+  // 命中时刷新 LRU 位置，保持最近访问的私聊对象留在有界缓存中
+  peerReadingCache.delete(key)
+  peerReadingCache.set(key, entry)
+  return {
+    data: entry.data,
+    fresh: now - entry.cachedAt < PEER_READING_CACHE_TTL_MS,
+  }
+}
+
+export function setCachedWeReadPeerReading(
+  memberId: string,
+  data: WeReadPeerReading,
+  now = Date.now(),
+): void {
+  const key = (memberId || '').trim()
+  if (!key) return
+  if (peerReadingCache.has(key)) {
+    peerReadingCache.delete(key)
+  }
+  peerReadingCache.set(key, { data, cachedAt: now })
+  while (peerReadingCache.size > PEER_READING_CACHE_MAX_ENTRIES) {
+    const oldestKey = peerReadingCache.keys().next().value
+    if (oldestKey === undefined) break
+    peerReadingCache.delete(oldestKey)
+  }
+}
+
+export function clearWeReadPeerReadingCache(): void {
+  peerReadingCache.clear()
+}
+
+export function getWeReadPeerReadingCacheSize(): number {
+  return peerReadingCache.size
+}
+
+/** 将后端返回的 `yyyy-MM-dd HH:mm` 或 ISO 阅读更新时间格式化为自然相对描述。 */
+export function formatWeReadRelativeUpdatedAt(raw?: string | null, now: Date = new Date()): string {
+  const trimmed = (raw || '').trim()
+  if (!trimmed) return ''
+  let parsed: Date | null = null
+  const localMatch = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed)
+  if (localMatch) {
+    const year = Number(localMatch[1])
+    const month = Number(localMatch[2]) - 1
+    const day = Number(localMatch[3])
+    const hour = Number(localMatch[4])
+    const minute = Number(localMatch[5])
+    const second = Number(localMatch[6] ?? 0)
+    const candidate = new Date(year, month, day, hour, minute, second)
+    if (!Number.isNaN(candidate.getTime())) parsed = candidate
+  } else {
+    const candidate = new Date(trimmed)
+    if (!Number.isNaN(candidate.getTime())) parsed = candidate
+  }
+  if (!parsed) return trimmed
+
+  const diffMs = now.getTime() - parsed.getTime()
+  if (diffMs < 0) {
+    return `${parsed.getMonth() + 1}月${parsed.getDate()}日`
+  }
+  const mins = Math.floor(diffMs / 60000)
+  if (mins < 5) return '刚刚读过'
+  if (mins < 60) return `${mins} 分钟前`
+  if (
+    parsed.getFullYear() === now.getFullYear()
+    && parsed.getMonth() === now.getMonth()
+    && parsed.getDate() === now.getDate()
+  ) {
+    return `${Math.floor(mins / 60)} 小时前`
+  }
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (
+    parsed.getFullYear() === yesterday.getFullYear()
+    && parsed.getMonth() === yesterday.getMonth()
+    && parsed.getDate() === yesterday.getDate()
+  ) {
+    return `昨天 ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
+  }
+  return `${parsed.getMonth() + 1}月${parsed.getDate()}日`
 }
 
 export async function fetchWeReadPeerReading(memberId: string): Promise<WeReadPeerReading> {
