@@ -4,10 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import cn.wayuwa.wao.domain.DocPresenceEntity;
@@ -17,9 +20,20 @@ import cn.wayuwa.wao.dto.DocPresenceDto;
 import cn.wayuwa.wao.dto.DocPresenceRequest;
 import cn.wayuwa.wao.mapper.DocPresenceMapper;
 import cn.wayuwa.wao.mapper.MemberMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class DocPresenceServiceTest {
+
+    @BeforeAll
+    static void initializeMapperMetadata() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, DocPresenceEntity.class);
+        TableInfoHelper.initTableInfo(assistant, MemberEntity.class);
+    }
 
     private final DocPresenceMapper presenceMapper = mock(DocPresenceMapper.class);
     private final MemberMapper memberMapper = mock(MemberMapper.class);
@@ -57,7 +71,7 @@ class DocPresenceServiceTest {
         when(knowledge.getDocRevision("d1")).thenReturn(4);
         when(presenceMapper.selectById(any())).thenReturn(null);
         when(presenceMapper.selectList(any())).thenReturn(List.of(presence("m2", 3, now), presence("m1", 1, now)));
-        when(memberMapper.selectBatchIds(any())).thenReturn(List.of(member("m2", "娃弟")));
+        when(memberMapper.selectList(any())).thenReturn(List.of(member("m2", "娃弟")));
 
         DocPresenceDto dto = service.heartbeat("d1", "m1", new DocPresenceRequest(1, true, 4), now);
 
@@ -65,6 +79,38 @@ class DocPresenceServiceTest {
         assertThat(dto.peers().get(0).id()).isEqualTo("m2");
         assertThat(dto.peers().get(0).name()).isEqualTo("娃弟");
         assertThat(dto.peers().get(0).line()).isEqualTo(3);
+        verify(memberMapper, times(1)).selectList(any());
+        verify(memberMapper, never()).selectBatchIds(any());
+    }
+
+    @Test
+    void heartbeatSkipsMemberQueryWhenOnlySelfIsPresent() {
+        when(knowledge.getDocRevision("d1")).thenReturn(4);
+        when(presenceMapper.selectById(any())).thenReturn(null);
+        when(presenceMapper.selectList(any())).thenReturn(List.of(presence("m1", 1, now)));
+
+        DocPresenceDto dto = service.heartbeat("d1", "m1", new DocPresenceRequest(1, true, 4), now);
+
+        assertThat(dto.peers()).isEmpty();
+        verifyNoInteractions(memberMapper);
+    }
+
+    @Test
+    void heartbeatChunksMemberQueriesOverFiveHundredPeers() {
+        when(knowledge.getDocRevision("d1")).thenReturn(4);
+        when(presenceMapper.selectById(any())).thenReturn(null);
+        List<DocPresenceEntity> rows = new ArrayList<>();
+        for (int i = 0; i < 501; i++) {
+            rows.add(presence("peer_" + i, i, now));
+        }
+        when(presenceMapper.selectList(any())).thenReturn(rows);
+        when(memberMapper.selectList(any())).thenReturn(List.of());
+
+        DocPresenceDto dto = service.heartbeat("d1", "m1", new DocPresenceRequest(1, true, 4), now);
+
+        assertThat(dto.peers()).hasSize(501);
+        verify(memberMapper, times(2)).selectList(any());
+        verify(memberMapper, never()).selectBatchIds(any());
     }
 
     @Test
