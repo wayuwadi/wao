@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { useTheme } from '@/composables/theme'
@@ -31,12 +31,45 @@ const working = ref(false)
 const saving = ref(false)
 const restart = ref(false)
 const uploadInput = ref<HTMLInputElement>()
+const chooseTrigger = ref<HTMLButtonElement>()
+const titleInput = ref<HTMLInputElement>()
 const draft = ref<Draft>()
+let pollTimer: number | undefined
 
 const canRecognize = computed(() => !working.value && !saving.value && !!(file.value || draft.value))
 const hasPreview = computed(() => !!scene.value && !!previewUrl.value)
 const sourceUrl = computed(() => photoUrl.value ||
   (draft.value ? `/api/reference-images/${draft.value.referenceId}/raw` : ''))
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || saving.value) return
+  event.preventDefault()
+  emit('close')
+}
+
+function clearPollTimer() {
+  if (pollTimer !== undefined) {
+    window.clearTimeout(pollTimer)
+    pollTimer = undefined
+  }
+}
+
+function waitPoll(signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    clearPollTimer()
+    const done = () => {
+      clearPollTimer()
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    if (signal.aborted) {
+      resolve()
+      return
+    }
+    signal.addEventListener('abort', done, { once: true })
+    pollTimer = window.setTimeout(done, 2000)
+  })
+}
 
 function remember(value?: Draft) {
   draft.value = value
@@ -114,7 +147,7 @@ async function recognize() {
     remember({ ...current, runId: job.id })
     while (job.status === 'queued' || job.status === 'running') {
       status.value = job.status === 'queued' ? '等待本机 Codex 处理…' : '正在识别内容并分析分区和连线…'
-      await new Promise((resolve) => window.setTimeout(resolve, 2000))
+      await waitPoll(signal)
       signal.throwIfAborted()
       job = await fetchDrawingPhoto(job.id, signal)
     }
@@ -162,8 +195,23 @@ async function save() {
   }
 }
 
-onMounted(restoreJob)
+watch(hasPreview, async (ready) => {
+  if (!ready) return
+  await nextTick()
+  titleInput.value?.focus()
+})
+
+onMounted(async () => {
+  window.addEventListener('keydown', onKeydown)
+  restoreJob()
+  await nextTick()
+  if (hasPreview.value) titleInput.value?.focus()
+  else chooseTrigger.value?.focus()
+})
+
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  clearPollTimer()
   requests.abort()
   if (photoUrl.value) URL.revokeObjectURL(photoUrl.value)
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
@@ -173,25 +221,33 @@ onBeforeUnmount(() => {
 <template>
   <SettingsDialogShell
     title="拍照转草图"
-    icon="ri-camera-line"
-    :width="hasPreview ? '1120px' : '640px'"
+    :width="hasPreview ? '1120px' : '600px'"
     :theme="effective"
     height="auto"
+    appearance="compact"
     :close-disabled="saving"
     @close="emit('close')"
   >
     <div class="photo-body">
-      <div v-if="!hasPreview" class="choose">
-        <p>上传白板或手绘图，识别后生成可编辑的框、文字和连线。上传的照片会保存在你的参考图中。</p>
-        <WaoButton variant="secondary" :disabled="working || saving" @click="uploadInput?.click()">
-          <i class="ri-image-add-line" aria-hidden="true"></i>
-          {{ file || draft ? '换一张照片' : '选择照片' }}
-        </WaoButton>
-        <p>JPG、PNG 或 WebP，最大 10 MB</p>
-      </div>
+      <button
+        v-if="!hasPreview"
+        ref="chooseTrigger"
+        type="button"
+        class="choose-surface"
+        autofocus
+        :disabled="working || saving"
+        @click="uploadInput?.click()"
+      >
+        <i class="ri-image-add-line" aria-hidden="true"></i>
+        <strong>{{ file || draft ? '换一张照片' : '选择白板或手绘照片' }}</strong>
+        <span>JPG / PNG / WebP，最大 10 MB</span>
+      </button>
       <input ref="uploadInput" type="file" accept=".jpg,.jpeg,.png,.webp" hidden @change="selectPhoto" />
       <div v-if="hasPreview" class="preview-controls">
-        <label>草图名称 <input v-model="title" maxlength="128" :disabled="saving" /></label>
+        <label>
+          <span>草图名称</span>
+          <input ref="titleInput" v-model="title" maxlength="128" :disabled="saving" />
+        </label>
         <WaoButton variant="secondary" @click="zoomed = !zoomed">
           {{ zoomed ? '适应窗口' : '放大查看' }}
         </WaoButton>
@@ -203,14 +259,16 @@ onBeforeUnmount(() => {
         </figure>
         <figure v-if="previewUrl">
           <figcaption>草图预览{{ uncertainties.length ? ` · ${uncertainties.length} 处待核对` : '' }}</figcaption>
-          <div class="preview-frame" :class="{ zoomed }" tabindex="0"><img :src="previewUrl" alt="识别生成的可编辑草图预览" /></div>
+          <div class="preview-frame" :class="{ zoomed }" tabindex="0">
+            <img :src="previewUrl" alt="识别生成的可编辑草图预览" />
+          </div>
         </figure>
       </div>
-      <details v-if="uncertainties.length">
-        <summary>查看待核对内容</summary>
+      <details v-if="uncertainties.length" class="photo-uncertainties">
+        <summary>查看待核对内容（{{ uncertainties.length }}）</summary>
         <ul><li v-for="(item, index) in uncertainties" :key="index">{{ item }}</li></ul>
       </details>
-      <p v-if="status" role="status">{{ status }}</p>
+      <p v-if="status" class="photo-status" role="status">{{ status }}</p>
       <p v-if="error" class="photo-error" role="alert">{{ error }}</p>
     </div>
     <template #footer>
@@ -232,40 +290,148 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.photo-body { display: grid; gap: var(--wao-space-2); padding: var(--wao-space-3); }
-.photo-body p { margin: 0; color: var(--wao-text-2); }
-.photo-body .photo-error { color: var(--wao-danger); }
-.choose { display: grid; justify-items: start; gap: var(--wao-space-2); }
-.preview-controls, .photo-actions { display: flex; align-items: center; gap: var(--wao-space-1); flex-wrap: wrap; }
-.preview-controls label { display: flex; align-items: center; gap: var(--wao-space-1); flex: 1; }
+.photo-body {
+  display: grid;
+  gap: var(--wao-space-2);
+  padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-3);
+}
+.photo-body p {
+  margin: 0;
+}
+.photo-status {
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+}
+.photo-error {
+  color: var(--wao-danger-strong);
+  font-size: var(--wao-font-help);
+}
+.choose-surface {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wao-space-1);
+  width: 100%;
+  min-height: 156px;
+  padding: var(--wao-space-3);
+  border: 1px dashed var(--wao-line-strong);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.choose-surface:hover:not(:disabled) {
+  border-color: var(--wao-text-3);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.choose-surface:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+.choose-surface:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.choose-surface i {
+  font-size: var(--wao-font-stat);
+  color: var(--wao-text-2);
+}
+.choose-surface strong {
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+.choose-surface span {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.preview-controls,
+.photo-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  flex-wrap: wrap;
+}
+.preview-controls label {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  flex: 1;
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text-2);
+}
 .preview-controls input {
   min-width: 0;
   flex: 1;
-  min-height: 40px;
+  min-height: var(--wao-control-height);
   padding: 0 var(--wao-space-1);
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text);
   font: inherit;
+  font-size: var(--wao-font-body);
 }
-.photo-actions { justify-content: flex-end; }
-.previews { display: grid; gap: var(--wao-space-2); min-width: 0; }
-.previews.has-both { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); }
-figure { margin: 0; min-width: 0; }
-figcaption { margin-bottom: var(--wao-space-1); color: var(--wao-text-2); }
+.preview-controls input:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+.photo-actions {
+  justify-content: flex-end;
+}
+.previews {
+  display: grid;
+  gap: var(--wao-space-2);
+  min-width: 0;
+}
+.previews.has-both {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+}
+figure {
+  margin: 0;
+  min-width: 0;
+}
+figcaption {
+  margin-bottom: var(--wao-space-1);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text-2);
+}
 .preview-frame {
   overflow: auto;
   max-height: min(48dvh, 540px);
-  border: 1px solid var(--wao-divider);
+  border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
 }
-img { display: block; width: 100%; max-height: min(48dvh, 540px); object-fit: contain; }
-.zoomed img { width: auto; max-height: none; }
-summary { cursor: pointer; }
-ul { margin-bottom: 0; }
+img {
+  display: block;
+  width: 100%;
+  max-height: min(48dvh, 540px);
+  object-fit: contain;
+}
+.zoomed img {
+  width: auto;
+  max-height: none;
+}
+.photo-uncertainties {
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+}
+summary {
+  cursor: pointer;
+}
+ul {
+  margin-bottom: 0;
+}
 @media (max-width: 650px) {
-  .previews.has-both { grid-template-columns: minmax(0, 1fr); }
+  .previews.has-both {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>
