@@ -16,6 +16,9 @@ describe('飞书调用统计', () => {
     expect(wrapper.text()).toContain('12 次出站尝试')
     expect(wrapper.text()).toContain('100.0%')
     expect(wrapper.text()).toContain('不含飞书登录、Webhook 和其他应用')
+    for (const jargon of ['兜底', '事件回调', '共享冷却', '轮询']) {
+      expect(wrapper.text()).not.toContain(jargon)
+    }
     fetchUsage.mockRejectedValueOnce(new Error('连接中断'))
     await wrapper.get('button').trigger('click')
     await flushPromises()

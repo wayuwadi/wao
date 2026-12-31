@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -304,6 +306,16 @@ describe('VoiceAnalysisCards', () => {
     expect(todoBtns[1]!.text()).toContain('已转待办')
     await todoBtns[0]!.trigger('click')
     expect(wrapper.emitted('convertTodo')?.[0]?.[0]).toMatchObject({ id: 'a1' })
+  })
+
+  it('reveals unconverted todo button on row hover/focus-within with touch fallback and zero heavy paint hints', () => {
+    const src = readFileSync(resolve(__dirname, '../components/voice/VoiceAnalysisCards.vue'), 'utf8')
+    expect(src).toContain('.todo-convert-btn:not(.converted)')
+    expect(src).toContain('.action-row:hover .todo-convert-btn:not(.converted)')
+    expect(src).toContain('.action-row:focus-within .todo-convert-btn:not(.converted)')
+    expect(src).toMatch(/@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)/)
+    expect(src).not.toMatch(/backdrop-filter:(?!\s*none\b)/i)
+    expect(src).not.toContain('will-change:')
   })
 })
 

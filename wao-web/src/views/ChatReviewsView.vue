@@ -41,8 +41,8 @@ const feishuSyncRetired = ref(true)
 const POLL_MS = 5_000
 const ACTIVE_STAGES: ChatReviewStage[] = ['WAITING', 'SYNCING', 'VERIFYING', 'ANALYZING']
 const STEPS: Array<{ stage: Exclude<ChatReviewStage, 'FAILED'>; label: string; hint: string }> = [
-  { stage: 'WAITING', label: '等待执行', hint: '已入队，等待后台编排' },
-  { stage: 'SYNCING', label: '同步聊天', hint: '按天幂等更新群聊归档' },
+  { stage: 'WAITING', label: '等待执行', hint: '已排队，等待开始处理' },
+  { stage: 'SYNCING', label: '同步聊天', hint: '按天更新群聊记录' },
   { stage: 'VERIFYING', label: '核对资料', hint: '只保留两位指定发言人' },
   { stage: 'ANALYZING', label: 'AI 分析', hint: '核验四段报告与真实引用' },
   { stage: 'SUCCEEDED', label: '报告已保存', hint: '双方可查看并回到原文' },
@@ -356,7 +356,7 @@ async function enqueue(payload: { startDate: string; endDate: string; focus?: st
     const result = await createChatReview(payload)
     autoOpenRunId.value = selectedDetail.value ? '' : result.runId
     await acceptRun(result.runId)
-    toast('复盘已入队，页面会持续更新', 'ri-time-line')
+    toast('复盘已提交，页面会持续更新', 'ri-time-line')
   } catch (cause) {
     submitError.value = messageOf(cause, '复盘提交失败')
     // 可能是另一台设备抢先创建了运行，立即重读服务端状态。
@@ -384,7 +384,7 @@ async function runAgain(run: ChatReviewRunSummary) {
     const result = await rerunChatReview(run.id)
     autoOpenRunId.value = selectedDetail.value ? '' : result.runId
     await acceptRun(result.runId)
-    toast('已按报告快照重新入队', 'ri-refresh-line')
+    toast('已按原条件重新开始复盘', 'ri-refresh-line')
   } catch (cause) {
     submitError.value = messageOf(cause, '重新运行失败')
     await loadOverview(false)
@@ -725,7 +725,7 @@ onBeforeUnmount(() => {
         @click="retry(activeRun)"
       >
         <i :class="retryingId ? 'ri-loader-4-line spin' : 'ri-refresh-line'"></i>
-        {{ retryingId ? '重新入队中…' : '重试整个日期范围' }}
+        {{ retryingId ? '正在重试…' : '重试整个日期范围' }}
       </button>
     </section>
 
@@ -815,7 +815,7 @@ onBeforeUnmount(() => {
               <b>{{
                 selectedDetail.failedDate ? `${selectedDetail.failedDate} 处理失败` : '本次复盘失败'
               }}</b>
-              <p>{{ selectedDetail.error || '服务端没有返回更多错误信息' }}</p>
+              <p>{{ selectedDetail.error || '暂时没有更多错误信息' }}</p>
             </div>
             <button
               type="button"

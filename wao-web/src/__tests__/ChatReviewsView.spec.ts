@@ -197,4 +197,16 @@ describe('ChatReviewsView', () => {
     expect(wrapper.text()).toContain('报告字段不完整')
     expect(wrapper.find('.copy-button').exists()).toBe(false)
   })
+
+  it('运行进度步骤使用自然用户语言，不暴露工程实现术语', async () => {
+    const running = summary('run-active', 'SYNCING')
+    vi.mocked(fetchChatReviews).mockResolvedValue({ activeRun: running, history: [] })
+    const wrapper = await mountView()
+
+    expect(wrapper.text()).toContain('按天更新群聊记录')
+    expect(wrapper.text()).toContain('已排队，等待开始处理')
+    for (const jargon of ['幂等', '后台编排', '已入队', '报告快照']) {
+      expect(wrapper.text()).not.toContain(jargon)
+    }
+  })
 })
