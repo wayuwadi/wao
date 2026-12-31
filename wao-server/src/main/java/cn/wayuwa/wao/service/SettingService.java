@@ -3,12 +3,15 @@ package cn.wayuwa.wao.service;
 import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import cn.wayuwa.wao.common.VaultCryptoService;
 import cn.wayuwa.wao.domain.SystemSettingEntity;
 import cn.wayuwa.wao.mapper.SystemSettingMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -98,6 +101,7 @@ public class SettingService {
     /** 这些键的值加密存储、对外脱敏。 */
     private static final Set<String> SECRET_KEYS = Set.of(FEISHU_WEBHOOK_URL, CHAT_SYNC_APP_SECRET,
             QUICK_COLLECT_VERIFY_TOKEN, QUICK_COLLECT_ENCRYPT_KEY);
+    static final int CHUNK_SIZE = 500;
     private static final String ENC_PREFIX = "enc:";
 
     private final SystemSettingMapper mapper;
@@ -140,9 +144,21 @@ public class SettingService {
     @Transactional(readOnly = true)
     public Map<String, String> getAll(Set<String> keys) {
         Map<String, String> values = new LinkedHashMap<>();
+        if (keys == null || keys.isEmpty()) {
+            return values;
+        }
         for (String key : keys) values.put(key, null);
-        for (SystemSettingEntity setting : mapper.selectBatchIds(keys)) {
-            values.put(setting.getCfgKey(), decode(setting.getCfgValue()));
+        List<String> queryKeys = keys.stream().filter(Objects::nonNull).toList();
+        if (queryKeys.isEmpty()) {
+            return values;
+        }
+        for (int from = 0; from < queryKeys.size(); from += CHUNK_SIZE) {
+            List<String> chunk = queryKeys.subList(from, Math.min(from + CHUNK_SIZE, queryKeys.size()));
+            for (SystemSettingEntity setting : mapper.selectList(new LambdaQueryWrapper<SystemSettingEntity>()
+                    .select(SystemSettingEntity::getCfgKey, SystemSettingEntity::getCfgValue)
+                    .in(SystemSettingEntity::getCfgKey, chunk))) {
+                values.put(setting.getCfgKey(), decode(setting.getCfgValue()));
+            }
         }
         return values;
     }

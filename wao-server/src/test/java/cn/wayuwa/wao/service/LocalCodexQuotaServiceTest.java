@@ -6,12 +6,23 @@ import static org.mockito.ArgumentMatchers.any;
 import cn.wayuwa.wao.domain.SystemSettingEntity;
 import cn.wayuwa.wao.dto.*;
 import cn.wayuwa.wao.mapper.SystemSettingMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.List;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class LocalCodexQuotaServiceTest {
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, SystemSettingEntity.class);
+    }
     private final ObjectMapper json = new ObjectMapper();
     private final SystemSettingMapper settings = mock(SystemSettingMapper.class);
     private final QuotaRefreshNotificationService notifications = mock(QuotaRefreshNotificationService.class);
@@ -112,5 +123,27 @@ class LocalCodexQuotaServiceTest {
         assertThat(service.merge(List.of()).get(0).fresh()).isFalse();
         when(settings.selectList(any())).thenReturn(List.of(row("windows1", -120, false, 42)));
         assertThat(service.merge(List.of()).get(0).fresh()).isFalse();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void mergeUsesMinimalColumnProjectionAndPreservesResult() throws Exception {
+        var service = new LocalCodexQuotaService(settings, json, notifications, false, "unused", "cloud");
+        when(settings.selectList(any())).thenReturn(List.of(row("windows1", 15, false, 36)));
+
+        var accounts = service.merge(List.of());
+        assertThat(accounts).singleElement().satisfies(account -> {
+            assertThat(account.accountEmail()).isEqualTo("user@example.com");
+            assertThat(account.runnerNames()).containsExactly("windows1");
+            assertThat(account.limits().get(0).windows().get(0).usedPercent()).isEqualTo(36);
+            assertThat(account.fresh()).isTrue();
+        });
+
+        ArgumentCaptor<LambdaQueryWrapper<SystemSettingEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(settings).selectList(captor.capture());
+        String sqlSelect = captor.getValue().getSqlSelect();
+        assertThat(sqlSelect).isEqualTo("cfg_value");
+        assertThat(List.of(sqlSelect.split(","))).doesNotContain("cfg_key", "updated_at");
     }
 }

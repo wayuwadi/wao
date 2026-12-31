@@ -9,7 +9,7 @@ import cn.wayuwa.wao.dto.NotificationSettingsDto.SystemPolicy;
 import cn.wayuwa.wao.feishu.FeishuWebhookNotifier;
 import cn.wayuwa.wao.mapper.SystemSettingMapper;
 import cn.wayuwa.wao.mapper.QuotaRefreshNotificationStateMapper;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
@@ -86,7 +86,9 @@ public class CodexMembershipService {
     @Transactional
     public void sendDueReminders(LocalDate today) {
         if (!policy.allows(SystemPolicy::automation)) return;
-        for (SystemSettingEntity entity : settings.selectList(new QueryWrapper<SystemSettingEntity>().likeRight("cfg_key", PREFIX))) {
+        for (SystemSettingEntity entity : settings.selectList(new LambdaQueryWrapper<SystemSettingEntity>()
+                .select(SystemSettingEntity::getCfgValue)
+                .likeRight(SystemSettingEntity::getCfgKey, PREFIX))) {
             Membership membership = read(entity.getCfgValue());
             if (membership.proExpiresAt() == null) continue;
             LocalDate expiry = LocalDate.parse(membership.proExpiresAt());

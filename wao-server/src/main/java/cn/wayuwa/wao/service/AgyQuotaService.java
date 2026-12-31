@@ -7,7 +7,7 @@ import cn.wayuwa.wao.dto.AgyQuotaBucketDto;
 import cn.wayuwa.wao.dto.AgyQuotaGroupDto;
 import cn.wayuwa.wao.dto.AgyQuotaReport;
 import cn.wayuwa.wao.mapper.SystemSettingMapper;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
@@ -126,7 +126,9 @@ public class AgyQuotaService {
     public List<AgyQuotaAccountDto> listAccounts() {
         refresh();
         var candidates = new ArrayList<AgyQuotaAccountDto>();
-        for (var row : settings.selectList(new QueryWrapper<SystemSettingEntity>().likeRight("cfg_key", PREFIX))) {
+        for (var row : settings.selectList(new LambdaQueryWrapper<SystemSettingEntity>()
+                .select(SystemSettingEntity::getCfgValue)
+                .likeRight(SystemSettingEntity::getCfgKey, PREFIX))) {
             Snapshot snapshot = decode(row.getCfgValue());
             if (snapshot == null || snapshot.report() == null || snapshot.observedAt() == null) continue;
             AgyQuotaReport report;
