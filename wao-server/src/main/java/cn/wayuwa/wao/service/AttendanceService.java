@@ -74,12 +74,12 @@ public class AttendanceService {
         if (request.enabled() && !StringUtils.hasText(vaultId)) throw new BadRequestException("请选择保存 Moka 密码的密码本条目");
         if (request.enabled() && !StringUtils.hasText(vault.revealSecret(vaultId, memberId))) throw new BadRequestException("所选密码本条目还没有密码");
         AttendanceConnectorEntity value=connectors.selectById(memberId); LocalDateTime now=LocalDateTime.now(ZONE);
-        if (value==null) { value=new AttendanceConnectorEntity(); value.setMemberId(memberId); value.setProvider("MOKA"); value.setCreatedAt(now); }
+        boolean inserting=value==null;
+        if (inserting) { value=new AttendanceConnectorEntity(); value.setMemberId(memberId); value.setProvider("MOKA"); value.setCreatedAt(now); }
         boolean changed=!java.util.Objects.equals(value.getUsername(),username)||!java.util.Objects.equals(value.getVaultItemId(),vaultId);
         value.setUsername(username); value.setVaultItemId(vaultId); value.setEnabled(request.enabled()); value.setUpdatedAt(now);
         if (changed) { value.setSessionCiphertext(null); value.setSessionNonce(null); value.setRemoteEmployeeId(null); }
         value.setStatus(request.enabled()?"READY":"DISABLED"); value.setLastError(null);
-        boolean inserting=connectors.selectById(memberId)==null;
         if (inserting) connectors.insert(value); else connectors.updateById(value);
         if (changed&&!inserting) { connectors.resetHistoryBackfill(memberId,now); value.setHistorySyncedFrom(null); }
         return configDto(value);
@@ -161,7 +161,17 @@ public class AttendanceService {
     }
 
     /** 定时同步入口使用的已启用成员列表。 */
-    public List<String> enabledMembers() { return connectors.selectList(new LambdaQueryWrapper<AttendanceConnectorEntity>().eq(AttendanceConnectorEntity::getEnabled,true)).stream().filter(this::automaticSyncAllowed).map(AttendanceConnectorEntity::getMemberId).toList(); }
+    public List<String> enabledMembers() {
+        return connectors.selectList(new LambdaQueryWrapper<AttendanceConnectorEntity>()
+                        .select(AttendanceConnectorEntity::getMemberId,
+                                AttendanceConnectorEntity::getEnabled,
+                                AttendanceConnectorEntity::getStatus)
+                        .eq(AttendanceConnectorEntity::getEnabled, true))
+                .stream()
+                .filter(this::automaticSyncAllowed)
+                .map(AttendanceConnectorEntity::getMemberId)
+                .toList();
+    }
 
     /** 每次在分布式租约保护下向前补齐一个自然月，直至覆盖包含本月在内的近十二个月。 */
     public void backfillNextPeriod(String memberId, LocalDate today) {
