@@ -1,6 +1,6 @@
 import { toRaw } from 'vue'
 import type { Backlink, Doc, KnowledgeBase, Task } from '@/types'
-import { buildWikiBacklinkIndex, extractWaoLinksFromDoc } from '@/utils/wikiBacklinks'
+import { buildWikiBacklinkIndex, getCachedWaoLinksFromDoc } from '@/utils/wikiBacklinks'
 
 export type KnowledgeGraphNodeType = 'doc' | 'note' | 'task'
 export type KnowledgeGraphScope = 'global' | 'local'
@@ -339,7 +339,7 @@ export function buildKnowledgeGraph(input: BuildKnowledgeGraphInput): KnowledgeG
 
     // 2c) 兼容指向未在当前任务/文档列表中加载的 wao:// 引用（仅当目标已存在时上方已覆盖，此处补充 task 兜底）
     if (doc.content?.markdown?.includes('wao://')) {
-      const parsed = extractWaoLinksFromDoc(doc)
+      const parsed = getCachedWaoLinksFromDoc(doc)
       for (const link of parsed) {
         if (link.type === 'task') {
           const linkedTask = taskMetaById.get(link.id)

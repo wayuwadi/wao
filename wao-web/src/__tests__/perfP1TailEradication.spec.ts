@@ -34,6 +34,7 @@ import { mergeServerList, sameJson } from '@/utils/mergeServerList'
 import { resolvedRichContent, editorBlockImages } from '@/utils/richDoc'
 import { repairFilePathLinks } from '@/components/ui/editorLink'
 import { bindPageVisibilityPause } from '@/utils/pageVisibilityPause'
+import { getCachedWaoLinksFromDoc, extractWaoLinksFromDoc } from '@/utils/wikiBacklinks'
 import { useNow } from '@/composables/now'
 import { useWaterRestReminder } from '@/stores/waterRestReminder'
 import WaterRestReminderHost from '@/components/overlays/WaterRestReminderHost.vue'
@@ -381,5 +382,76 @@ describe('P0/P1 性能拔根回归测试', () => {
     expect(layoutSrc).not.toContain('preloadThumbUrls')
     expect(layoutSrc).not.toMatch(/setTimeout\([\s\S]{0,120}ensureDocsLoaded\(\)/)
     expect(layoutSrc).not.toMatch(/setTimeout\([\s\S]{0,120}refreshImages\(\)/)
+  })
+
+  it('Step-2 wikiBacklinks 按 doc.id 缓存跨外壳命中，且非空无 wao:// 文档 O(1) 短路不访问 document', () => {
+    let documentReads = 0
+    const nonLinkDoc = {
+      ...makeRichDoc('wl-plain', '普通文档正文不含双链', 5, true),
+      content: {
+        version: 1 as const,
+        markdown: '普通文档正文不含双链',
+        get document(): RichDocNode {
+          documentReads++
+          throw new Error('不应访问非 wao:// 文档的深层 document 树')
+        },
+      },
+    }
+    expect(extractWaoLinksFromDoc(nonLinkDoc)).toEqual([])
+    expect(getCachedWaoLinksFromDoc(nonLinkDoc)).toEqual([])
+    expect(documentReads).toBe(0)
+
+    let linkedDocReads = 0
+    const makeVersionedLinkedDoc = (rev: number, target: string): Doc => ({
+      ...makeRichDoc('wl-cached', `引用 [目标](wao://doc/${target})`, rev, true),
+      updated: `2026-12-31T08:0${rev}:00Z`,
+      content: {
+        version: 1,
+        markdown: `引用 [目标](wao://doc/${target})`,
+        get document(): RichDocNode | null {
+          linkedDocReads++
+          return null
+        },
+      },
+    })
+    const firstLinks = getCachedWaoLinksFromDoc(makeVersionedLinkedDoc(1, 'd-100'))
+    expect(firstLinks).toHaveLength(1)
+    expect(firstLinks[0]).toMatchObject({ type: 'doc', id: 'd-100' })
+    const readsAfterFirst = linkedDocReads
+
+    // 后端重新 JSON 反序列化出全新 Doc/content 对象壳，但 id/rev/updated/markdownLen 一致 -> 命中 Map 缓存
+    const clonedShellLinks = getCachedWaoLinksFromDoc(makeVersionedLinkedDoc(1, 'd-100'))
+    expect(clonedShellLinks).toBe(firstLinks)
+    expect(linkedDocReads).toBe(readsAfterFirst)
+
+    // 修订版本变化 -> 缓存失效并重新提取
+    const updatedLinks = getCachedWaoLinksFromDoc(makeVersionedLinkedDoc(2, 'd-200'))
+    expect(updatedLinks).not.toBe(firstLinks)
+    expect(updatedLinks[0]).toMatchObject({ type: 'doc', id: 'd-200' })
+  })
+
+  it('Step-2 静态守卫：图谱复用双链缓存、GlobalSearch 去 DOMParser、Notes/KbDetail/DesktopPet 守卫齐备', () => {
+    const readSrc = (rel: string) => readFileSync(resolve(__dirname, '..', rel), 'utf8')
+
+    const graphSrc = readSrc('utils/knowledgeGraph.ts')
+    expect(graphSrc).toContain('getCachedWaoLinksFromDoc')
+    expect(graphSrc).not.toContain('extractWaoLinksFromDoc')
+
+    const searchSrc = readSrc('components/overlays/GlobalSearch.vue')
+    expect(searchSrc).not.toContain('documentSearchText')
+    expect(searchSrc).toContain('if (!q.value.trim()) return []')
+    expect(searchSrc).toContain('stripMarkdownForSearch')
+
+    const notesSrc = readSrc('views/NotesView.vue')
+    expect(notesSrc).toContain('workflowWindowBlurred')
+    expect(notesSrc).toContain("window.addEventListener('blur', onWorkflowBlur)")
+    expect(notesSrc).toContain("window.removeEventListener('blur', onWorkflowBlur)")
+
+    const kbSrc = readSrc('views/KbDetailView.vue')
+    expect(kbSrc).toContain('richHeadings(toRaw(doc.value.content))')
+
+    const petSrc = readSrc('views/DesktopPetView.vue')
+    expect(petSrc).toContain('fetchSharedChatMessages(chatCursor)')
+    expect(petSrc).toContain('() => null')
   })
 })

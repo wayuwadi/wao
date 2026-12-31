@@ -32,7 +32,7 @@ import { isColoredKnowledgeIcon } from '@/utils/knowledgeIcons'
  * 默认打开就能写（ADR-015）；阅读模式只关闭同一编辑器的输入，不重建正文。
  * 输入停顿即自动保存，右上角显示保存状态与此刻同在这篇文档里的人（ADR-017）。
  */
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
 import { useWeReadStore } from '@/stores/weread'
@@ -685,7 +685,7 @@ function openBacklink(item: WikiBacklinkItem) {
 }
 
 /** 目录展示一至三级标题；旧文档标题没有层级时按二级处理。 */
-const storedHeadings = computed(() => doc.value ? richHeadings(doc.value.content) : [])
+const storedHeadings = computed(() => doc.value ? richHeadings(toRaw(doc.value.content)) : [])
 const { activeIndex: activeToc, progress: readingProgress, renderedHeadings, onScroll: onDocScroll, goTo: goToHeading, toTop: backToTop } = useDocumentOutline(scrollEl, () => [docId.value, storedHeadings.value])
 // Once mounted, use the actual editor headings: setext, quotes and nested blocks share one order with scrolling.
 function tocGo(index: number) { goToHeading(index); if (isMobile.value) closeOutline() }

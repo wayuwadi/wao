@@ -5,7 +5,7 @@ import { storeToRefs } from 'pinia'
 import { useSearchDocumentsStore } from '@/stores/searchDocuments'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { fileDisplayName } from '@/utils/files'
-import { contentHit, documentSearchText } from '@/utils/contentSearch'
+import { contentHit } from '@/utils/contentSearch'
 import { useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
 import { useUiStore } from '@/stores/ui'
@@ -225,14 +225,28 @@ function close() {
   ui.closeSearch()
 }
 
-const taskEntries = computed(() =>
-  data.tasks.flatMap((task) => {
+function stripMarkdownForSearch(raw: string): string {
+  if (!raw) return ''
+  return raw
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/```[^\n]*\n?|```/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/^\s{0,3}(?:#{1,6}|>+)\s*/gm, ' ')
+    .replace(/[*_~`]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+const taskEntries = computed(() => {
+  if (!q.value.trim()) return []
+  return data.tasks.flatMap((task) => {
     const project = data.projectById(task.project)?.name || '收集箱'
     return [
       {
         key: `task:${task.id}`,
         title: task.title,
-        body: documentSearchText({ blocks: [{ p: task.desc || '' }] }),
+        body: stripMarkdownForSearch(task.desc || ''),
         taskId: task.id,
         subId: undefined as string | undefined,
         summary: task.status,
@@ -245,7 +259,7 @@ const taskEntries = computed(() =>
         .map((sub) => ({
           key: `sub:${task.id}:${sub.id}`,
           title: sub.text,
-          body: documentSearchText({ blocks: [{ p: sub.desc || '' }] }),
+          body: stripMarkdownForSearch(sub.desc || ''),
           taskId: task.id,
           subId: sub.id,
           summary: task.title,
@@ -254,8 +268,8 @@ const taskEntries = computed(() =>
           icon: 'ri-node-tree',
         })),
     ]
-  }),
-)
+  })
+})
 
 function matchesVoiceRecordings(query: string) {
   const kw = query.trim().toLowerCase()

@@ -4,11 +4,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DesktopPetView from '@/views/DesktopPetView.vue'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
-const api = vi.hoisted(() => ({ account: vi.fn(), messages: vi.fn(), tasks: vi.fn(), poll: async () => {} }))
+const api = vi.hoisted(() => ({
+ account: vi.fn(),
+ messages: vi.fn(),
+ tasks: vi.fn(),
+ poll: async () => {},
+ allowHidden: undefined as (() => boolean) | undefined,
+ blurDelay: undefined as (() => number | null) | undefined,
+}))
 vi.mock('@/api/auth', () => ({ getSession: api.account }))
 vi.mock('@/api/chat', () => ({ fetchSharedChatMessages: api.messages }))
 vi.mock('@/api/board', () => ({ fetchTasks: api.tasks }))
-vi.mock('@/composables/visibilityPolling', () => ({ createVisibilityPoller: (poll: () => Promise<void>) => { api.poll = poll; return { start: vi.fn(), stop: vi.fn() } } }))
+vi.mock('@/composables/visibilityPolling', () => ({
+ createVisibilityPoller: (
+  poll: () => Promise<void>,
+  _delay: () => number,
+  _target?: Document,
+  allowHidden?: () => boolean,
+  blurDelay?: () => number | null,
+ ) => {
+  api.poll = poll
+  api.allowHidden = allowHidden
+  api.blurDelay = blurDelay
+  return { start: vi.fn(), stop: vi.fn() }
+ },
+}))
 let member = 0
 beforeEach(() => {
  setActivePinia(createPinia())
@@ -77,6 +97,35 @@ describe('桌面宠物任务提示失效处理', () => {
   expect(api.tasks).toHaveBeenCalledTimes(2)
   expect(wrapper.find('.pet-login').exists()).toBe(false)
   expect(useSessionStore().userId).toBe(`desktop-other-${member}`)
+  wrapper.unmount()
+ })
+ it('已读消息后使用 after 游标增量拉取，不越过未读，400 失效自动回退全量，并开启失焦暂停', async () => {
+  const wrapper = render()
+  expect(api.allowHidden?.()).toBe(false)
+  expect(api.blurDelay?.()).toBeNull()
+
+  api.messages.mockResolvedValueOnce([
+   { id: 'm1', read: true },
+   { id: 'm2', read: true },
+  ])
+  await api.poll(); await flushPromises()
+  expect(api.messages).toHaveBeenLastCalledWith()
+
+  // 下一轮携带最后已读消息 m2；若返回含未读 m4，游标应停在 m3，不越过 m4
+  api.messages.mockResolvedValueOnce([
+   { id: 'm3', read: true },
+   { id: 'm4', read: false },
+  ])
+  await api.poll(); await flushPromises()
+  expect(api.messages).toHaveBeenLastCalledWith('m2')
+
+  // 游标 m3 触发 400 失效时自动清零并无参回退全量重拉
+  api.messages
+   .mockRejectedValueOnce({ response: { status: 400 } })
+   .mockResolvedValueOnce([{ id: 'm4', read: true }])
+  await api.poll(); await flushPromises()
+  expect(api.messages).toHaveBeenNthCalledWith(3, 'm3')
+  expect(api.messages).toHaveBeenNthCalledWith(4)
   wrapper.unmount()
  })
 })
