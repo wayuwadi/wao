@@ -17,11 +17,23 @@ import cn.wayuwa.wao.dto.CodexQuotaWindowDto;
 import cn.wayuwa.wao.dto.RunnerCodexQuotaReport;
 import cn.wayuwa.wao.mapper.AiRunnerNodeMapper;
 import cn.wayuwa.wao.mapper.CodexRunnerQuotaMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class CodexQuotaServiceTest {
+
+    @BeforeAll
+    static void initializeMapperMetadata() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, CodexRunnerQuotaEntity.class);
+        TableInfoHelper.initTableInfo(assistant, AiRunnerNodeEntity.class);
+    }
 
     private final CodexRunnerQuotaMapper quotaMapper = mock(CodexRunnerQuotaMapper.class);
     private final AiRunnerNodeMapper runnerMapper = mock(AiRunnerNodeMapper.class);
@@ -60,8 +72,8 @@ class CodexQuotaServiceTest {
         LocalDateTime now = LocalDateTime.now();
         CodexRunnerQuotaEntity older = entity("rn-win", now.minusMinutes(4), report("wage@example.com", 60));
         CodexRunnerQuotaEntity latest = entity("rn-linux", now.minusMinutes(1), report("WAGE@example.com", 62));
-        when(quotaMapper.selectList(null)).thenReturn(List.of(older, latest));
-        when(runnerMapper.selectList(null)).thenReturn(List.of(
+        when(quotaMapper.selectList(any())).thenReturn(List.of(older, latest));
+        when(runnerMapper.selectList(any())).thenReturn(List.of(
                 runner("rn-win", "Windows 工作电脑", now.minusSeconds(30)),
                 runner("rn-linux", "Linux 主节点", now.minusSeconds(20))));
 
@@ -73,6 +85,22 @@ class CodexQuotaServiceTest {
             assertThat(account.limits().get(0).windows().get(0).usedPercent()).isEqualTo(62);
             assertThat(account.fresh()).isTrue();
         });
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Wrapper<CodexRunnerQuotaEntity>> quotaQuery = ArgumentCaptor.forClass(Wrapper.class);
+        verify(quotaMapper).selectList(quotaQuery.capture());
+        assertThat(quotaQuery.getValue()).isNotNull();
+        assertThat(quotaQuery.getValue().getSqlSelect())
+                .contains("runner_id", "account_email", "snapshot_json", "last_success_at")
+                .doesNotContain("error_message", "last_checked_at", "plan");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Wrapper<AiRunnerNodeEntity>> runnerQuery = ArgumentCaptor.forClass(Wrapper.class);
+        verify(runnerMapper).selectList(runnerQuery.capture());
+        assertThat(runnerQuery.getValue()).isNotNull();
+        assertThat(runnerQuery.getValue().getSqlSelect())
+                .contains("id", "name", "last_seen_at")
+                .doesNotContain("log_tail", "token_hash", "engines", "platform");
     }
 
     @Test

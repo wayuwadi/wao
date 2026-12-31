@@ -40,12 +40,25 @@ public class IdeaResearchService {
         run.setPromptText(prompt(idea));LocalDateTime now=now();run.setCreatedAt(now);run.setUpdatedAt(now);runs.insert(run);return dto(run);
     }
 
-    public List<IdeaDto.ResearchRun> list(String ideaId){requireIdea(ideaId);return runs.selectList(new LambdaQueryWrapper<IdeaResearchRunEntity>().eq(IdeaResearchRunEntity::getIdeaId,ideaId).orderByDesc(IdeaResearchRunEntity::getCreatedAt)).stream().map(this::dto).toList();}
+    public List<IdeaDto.ResearchRun> list(String ideaId){
+        requireIdeaExists(ideaId);
+        return runs.selectList(new LambdaQueryWrapper<IdeaResearchRunEntity>()
+                .select(IdeaResearchRunEntity::getId,IdeaResearchRunEntity::getStatus,
+                        IdeaResearchRunEntity::getErrorText,IdeaResearchRunEntity::getDocId,
+                        IdeaResearchRunEntity::getMemberId,IdeaResearchRunEntity::getCreatedAt,
+                        IdeaResearchRunEntity::getFinishedAt)
+                .eq(IdeaResearchRunEntity::getIdeaId,ideaId)
+                .orderByDesc(IdeaResearchRunEntity::getCreatedAt)).stream().map(this::dto).toList();
+    }
 
     /** 普通页面问答优先领取；其空闲时 Runner 从同一安全协议领取调研。 */
     @Transactional
     public AiAssistantClaimDto claim(String runnerId,AiRunAccountDto account){
-        for(IdeaResearchRunEntity candidate:runs.selectList(new LambdaQueryWrapper<IdeaResearchRunEntity>().eq(IdeaResearchRunEntity::getStatus,"QUEUED").orderByAsc(IdeaResearchRunEntity::getCreatedAt).last("LIMIT 8"))){
+        for(IdeaResearchRunEntity candidate:runs.selectList(new LambdaQueryWrapper<IdeaResearchRunEntity>()
+                .select(IdeaResearchRunEntity::getId)
+                .eq(IdeaResearchRunEntity::getStatus,"QUEUED")
+                .orderByAsc(IdeaResearchRunEntity::getCreatedAt)
+                .last("LIMIT 8"))){
             String token=UUID.randomUUID().toString().replace("-","");
             if(runs.claim(candidate.getId(),runnerId,token)!=1)continue;
             IdeaResearchRunEntity claimed=runs.selectById(candidate.getId());
@@ -74,7 +87,18 @@ public class IdeaResearchService {
     @Transactional
     public void expireStale(){runs.expireStale();}
 
-    public boolean exists(String runId){return runs.selectById(runId)!=null;}
+    public boolean exists(String runId){
+        if(!StringUtils.hasText(runId))return false;
+        Long count=runs.selectCount(new LambdaQueryWrapper<IdeaResearchRunEntity>().eq(IdeaResearchRunEntity::getId,runId));
+        return count!=null&&count>0;
+    }
+    private void requireIdeaExists(String id){
+        IdeaEntity e=ideas.selectOne(new LambdaQueryWrapper<IdeaEntity>()
+                .select(IdeaEntity::getId)
+                .eq(IdeaEntity::getId,id)
+                .last("LIMIT 1"));
+        if(e==null)throw new NotFoundException("点子不存在："+id);
+    }
     private IdeaEntity requireIdea(String id){IdeaEntity e=ideas.selectById(id);if(e==null)throw new NotFoundException("点子不存在："+id);return e;}
     private IdeaDto.ResearchRun dto(IdeaResearchRunEntity e){return new IdeaDto.ResearchRun(e.getId(),e.getStatus(),e.getErrorText(),e.getDocId(),e.getMemberId(),text(e.getCreatedAt()),text(e.getFinishedAt()));}
     private static String prompt(IdeaEntity i){return """

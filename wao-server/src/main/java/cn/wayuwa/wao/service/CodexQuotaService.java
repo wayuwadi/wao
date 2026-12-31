@@ -18,6 +18,7 @@ import cn.wayuwa.wao.dto.CodexQuotaWindowDto;
 import cn.wayuwa.wao.dto.RunnerCodexQuotaReport;
 import cn.wayuwa.wao.mapper.AiRunnerNodeMapper;
 import cn.wayuwa.wao.mapper.CodexRunnerQuotaMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
@@ -87,12 +88,25 @@ public class CodexQuotaService {
 
     /** 首页按账号合并多台电脑的最近真实快照，并标明来源电脑与新鲜度。 */
     public List<CodexQuotaAccountDto> listAccounts() {
-        List<CodexRunnerQuotaEntity> snapshots = quotaMapper.selectList(null).stream()
+        List<CodexRunnerQuotaEntity> snapshots = quotaMapper.selectList(
+                        new LambdaQueryWrapper<CodexRunnerQuotaEntity>()
+                                .select(CodexRunnerQuotaEntity::getRunnerId,
+                                        CodexRunnerQuotaEntity::getAccountEmail,
+                                        CodexRunnerQuotaEntity::getSnapshotJson,
+                                        CodexRunnerQuotaEntity::getLastSuccessAt)
+                                .isNotNull(CodexRunnerQuotaEntity::getSnapshotJson)
+                                .isNotNull(CodexRunnerQuotaEntity::getLastSuccessAt)).stream()
                 .filter(item -> StringUtils.hasText(item.getSnapshotJson()) && item.getLastSuccessAt() != null)
                 .toList();
         if (snapshots.isEmpty()) return local.merge(List.of());
         Map<String, AiRunnerNodeEntity> runners = new LinkedHashMap<>();
-        for (AiRunnerNodeEntity runner : runnerMapper.selectList(null)) runners.put(runner.getId(), runner);
+        for (AiRunnerNodeEntity runner : runnerMapper.selectList(
+                new LambdaQueryWrapper<AiRunnerNodeEntity>()
+                        .select(AiRunnerNodeEntity::getId,
+                                AiRunnerNodeEntity::getName,
+                                AiRunnerNodeEntity::getLastSeenAt))) {
+            runners.put(runner.getId(), runner);
+        }
 
         Map<String, List<CodexRunnerQuotaEntity>> grouped = new LinkedHashMap<>();
         snapshots.stream()
