@@ -1746,6 +1746,54 @@ final class FixtureProtocol: URLProtocol {
             demoRhythmMeditateAt = at
             demoRhythmMeditateCount += 1
             return (200, ["lastMeditateAt": at, "todayCount": demoRhythmMeditateCount] as Object)
+        case ("GET", "/api/conversations/chat/media/state"):
+            return (200, [
+                "roomId": "chat",
+                "participants": [
+                    [
+                        "memberId": "peer",
+                        "sessionId": "mac-peer-01",
+                        "cameraOn": true,
+                        "screenOn": true,
+                        "audioOn": true,
+                        "watching": false,
+                        "updatedAt": Int64(1_798_620_190_000)
+                    ] as Object
+                ],
+                "iceServers": [] as [Object],
+                "signalCursor": 12,
+                "transportMode": "livekit",
+                "callId": "call-active-screen-02",
+                "startedAt": Int64(1_798_620_087_000)
+            ] as Object)
+        case ("POST", "/api/conversations/chat/media/presence"):
+            return (200, [
+                "roomId": "chat",
+                "participants": [
+                    [
+                        "memberId": "peer",
+                        "sessionId": "mac-peer-01",
+                        "cameraOn": true,
+                        "screenOn": true,
+                        "audioOn": true,
+                        "watching": false,
+                        "updatedAt": Int64(1_798_620_192_000)
+                    ] as Object
+                ],
+                "iceServers": [] as [Object],
+                "signalCursor": 13,
+                "transportMode": "livekit",
+                "callId": "call-active-screen-02",
+                "startedAt": Int64(1_798_620_087_000)
+            ] as Object)
+        case ("POST", "/api/conversations/chat/media/livekit-token"):
+            return (200, [
+                "url": "wss://wao.wayuwa.cn/livekit-rtc",
+                "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkZW1vIn0.fixture-sig",
+                "roomName": "wao-dm-chat",
+                "identity": "demo",
+                "expiresAt": Int64(1_798_623_600_000)
+            ] as Object)
         case ("GET", "/api/conversations/presence"):
             return (200, ["mode": "FULL", "revision": "rev-1"])
         case ("POST", "/api/conversations/presence"):

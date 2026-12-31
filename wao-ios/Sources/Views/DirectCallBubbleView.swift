@@ -78,6 +78,7 @@ struct DirectCallBubbleView: View {
     let mine: Bool
     var isHighlighted: Bool = false
     var referenceDate: Date? = nil
+    var onTapActive: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -121,6 +122,12 @@ struct DirectCallBubbleView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(record.accessibilityLabel(now: referenceDate ?? DirectCallClock.now()))
         .accessibilityIdentifier("directCallBubble-\(seq)")
+        .contentShape(bubbleShape)
+        .onTapGesture {
+            if record.status == .active {
+                onTapActive?()
+            }
+        }
     }
 
     @ViewBuilder

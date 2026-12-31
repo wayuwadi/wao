@@ -44,10 +44,10 @@ struct DirectCallRecordTests {
         let activeNow = Date(timeIntervalSince1970: Double(baseStartMs + 192_000) / 1000.0) // +03:12
 
         // State 1: active × (video, audio, screen)
-        let activeCases: [(mode: String, expectedMode: DirectCallMode, symbol: String, bubble: String, preview: String)] = [
-            ("video", .video, "video", "视频通话中 03:12", "[视频通话中]"),
-            ("audio", .audio, "phone", "语音通话中 03:12", "[语音通话中]"),
-            ("screen", .screen, "display", "共享屏幕中 03:12", "[共享屏幕中]")
+        let activeCases: [(mode: String, expectedMode: DirectCallMode, symbol: String, bubble: String, subtitle: String, preview: String)] = [
+            ("video", .video, "video", "视频通话中 03:12", "点击一键加入通话", "[视频通话中]"),
+            ("audio", .audio, "phone", "语音通话中 03:12", "点击一键加入通话", "[语音通话中]"),
+            ("screen", .screen, "display", "共享屏幕中 03:12", "点击进入看屏与语音", "[共享屏幕中]")
         ]
         for item in activeCases {
             let json = """
@@ -67,7 +67,7 @@ struct DirectCallRecordTests {
             #expect(record.mode.symbolName == item.symbol)
             #expect(record.status == .active)
             #expect(record.bubblePrimaryText(now: activeNow) == item.bubble)
-            #expect(record.bubbleSubtitleText == "电脑端可一键加入")
+            #expect(record.bubbleSubtitleText == item.subtitle)
             #expect(record.previewText == item.preview)
             #expect(record.copyText == item.preview)
         }

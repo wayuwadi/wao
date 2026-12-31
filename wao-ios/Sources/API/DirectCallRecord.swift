@@ -237,7 +237,13 @@ struct DirectCallRecord: Equatable, Sendable {
     }
 
     var bubbleSubtitleText: String? {
-        status == .active ? "电脑端可一键加入" : nil
+        guard status == .active else { return nil }
+        switch mode {
+        case .screen:
+            return "点击进入看屏与语音"
+        case .video, .audio:
+            return "点击一键加入通话"
+        }
     }
 
     var previewText: String {
@@ -314,7 +320,7 @@ enum DirectCallColorTokens {
     static let primaryInk: (r: Int, g: Int, b: Int) = (31, 35, 41)
     /// Calm canceled text & wireframe SF Symbol (#525866: 7.13:1 on white, 5.53:1 on outgoing)
     static let canceledInk: (r: Int, g: Int, b: Int) = (82, 88, 102)
-    /// Restrained active subtitle "电脑端可一键加入" (#4E5666: 7.49:1 on white, 5.81:1 on outgoing)
+    /// Restrained active subtitle ("点击一键加入通话" / "点击进入看屏与语音", #4E5666: 7.49:1 on white, 5.81:1 on outgoing)
     static let captionInk: (r: Int, g: Int, b: Int) = (78, 86, 102)
     /// Conversation list active call preview "[视频通话中]" (#15803D: 5.01:1 on white, 4.70:1 on pinned row)
     static let activePreviewInk: (r: Int, g: Int, b: Int) = (21, 128, 61)
