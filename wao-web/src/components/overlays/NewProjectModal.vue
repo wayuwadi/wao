@@ -81,20 +81,26 @@ async function requestClose() {
   if (hasInput() && !rememberDraft()) return
   ui.closeModal()
 }
+function onModalKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (!name.value.trim() || saving.value) return
+    event.preventDefault()
+    void create()
+  }
+}
 useOverlayDismiss(() => true, requestClose)
 onBeforeUnmount(() => projectLayout.clearCreateGroupTarget())
 </script>
 
 <template>
   <div class="mask" @click="requestClose"></div>
-  <div v-dialog-focus class="modal" :inert="saving"><p v-if="error || draftError" role="alert">{{ error || draftError }}</p>
+  <div v-dialog-focus class="modal" role="dialog" aria-modal="true" aria-label="新建清单" :inert="saving || undefined" @keydown="onModalKeydown"><p v-if="error || draftError" role="alert">{{ error || draftError }}</p>
     <div class="head">
       <div class="title">新建清单</div>
-      <span class="head-tip">将相关任务放在同一份清单</span>
       <div class="spacer"></div>
       <button class="close" aria-label="保留草稿并关闭" @click="requestClose"><i class="ri-close-line"></i></button>
     </div>
-    <input v-model="name" class="title-input" placeholder="清单名称，例如「阳台花园改造」" @keydown.enter="create" />
+    <input v-model="name" class="title-input" autofocus placeholder="清单名称，例如「阳台花园改造」" @keydown.enter.exact.prevent="create" />
     <p v-if="restored" class="foot-tip" role="status">已恢复当前页签草稿，点击创建清单后才会保存到服务器。</p>
 
     <div class="label">所属领域</div>
@@ -107,7 +113,7 @@ onBeforeUnmount(() => projectLayout.clearCreateGroupTarget())
     <div class="label">一句话目标</div>
     <textarea v-model="goal" class="goal" rows="2" placeholder="这个项目做成了，会是什么样？"></textarea>
 
-    <div class="label">可见范围 · 新项目默认仅创建者可见</div>
+    <div class="label">可见范围</div>
     <div class="vis-grid">
       <button v-for="v in VIS_OPTS" :key="v.label" class="vis" :class="{ on: vis === v.label }" @click="vis = v.label">
         <div class="vis-label"><i :class="v.icon"></i>{{ v.label }}</div>
@@ -116,7 +122,6 @@ onBeforeUnmount(() => projectLayout.clearCreateGroupTarget())
     </div>
 
     <div class="foot">
-      <span class="foot-tip">创建后可在项目设置中添加或移除成员</span>
       <div class="spacer"></div>
       <button class="btn-ghost" @click="requestClose">保留草稿并关闭</button>
       <button class="btn-primary" :disabled="!name.trim() || saving" @click="create">{{ saving ? '创建中…' : '创建清单' }}</button>
@@ -225,9 +230,10 @@ onBeforeUnmount(() => projectLayout.clearCreateGroupTarget())
   gap: 6px;
 }
 .pill.on {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  border-color: #c7d0f1;
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+  border-color: var(--wao-line-strong);
+  font-weight: 600;
 }
 .pill .dot {
   width: 6px;
@@ -266,8 +272,11 @@ onBeforeUnmount(() => projectLayout.clearCreateGroupTarget())
   text-align: left;
 }
 .vis.on {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-tint);
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover-2);
+}
+.vis.on .vis-label i {
+  color: var(--wao-text);
 }
 .vis-label {
   display: flex;
@@ -323,6 +332,10 @@ onBeforeUnmount(() => projectLayout.clearCreateGroupTarget())
 }
 .btn-primary:hover:not(:disabled) {
   background: var(--wao-primary-hover);
+}
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 @media (max-width: 760px) {
