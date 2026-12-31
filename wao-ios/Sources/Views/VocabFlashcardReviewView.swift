@@ -155,15 +155,27 @@ struct VocabFlashcardReviewView: View {
         .padding(.bottom, 10)
     }
 
+    private var activeStepFraction: Double {
+        guard !queue.isEmpty else { return 0 }
+        if isFinished { return 1.0 }
+        return Double(currentStep) / Double(queue.count)
+    }
+
     private var progressBar: some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(Self.cardBorder)
                 Capsule()
-                    .fill(Color.wao)
-                    .frame(width: max(0, proxy.size.width * progressFraction))
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: progressFraction)
+                    .fill(Color.wao.opacity(0.32))
+                    .frame(width: max(0, proxy.size.width * activeStepFraction))
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: activeStepFraction)
+                if progressFraction > 0 {
+                    Capsule()
+                        .fill(Color.wao)
+                        .frame(width: max(0, proxy.size.width * progressFraction))
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: progressFraction)
+                }
             }
         }
         .frame(height: 4)
@@ -211,12 +223,6 @@ struct VocabFlashcardReviewView: View {
     ) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Text("正面")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.wao)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Color.wao.opacity(0.10), in: Capsule())
                 Spacer()
                 Text("查过 \(word.hits) 次")
                     .font(.caption.monospacedDigit())
@@ -267,15 +273,6 @@ struct VocabFlashcardReviewView: View {
             .padding(.horizontal, 12)
 
             Spacer(minLength: 24)
-
-            Text("轻点卡片查看释义")
-                .font(.caption)
-                .foregroundStyle(Self.mutedInk)
-                .padding(.top, 12)
-                .frame(maxWidth: .infinity)
-                .overlay(alignment: .top) {
-                    Rectangle().fill(Self.cardBorder).frame(height: 0.75)
-                }
         }
         .padding(22)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -449,6 +446,7 @@ struct VocabFlashcardReviewView: View {
                     title: "不认识",
                     subtitle: "10 分钟",
                     foreground: Color(red: 185/255, green: 28/255, blue: 28/255),
+                    subtitleForeground: Color(red: 153/255, green: 27/255, blue: 27/255),
                     background: Color(red: 254/255, green: 242/255, blue: 242/255),
                     border: Color(red: 254/255, green: 202/255, blue: 202/255),
                     id: "flashcardRateAgain"
@@ -459,7 +457,8 @@ struct VocabFlashcardReviewView: View {
                 ratingButton(
                     title: "模糊",
                     subtitle: hardIntervalLabel,
-                    foreground: Color(red: 180/255, green: 83/255, blue: 9/255),
+                    foreground: Color(red: 146/255, green: 64/255, blue: 14/255),
+                    subtitleForeground: Color(red: 146/255, green: 64/255, blue: 14/255),
                     background: Color(red: 255/255, green: 251/255, blue: 235/255),
                     border: Color(red: 253/255, green: 230/255, blue: 138/255),
                     id: "flashcardRateHard"
@@ -471,6 +470,7 @@ struct VocabFlashcardReviewView: View {
                     title: submitting ? "同步中…" : "已掌握",
                     subtitle: "移出队列",
                     foreground: Color(red: 21/255, green: 128/255, blue: 61/255),
+                    subtitleForeground: Color(red: 22/255, green: 101/255, blue: 52/255),
                     background: Color(red: 240/255, green: 253/255, blue: 244/255),
                     border: Color(red: 187/255, green: 247/255, blue: 208/255),
                     id: "flashcardRateMastered"
@@ -485,6 +485,7 @@ struct VocabFlashcardReviewView: View {
         title: String,
         subtitle: String,
         foreground: Color,
+        subtitleForeground: Color,
         background: Color,
         border: Color,
         id: String,
@@ -497,8 +498,8 @@ struct VocabFlashcardReviewView: View {
                     .foregroundStyle(foreground)
                     .lineLimit(1)
                 Text(subtitle)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(foreground.opacity(0.86))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(subtitleForeground)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)

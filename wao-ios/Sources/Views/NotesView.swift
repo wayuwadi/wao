@@ -480,7 +480,20 @@ struct NoteReader: View {
     @State private var confirmDelete = false
     @State private var deleting = false
     @State private var importingToWeRead = false
+    @State private var linkedDocId: String?
+    @State private var linkedNoteId: String?
+    @State private var linkedTaskRoute: WikiTaskSheetRoute?
     private var note: Note? { latest ?? space.notes.first { $0.id == id } }
+
+    private var wikiCatalog: WikiLinkTitleCatalog {
+        WikiLinkTitleCatalog(docs: space.knowledgeDocs, notes: space.notes)
+    }
+
+    private var noteBacklinks: [WikiBacklinkItem] {
+        WikiLinkEngine
+            .buildBacklinkIndex(docs: space.knowledgeDocs, notes: space.notes)
+            .backlinks(for: .note, targetId: id)
+    }
 
     private func canEditInPlace(_ note: Note) -> Bool {
         note.editable(by: space.me) || space.pendingNoteDraft(id: id) != nil
@@ -520,17 +533,37 @@ struct NoteReader: View {
                     if content.parts.isEmpty {
                         let fallback = note.displayBodyText
                         if !fallback.isEmpty {
-                            LinkableText(fallback).font(.body).lineSpacing(6).textSelection(.enabled)
+                            let links = WikiLinkEngine.uniqueLinks(from: fallback, catalog: wikiCatalog)
+                            LinkableText(links.isEmpty ? fallback : WikiLinkEngine.plainDisplayText(fallback))
+                                .font(.body).lineSpacing(6).textSelection(.enabled)
+                            if !links.isEmpty {
+                                WikiLinkCapsuleGroup(links: links) { link in
+                                    openWikiLink(link)
+                                }
+                            }
                         }
                     } else {
                         ForEach(content.parts.indices, id: \.self) { index in
                             switch content.parts[index] {
                             case .text(let text):
-                                LinkableText(text).font(.body).lineSpacing(6).textSelection(.enabled)
+                                let links = WikiLinkEngine.uniqueLinks(from: text, catalog: wikiCatalog)
+                                LinkableText(links.isEmpty ? text : WikiLinkEngine.plainDisplayText(text))
+                                    .font(.body).lineSpacing(6).textSelection(.enabled)
+                                if !links.isEmpty {
+                                    WikiLinkCapsuleGroup(links: links) { link in
+                                        openWikiLink(link)
+                                    }
+                                }
                             case .image(let position):
                                 NoteImageButton(images: content.images, index: position)
                             }
                         }
+                    }
+                    if !noteBacklinks.isEmpty {
+                        WikiBacklinksSectionView(backlinks: noteBacklinks) { item in
+                            openBacklink(item)
+                        }
+                        .padding(.top, 4)
                     }
                     if !note.plain {
                         Label("可另存文字副本，完整排版请在 Mac 上查看。", systemImage: "info.circle")
@@ -620,6 +653,80 @@ struct NoteReader: View {
         .sheet(item: $shareTarget) { target in
             NoteChatShareSheet(noteID: target.id) { notice = $0 }
                 .preferredColorScheme(.light)
+        }
+        .navigationDestination(item: $linkedDocId) { targetId in
+            let targetDoc = space.knowledgeDocs.first { $0.id == targetId }
+            let targetKb = targetDoc?.kbId.flatMap { kbId in space.knowledgeBases.first { $0.id == kbId } }
+            KnowledgeDocReaderView(
+                docId: targetId,
+                initialDoc: targetDoc,
+                kbName: targetKb?.name,
+                folderName: nil
+            )
+        }
+        .navigationDestination(item: $linkedNoteId) { targetId in
+            NoteReader(id: targetId)
+        }
+        .sheet(item: $linkedTaskRoute) { route in
+            TodoDetailSheet(
+                draft: space.pendingTodoDraft(id: route.task.id) ?? TodoDraft(route.task),
+                task: route.task,
+                projects: [],
+                onSaved: { notice = "待办已保存" },
+                onDeleted: { _ in }
+            )
+            .preferredColorScheme(.light)
+        }
+    }
+
+    private func openWikiLink(_ link: WikiLinkMatch) {
+        guard let targetId = link.targetId?.trimmed, !targetId.isEmpty else {
+            problem = "未找到「\(link.label)」，可能尚未加载或已删除"
+            return
+        }
+        switch link.type {
+        case .doc:
+            if space.knowledgeDocs.contains(where: { $0.id == targetId }) {
+                linkedDocId = targetId
+            } else if space.notes.contains(where: { $0.id == targetId }) {
+                linkedNoteId = targetId
+            } else {
+                problem = "未找到关联文档「\(link.label)」"
+            }
+        case .note:
+            if space.notes.contains(where: { $0.id == targetId }) {
+                linkedNoteId = targetId
+            } else if space.knowledgeDocs.contains(where: { $0.id == targetId }) {
+                linkedDocId = targetId
+            } else {
+                problem = "未找到关联小记「\(link.label)」"
+            }
+        case .task:
+            if let task = space.todos.first(where: { $0.id == targetId }) {
+                linkedTaskRoute = WikiTaskSheetRoute(task: task)
+            } else {
+                problem = "未找到关联待办「\(link.label)」"
+            }
+        }
+    }
+
+    private func openBacklink(_ item: WikiBacklinkItem) {
+        if item.sourceType == .note {
+            if space.notes.contains(where: { $0.id == item.sourceId }) {
+                linkedNoteId = item.sourceId
+            } else if space.knowledgeDocs.contains(where: { $0.id == item.sourceId }) {
+                linkedDocId = item.sourceId
+            } else {
+                problem = "未找到来源小记「\(item.title)」"
+            }
+        } else {
+            if space.knowledgeDocs.contains(where: { $0.id == item.sourceId }) {
+                linkedDocId = item.sourceId
+            } else if space.notes.contains(where: { $0.id == item.sourceId }) {
+                linkedNoteId = item.sourceId
+            } else {
+                problem = "未找到来源文档「\(item.title)」"
+            }
         }
     }
 

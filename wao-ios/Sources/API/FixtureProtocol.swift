@@ -3257,7 +3257,76 @@ final class FixtureProtocol: URLProtocol {
         ] as Object
     ]
 
-    private static let knowledgeDocsFixture: [Object] = [
+    private static let wikiLinksDemoFixture = ProcessInfo.processInfo.arguments.contains("-wikiLinksDemo")
+
+    private static var knowledgeDocsFixture: [Object] {
+        if wikiLinksDemoFixture {
+            return [
+                [
+                    "id": "kb-doc-wave4-arch",
+                    "title": "WAO 跨端双链与知识库架构设计",
+                    "author": "demo",
+                    "created": "2026-12-28T10:20:00+08:00",
+                    "updated": "2026-12-30T19:40:00+08:00",
+                    "kbId": "kb-product",
+                    "folderId": "f-arch",
+                    "rev": 6,
+                    "tags": ["双链", "架构", "iOS"],
+                    "bodyLoaded": true,
+                    "content": [
+                        "markdown": """
+                        ## 双向引用直达链路
+
+                        iOS 端与 PC Wave 6B 共享内部引用协议，支持正文中点击直达 [离线草稿与同步协议](wao://doc/kb-doc-sync-protocol) 与 [周末散步路线](wao://note/sample)。
+
+                        同时兼容纯文本手写 [[iOS 浅色基线与发版门禁核对清单]]，并关联待办 [补齐 Q4 线上接口回归验收单](wao://task/b2-overdue-1) 实现站内闭环。
+                        """
+                    ] as Object
+                ] as Object,
+                [
+                    "id": "kb-doc-sync-protocol",
+                    "title": "移动端离线草稿与幂等同步协议说明",
+                    "author": "demo",
+                    "created": "2026-12-22T15:00:00+08:00",
+                    "updated": "2026-12-29T16:15:00+08:00",
+                    "kbId": "kb-product",
+                    "folderId": "f-arch",
+                    "rev": 3,
+                    "tags": ["同步", "离线"],
+                    "bodyLoaded": true,
+                    "content": [
+                        "markdown": """
+                        # 离线优先与幂等重放
+
+                        双链索引构建完全基于已缓存正文，详见 [WAO 跨端双链与知识库架构设计](wao://doc/kb-doc-wave4-arch)。
+                        """
+                    ] as Object
+                ] as Object,
+                [
+                    "id": "kb-doc-ios-baseline",
+                    "title": "iOS 浅色基线与发版门禁核对清单",
+                    "author": "demo",
+                    "created": "2026-12-20T11:30:00+08:00",
+                    "updated": "2026-12-30T11:05:00+08:00",
+                    "kbId": "kb-product",
+                    "folderId": "f-release",
+                    "rev": 4,
+                    "tags": ["规范", "发版"],
+                    "bodyLoaded": true,
+                    "content": [
+                        "markdown": """
+                        # iOS 视觉与工程硬基线
+
+                        发版前对照 [[WAO 跨端双链与知识库架构设计]] 核查对比度与安全区。
+                        """
+                    ] as Object
+                ] as Object
+            ]
+        }
+        return baseKnowledgeDocsFixture
+    }
+
+    private static let baseKnowledgeDocsFixture: [Object] = [
         [
             "id": "kb-doc-wave4-arch",
             "title": "WAO 跨端统一秒搜与知识库轻查阅架构设计",

@@ -395,20 +395,19 @@ struct DirectMediaAnnotationOverlayView: View {
                     drawPointer(in: &context, size: canvasSize)
                 }
 
-                // Sender badge pills for active annotations
-                ForEach(state.annotations) { item in
-                    let alpha = item.opacity(at: nowMs)
-                    if alpha > 0.01, !item.senderName.isEmpty, let anchor = badgeAnchor(for: item, in: size) {
-                        senderBadge(
-                            name: String(item.senderName.prefix(6)),
-                            dotColor: swiftUIColor(for: item.color)
+                // Deduplicated compact author corner badges (max 1 per author, auto-fade after 2.5s)
+                ForEach(state.deduplicatedAnnotationBadges(at: nowMs), id: \.annotation.id) { entry in
+                    if let anchor = badgeAnchor(for: entry.annotation, in: size) {
+                        annotationCornerBadge(
+                            name: String(entry.annotation.senderName.prefix(6)),
+                            dotColor: swiftUIColor(for: entry.annotation.color)
                         )
                         .position(x: anchor.x, y: anchor.y)
-                        .opacity(alpha)
+                        .opacity(entry.opacity * 0.78)
                     }
                 }
 
-                // Sender badge pill for active laser pointer
+                // Sender badge pill for active laser pointer (real-time follow)
                 if let pointer = state.activePointer {
                     let alpha = pointer.opacity(at: nowMs)
                     if alpha > 0.01, !pointer.senderName.isEmpty {
@@ -439,6 +438,22 @@ struct DirectMediaAnnotationOverlayView: View {
         return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 
+    private func annotationCornerBadge(name: String, dotColor: Color) -> some View {
+        HStack(spacing: 3.5) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 5, height: 5)
+            Text(name)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Self.badgeBackground, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.65))
+    }
+
     private func senderBadge(name: String, dotColor: Color) -> some View {
         HStack(spacing: 4) {
             Circle()
@@ -457,10 +472,13 @@ struct DirectMediaAnnotationOverlayView: View {
 
     private func badgeAnchor(for item: DirectMediaActiveAnnotation, in size: CGSize) -> CGPoint? {
         guard !item.points.isEmpty else { return nil }
-        let minX = item.points.map(\.x).min() ?? 0
+        let maxX = item.points.map(\.x).max() ?? 0
         let minY = item.points.map(\.y).min() ?? 0
-        let x = min(max(minX * size.width + 26, 30), max(30, size.width - 36))
-        let y = min(max(minY * size.height - 12, 14), max(14, size.height - 14))
+        // Anchor above the outer trailing edge so left-aligned source text & lower elements stay unobstructed.
+        let rawX = maxX * size.width - 10
+        let x = min(max(rawX, 26), max(26, size.width - 26))
+        let rawY = minY * size.height - 11
+        let y = min(max(rawY, 12), max(12, size.height - 12))
         return CGPoint(x: x, y: y)
     }
 

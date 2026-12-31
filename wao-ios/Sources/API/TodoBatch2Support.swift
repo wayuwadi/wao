@@ -291,6 +291,25 @@ extension TodoListDestination {
     }
 }
 
+enum TodoOverduePostponeTarget: Equatable, Sendable {
+    case today
+    case tomorrow
+
+    var label: String {
+        switch self {
+        case .today: return "今天"
+        case .tomorrow: return "明天"
+        }
+    }
+
+    func targetDay(now: Date = .now) -> String {
+        switch self {
+        case .today: return WorkDate.day(now)
+        case .tomorrow: return WorkDate.day(now, offset: 1)
+        }
+    }
+}
+
 extension TodoPresentation {
     /// Builds an idempotent draft to change a task's priority (used by quadrant drag-and-drop).
     static func priorityChangeDraft(
@@ -304,9 +323,10 @@ extension TodoPresentation {
         return draft
     }
 
-    /// Builds drafts + undo snapshots for postponing top-level overdue main tasks to today.
+    /// Builds drafts + undo snapshots for postponing top-level overdue main tasks to `.today` or `.tomorrow`.
     static func postponeMainOverduePlan(
         _ tasks: [PhoneTodo],
+        target: TodoOverduePostponeTarget = .today,
         pendingLookup: (String) -> TodoDraft? = { _ in nil },
         now: Date = .now
     ) -> (drafts: [TodoDraft], snapshots: [TodoUndoSnapshot]) {
@@ -317,14 +337,14 @@ extension TodoPresentation {
             guard let pid = task.parentTaskId?.trimmed, !pid.isEmpty else { return true }
             return !overdueIds.contains(pid)
         }
-        let today = WorkDate.day(now)
+        let targetDay = target.targetDay(now: now)
         var drafts: [TodoDraft] = []
         var snapshots: [TodoUndoSnapshot] = []
         for row in mainOverdue {
             let base = pendingLookup(row.id) ?? TodoDraft(row)
             snapshots.append(TodoUndoSnapshot(taskId: row.id, previousDue: base.due))
             var next = base
-            next.due = today
+            next.due = targetDay
             next.operation = UUID().uuidString.lowercased()
             drafts.append(next)
         }

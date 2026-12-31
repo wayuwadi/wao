@@ -231,9 +231,6 @@ private struct AiLookupContentView: View {
                         }
                     }
                     .foregroundStyle(Color.wao)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.wao.opacity(0.11), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("aiLookupFlashcardEntryButton")

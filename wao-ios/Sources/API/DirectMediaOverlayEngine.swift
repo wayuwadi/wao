@@ -16,6 +16,9 @@ enum DirectMediaOverlayConstants {
     static let annotationHoldMs: Int64 = 4_200
     static let annotationFadeMs: Int64 = 800
     static let annotationLifetimeMs: Int64 = annotationHoldMs + annotationFadeMs
+    static let annotationBadgeHoldMs: Int64 = 2_500
+    static let annotationBadgeFadeMs: Int64 = 400
+    static let annotationBadgeLifetimeMs: Int64 = annotationBadgeHoldMs + annotationBadgeFadeMs
 }
 
 enum DirectMediaPointerKind: String, Codable, Equatable, Sendable {
@@ -266,6 +269,20 @@ struct DirectMediaActiveAnnotation: Equatable, Identifiable, Sendable {
         return max(0.0, min(1.0, Double(remaining) / Double(fadeDuration)))
     }
 
+    /// Author corner badge holds for 2.5s after stroke completion, then fades out smoothly.
+    func badgeOpacity(at nowMs: Int64) -> Double {
+        let strokeAlpha = opacity(at: nowMs)
+        guard strokeAlpha > 0.0 else { return 0.0 }
+        let badgeFadeStart = receivedAtMs + DirectMediaOverlayConstants.annotationBadgeHoldMs
+        let badgeExpire = receivedAtMs + DirectMediaOverlayConstants.annotationBadgeLifetimeMs
+        guard nowMs < badgeExpire else { return 0.0 }
+        if nowMs <= badgeFadeStart { return strokeAlpha }
+        let fadeDuration = max(1, badgeExpire - badgeFadeStart)
+        let remaining = max(0, badgeExpire - nowMs)
+        let badgeAlpha = max(0.0, min(1.0, Double(remaining) / Double(fadeDuration)))
+        return min(strokeAlpha, badgeAlpha)
+    }
+
     /// Computes the bounding rect from the first and last point for `.rect` annotations.
     func normalizedRect(in size: CGSize) -> CGRect? {
         guard kind == .rect, let first = points.first, let last = points.last, points.count >= 2 else {
@@ -341,6 +358,28 @@ struct DirectMediaOverlayState: Equatable, Sendable {
     mutating func clearAll() {
         activePointer = nil
         annotations.removeAll()
+    }
+
+    /// Deduplicates annotation author badges so each sender keeps at most 1 badge on their latest
+    /// active annotation, and auto-hides badges once their 2.5s + fade window elapses.
+    func deduplicatedAnnotationBadges(at nowMs: Int64) -> [(annotation: DirectMediaActiveAnnotation, opacity: Double)] {
+        var latestBySender: [String: (index: Int, annotation: DirectMediaActiveAnnotation, opacity: Double)] = [:]
+        for (idx, item) in annotations.enumerated() {
+            let sender = item.senderName.trimmed
+            guard !sender.isEmpty else { continue }
+            let alpha = item.badgeOpacity(at: nowMs)
+            guard alpha > 0.01 else { continue }
+            if let existing = latestBySender[sender] {
+                if item.receivedAtMs >= existing.annotation.receivedAtMs {
+                    latestBySender[sender] = (idx, item, alpha)
+                }
+            } else {
+                latestBySender[sender] = (idx, item, alpha)
+            }
+        }
+        return latestBySender.values
+            .sorted { $0.index < $1.index }
+            .map { ($0.annotation, $0.opacity) }
     }
 
     /// Computes the aspect-fit rectangle inside a container so `[0, 1]` overlay coordinates

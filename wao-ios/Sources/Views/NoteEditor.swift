@@ -13,8 +13,26 @@ struct NoteEditor: View {
     @State private var discard = false
     @State private var importingToWeRead = false
     @State private var weReadNotice: String?
+    @State private var linkedDocId: String?
+    @State private var linkedNoteId: String?
+    @State private var linkedTaskRoute: WikiTaskSheetRoute?
     @FocusState private var focused: Bool
     let onSave: (Bool) -> Void
+
+    private var wikiCatalog: WikiLinkTitleCatalog {
+        WikiLinkTitleCatalog(docs: space.knowledgeDocs, notes: space.notes)
+    }
+
+    private var detectedWikiLinks: [WikiLinkMatch] {
+        WikiLinkEngine.uniqueLinks(from: draft.text, catalog: wikiCatalog)
+    }
+
+    private var noteBacklinks: [WikiBacklinkItem] {
+        guard draft.revision != nil else { return [] }
+        return WikiLinkEngine
+            .buildBacklinkIndex(docs: space.knowledgeDocs, notes: space.notes)
+            .backlinks(for: .note, targetId: draft.id)
+    }
 
     private static func normalizedDraft(_ source: NoteDraft) -> NoteDraft {
         var normalized = source
@@ -55,6 +73,18 @@ struct NoteEditor: View {
                 let previewImages = NoteBody(draft.text).images
                 if !previewImages.isEmpty {
                     NoteImageStrip(images: previewImages)
+                }
+                let wikiLinks = detectedWikiLinks
+                if !wikiLinks.isEmpty {
+                    WikiLinkCapsuleGroup(links: wikiLinks) { link in
+                        openWikiLink(link)
+                    }
+                    .padding(.vertical, 2)
+                }
+                if !noteBacklinks.isEmpty {
+                    WikiBacklinksSectionView(backlinks: noteBacklinks) { item in
+                        openBacklink(item)
+                    }
                 }
                 if let problem {
                     ErrorBanner(message: problem)
@@ -148,6 +178,29 @@ struct NoteEditor: View {
                     catch { problem = "舍弃失败，请重试" }
                 }
             }
+            .navigationDestination(item: $linkedDocId) { targetId in
+                let targetDoc = space.knowledgeDocs.first { $0.id == targetId }
+                let targetKb = targetDoc?.kbId.flatMap { kbId in space.knowledgeBases.first { $0.id == kbId } }
+                KnowledgeDocReaderView(
+                    docId: targetId,
+                    initialDoc: targetDoc,
+                    kbName: targetKb?.name,
+                    folderName: nil
+                )
+            }
+            .navigationDestination(item: $linkedNoteId) { targetId in
+                NoteReader(id: targetId)
+            }
+            .sheet(item: $linkedTaskRoute) { route in
+                TodoDetailSheet(
+                    draft: space.pendingTodoDraft(id: route.task.id) ?? TodoDraft(route.task),
+                    task: route.task,
+                    projects: [],
+                    onSaved: {},
+                    onDeleted: { _ in }
+                )
+                .preferredColorScheme(.light)
+            }
         }
         .overlay(alignment: .top) { MessageAlertOverlay() }
         .onAppear { space.editingNote = true }
@@ -156,6 +209,59 @@ struct NoteEditor: View {
             guard space.notificationRoom != nil, !saving else { return }
             if persist() { dismiss() }
             else { space.notificationRoom = nil }
+        }
+    }
+
+    private func openWikiLink(_ link: WikiLinkMatch) {
+        focused = false
+        guard let targetId = link.targetId?.trimmed, !targetId.isEmpty else {
+            problem = "未找到「\(link.label)」，可能尚未加载或已删除"
+            return
+        }
+        switch link.type {
+        case .doc:
+            if space.knowledgeDocs.contains(where: { $0.id == targetId }) {
+                linkedDocId = targetId
+            } else if space.notes.contains(where: { $0.id == targetId }) {
+                linkedNoteId = targetId
+            } else {
+                problem = "未找到关联文档「\(link.label)」"
+            }
+        case .note:
+            if space.notes.contains(where: { $0.id == targetId }) {
+                linkedNoteId = targetId
+            } else if space.knowledgeDocs.contains(where: { $0.id == targetId }) {
+                linkedDocId = targetId
+            } else {
+                problem = "未找到关联小记「\(link.label)」"
+            }
+        case .task:
+            if let task = space.todos.first(where: { $0.id == targetId }) {
+                linkedTaskRoute = WikiTaskSheetRoute(task: task)
+            } else {
+                problem = "未找到关联待办「\(link.label)」"
+            }
+        }
+    }
+
+    private func openBacklink(_ item: WikiBacklinkItem) {
+        focused = false
+        if item.sourceType == .note {
+            if space.notes.contains(where: { $0.id == item.sourceId }) {
+                linkedNoteId = item.sourceId
+            } else if space.knowledgeDocs.contains(where: { $0.id == item.sourceId }) {
+                linkedDocId = item.sourceId
+            } else {
+                problem = "未找到来源小记「\(item.title)」"
+            }
+        } else {
+            if space.knowledgeDocs.contains(where: { $0.id == item.sourceId }) {
+                linkedDocId = item.sourceId
+            } else if space.notes.contains(where: { $0.id == item.sourceId }) {
+                linkedNoteId = item.sourceId
+            } else {
+                problem = "未找到来源文档「\(item.title)」"
+            }
         }
     }
 
