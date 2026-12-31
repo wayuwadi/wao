@@ -470,8 +470,7 @@ function watchPeer() {
   inset: -3px;
   border: 1.5px solid currentColor;
   border-radius: 50%;
-  opacity: 0;
-  animation: dmLivePulse 1.8s ease-out infinite;
+  opacity: 0.36;
 }
 
 .dm-audio-pill-status {
@@ -736,9 +735,6 @@ button.dm-call-menu-item[type='button']:disabled {
   .dm-ui .dm-audio-pill .dm-audio-pill-actions > button.dm-audio-pill-btn[type='button'],
   button.dm-call-menu-item[type='button'] {
     transition: none;
-  }
-  .dm-audio-pill-dot::after {
-    animation: none;
   }
 }
 </style>

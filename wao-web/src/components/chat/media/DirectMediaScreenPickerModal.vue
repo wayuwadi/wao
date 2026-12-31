@@ -466,14 +466,8 @@ function openSettings() {
   margin-top: 4px;
 }
 
-.dm-picker-spin {
-  animation: dmPickerSpin 1s linear infinite;
-}
-
-@keyframes dmPickerSpin {
-  to {
-    transform: rotate(360deg);
-  }
+.dm-picker-state > i.dm-picker-spin {
+  color: var(--wao-primary);
 }
 
 .dm-picker-footer {
@@ -502,12 +496,6 @@ function openSettings() {
   }
   .dm-picker-foot-note {
     display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .dm-picker-spin {
-    animation: none;
   }
 }
 </style>
