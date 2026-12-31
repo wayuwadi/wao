@@ -20,8 +20,6 @@ const emit = defineEmits<{
   saveNote: []
 }>()
 
-const contextLabel = computed(() => (props.inBranch ? '已仅继承本分支上下文' : '纯净上下文'))
-
 function triggerBranchReply() {
   emit('branch')
   emit('followup')
@@ -103,7 +101,6 @@ async function onContentClick(event: MouseEvent) {
     <div v-else ref="container" class="im-formatted im-ai-md" @click="onContentClick" v-html="html" />
 
     <div v-if="ask || isDone" class="im-ai-actions">
-      <span v-if="isDone" class="im-ai-ctx-tag">{{ contextLabel }}</span>
       <div class="im-ai-actions-right">
         <button
           v-if="isActive && ask?.canCancel"

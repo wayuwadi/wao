@@ -109,17 +109,26 @@ describe('Wave 2A Batch 2 闭环深化', () => {
     expect(syncCheckbox.element.checked).toBe(false)
     expect(wrapper.emitted('syncedMain')).toHaveLength(1)
 
-    // 1b. 分支内消息转待办与二次点击取消
-    const todoBtn = wrapper.find('[data-testid="branch-msg-todo-btn"]')
-    expect(todoBtn.exists()).toBe(true)
+    // 1b. 分支内未转换消息 0 常驻按钮，悬停后单实例轻操作条触发转待办，已转换态留极简微标支持二次取消
+    expect(wrapper.find('[data-testid="branch-msg-todo-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="branch-msg-note-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="branch-msg-converted-badges"]').exists()).toBe(false)
+
+    const msgRow = wrapper.get('[data-branch-seq="21"]')
+    await msgRow.trigger('mouseenter')
+    expect(wrapper.findAll('[data-testid="branch-msg-hover-bar"]')).toHaveLength(1)
+    const todoBtn = wrapper.get('[data-testid="branch-msg-todo-btn"]')
     expect(todoBtn.text()).toContain('转待办')
     await todoBtn.trigger('click')
     expect(wrapper.emitted('toggleTodo')?.length).toBe(1)
 
     converted.add(21)
     await wrapper.setProps({ isTodoConverted: (seq: number) => converted.has(seq) })
-    expect(wrapper.find('[data-testid="branch-msg-todo-btn"]').text()).toContain('已转待办')
-    await wrapper.find('[data-testid="branch-msg-todo-btn"]').trigger('click')
+    await msgRow.trigger('mouseleave')
+    expect(wrapper.find('[data-testid="branch-msg-hover-bar"]').exists()).toBe(false)
+    const todoBadge = wrapper.get('[data-testid="branch-msg-todo-badge"]')
+    expect(todoBadge.text()).toContain('已转待办')
+    await todoBadge.trigger('click')
     expect(wrapper.emitted('toggleTodo')?.length).toBe(2)
   })
 
@@ -316,9 +325,14 @@ describe('Wave 2A Batch 2 闭环深化', () => {
       ['阅读'],
     )
 
-    // 3c. 分享金句记住上次成功分享的 roomId
+    // 3c. 分享金句记住上次成功分享的 roomId（书摘 5 常驻按钮已收敛至单实例菜单）
     window.localStorage.setItem('wao.weread.lastShareRoomId.v1', 'r-book')
-    await wrapper.find('[data-testid="weread-action-share"]').trigger('click')
+    await wrapper.get('[data-testid="weread-note-item"]').trigger('mouseenter')
+    await wrapper.get('[data-testid="weread-action-more"]').trigger('click')
+    await flushPromises()
+    const shareMenuItem = wrapper.findAll('[role="menuitem"]').find((b) => b.text().includes('发金句'))
+    expect(shareMenuItem).toBeTruthy()
+    await shareMenuItem!.trigger('click')
     await flushPromises()
     const select = wrapper.find<HTMLSelectElement>('#weread-share-room')
     expect(select.element.value).toBe('r-book')

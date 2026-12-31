@@ -21,12 +21,6 @@ const emit = defineEmits<{
   branch: []
 }>()
 
-const contextLabel = computed(() =>
-  props.inBranch || props.meta.branchContextIsolated || props.meta.autoFollowup
-    ? '已仅继承本分支上下文'
-    : '纯净上下文',
-)
-
 function triggerBranchReply() {
   emit('branch')
   emit('followup')
@@ -217,7 +211,6 @@ async function copyReply() {
             <span>{{ expanded ? '收起全文' : `展开全文（共 ${charCount} 字）` }}</span>
             <i :class="expanded ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" />
           </button>
-          <span class="im-twin-followup-tag">{{ contextLabel }}</span>
         </div>
         <div class="im-twin-foot-actions">
           <button type="button" class="im-twin-action-btn" @click="copyReply">
@@ -246,7 +239,6 @@ async function copyReply() {
       <!-- eslint-disable-next-line vue/no-v-html -->
       <div class="im-formatted im-ai-md im-twin-md" v-html="renderedHtml" />
       <div class="im-twin-short-foot">
-        <span class="im-twin-followup-tag">{{ contextLabel }}</span>
         <div class="im-twin-foot-actions">
           <button type="button" class="im-twin-action-btn" @click="copyReply">
             <i class="ri-file-copy-line" aria-hidden="true" />

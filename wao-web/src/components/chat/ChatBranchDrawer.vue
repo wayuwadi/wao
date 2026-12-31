@@ -3,6 +3,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } fro
 import * as im from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
+import {
+  createChatMessageTimeFormatter,
+  formatChatLocalIso,
+  localDayBoundsForIso,
+} from '@/utils/chatMessageTime'
+import { copyText } from '@/utils/clipboard'
+import { localTodayIso } from '@/utils/time'
+import type { ContextAction } from '@/types/contextAction'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import ChatAvatarImage from './ChatAvatarImage.vue'
 import OrcaTwinMessageView from './OrcaTwinMessageView.vue'
 import ChatAiAnswerView from './ChatAiAnswerView.vue'
@@ -56,6 +65,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  locateRoot: [seq: number]
   summaryUpdated: [rootSeq: number, summary: im.ThreadSummary | null]
   cancelTwin: [dispatchId: string]
   retryTwin: [dispatchId: string]
@@ -89,8 +99,11 @@ const alsoSendToMain = ref(false)
 const streamRef = ref<HTMLElement>()
 const inputRef = ref<HTMLTextAreaElement>()
 const composerRef = ref<HTMLElement>()
+const branchMenu = ref<InstanceType<typeof ContextActionMenu>>()
+const activeActionSeq = ref<number | null>(null)
 const locatedSeq = ref<number | null>(null)
 let locateTimer: ReturnType<typeof setTimeout> | undefined
+const fallbackTimeFormatter = createChatMessageTimeFormatter()
 
 const mention = ref<ChatMention>()
 const mentionIndex = ref(0)
@@ -280,10 +293,95 @@ function avatarMonogram(name: string): string {
 }
 
 function timeLabel(iso: string): string {
+  if (!iso) return ''
   if (props.formatTime) return props.formatTime(iso)
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  return fallbackTimeFormatter.format(iso, localDayBoundsForIso(localTodayIso()))
+}
+
+function triggerLocateRoot() {
+  const seq = rootMessage.value?.seq
+  if (!seq || seq <= 0) return
+  emit('locateRoot', seq)
+}
+
+function onRootPinClick(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest('a, button')) return
+  const selection = typeof window !== 'undefined' ? window.getSelection()?.toString() : ''
+  if (selection && selection.trim().length > 0) return
+  triggerLocateRoot()
+}
+
+function canShowMsgActions(msg: im.Message): boolean {
+  return !msg.recalled && !isTwinNotice(msg)
+}
+
+function onMsgMouseEnter(msg: im.Message) {
+  if (!canShowMsgActions(msg)) return
+  activeActionSeq.value = msg.seq
+}
+
+function onMsgMouseLeave(msg: im.Message) {
+  if (activeActionSeq.value === msg.seq) {
+    activeActionSeq.value = null
+  }
+}
+
+function onMsgFocusIn(msg: im.Message) {
+  if (!canShowMsgActions(msg)) return
+  activeActionSeq.value = msg.seq
+}
+
+function onMsgFocusOut(event: FocusEvent, msg: im.Message) {
+  const current = event.currentTarget as HTMLElement | null
+  const next = event.relatedTarget as Node | null
+  if (current && next && current.contains(next)) return
+  if (activeActionSeq.value === msg.seq) {
+    activeActionSeq.value = null
+  }
+}
+
+function copyBranchMessage(msg: im.Message) {
+  const text = (msg.body || msg.fileName || '').trim()
+  if (!text) return
+  void copyText(text, '已复制分支消息')
+}
+
+function openBranchContextMenu(event: MouseEvent | KeyboardEvent, msg: im.Message, anchor?: HTMLElement) {
+  if (!canShowMsgActions(msg)) return
+  const todoConverted = Boolean(props.isTodoConverted?.(msg.seq))
+  const noteConverted = Boolean(props.isNoteConverted?.(msg.seq))
+  const actions: ContextAction[] = [
+    {
+      id: 'copy',
+      label: '复制',
+      icon: 'ri-file-copy-line',
+      disabled: !(msg.body || msg.fileName || '').trim(),
+      run: () => copyBranchMessage(msg),
+    },
+    {
+      id: 'todo',
+      label: todoConverted ? '取消待办' : '转待办',
+      icon: todoConverted ? 'ri-checkbox-circle-fill' : 'ri-checkbox-circle-line',
+      checked: todoConverted || undefined,
+      disabled: Boolean(props.isTodoBusy?.(msg.seq)),
+      run: () => emit('toggleTodo', msg),
+    },
+    {
+      id: 'note',
+      label: noteConverted ? '取消小记' : '转小记',
+      icon: noteConverted ? 'ri-sticky-note-fill' : 'ri-sticky-note-line',
+      checked: noteConverted || undefined,
+      disabled: Boolean(props.isNoteBusy?.(msg.seq)),
+      run: () => emit('saveNote', msg),
+    },
+  ]
+  void branchMenu.value?.openAt(event, `${msg.author} 的分支回复`, actions, anchor)
+}
+
+function hasConvertedBadges(msg: im.Message): boolean {
+  const hasTodo = Boolean(props.isTodoConverted?.(msg.seq))
+  const hasNote = !isTwinMessage(msg) && !isAiMessage(msg) && Boolean(props.isNoteConverted?.(msg.seq))
+  return hasTodo || hasNote
 }
 
 function rootCardSummary(body: string | null | undefined): string {
@@ -470,6 +568,7 @@ async function sendReply() {
       emit('syncedMain')
     }
     const selfName = props.people.find((p) => p.memberId === props.me)?.name || '我'
+    const sentLocalIso = formatChatLocalIso()
     if (!branchMessages.value.some((m) => m.seq === seq)) {
       upsertBranchMessage({
         seq,
@@ -480,7 +579,7 @@ async function sendReply() {
         quote: null,
         fileName: null,
         mediaType: null,
-        createdAt: new Date().toISOString(),
+        createdAt: sentLocalIso,
         revision: 0,
         recalled: false,
         nonce,
@@ -497,7 +596,7 @@ async function sendReply() {
         rootSeq: props.rootSeq,
         replyCount: nextCount,
         participantNames: nextNames,
-        latestReplyAt: new Date().toISOString(),
+        latestReplyAt: sentLocalIso,
         boundTwinBotId: boundTwinBotId.value,
         boundTwinName: boundTwinName.value,
         boundAi: boundAi.value,
@@ -566,6 +665,8 @@ watch(
     originQuestion.value = null
     branchMessages.value = []
     sendError.value = ''
+    activeActionSeq.value = null
+    branchMenu.value?.close()
     void loadThread(true)
   },
   { immediate: true },
@@ -642,7 +743,17 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
-    <div v-if="rootMessage" class="im-branch-root-pin" data-testid="branch-root-pin">
+    <div
+      v-if="rootMessage"
+      class="im-branch-root-pin"
+      role="button"
+      tabindex="0"
+      aria-label="定位主聊原消息"
+      data-testid="branch-root-pin"
+      @click="onRootPinClick"
+      @keydown.enter.prevent="triggerLocateRoot"
+      @keydown.space.prevent="triggerLocateRoot"
+    >
       <div v-if="originQuestion" class="im-branch-origin-row">
         <span class="im-branch-origin-label">原提问 · {{ originQuestion.author }}</span>
         <span class="im-branch-origin-text">{{ originQuestion.body }}</span>
@@ -672,7 +783,10 @@ onBeforeUnmount(() => {
             </span>
             <span class="im-branch-root-tag">首答卡</span>
           </span>
-          <time class="im-branch-root-time">{{ timeLabel(rootMessage.createdAt) }}</time>
+          <span class="im-branch-root-meta-right">
+            <time class="im-branch-root-time">{{ timeLabel(rootMessage.createdAt) }}</time>
+            <i class="ri-corner-up-left-line im-branch-root-jump-icon" aria-hidden="true" />
+          </span>
         </div>
         <p class="im-branch-root-body im-branch-root-clamp">
           {{ rootCardSummary(rootMessage.body) || rootMessage.fileName || '原消息' }}
@@ -681,20 +795,15 @@ onBeforeUnmount(() => {
       <template v-else>
         <div class="im-branch-root-meta">
           <span class="im-branch-root-author">根消息 · {{ rootMessage.author }}</span>
-          <time class="im-branch-root-time">{{ timeLabel(rootMessage.createdAt) }}</time>
+          <span class="im-branch-root-meta-right">
+            <time class="im-branch-root-time">{{ timeLabel(rootMessage.createdAt) }}</time>
+            <i class="ri-corner-up-left-line im-branch-root-jump-icon" aria-hidden="true" />
+          </span>
         </div>
         <p class="im-branch-root-body im-branch-root-clamp">
           {{ rootMessage.body || rootMessage.fileName || '原消息' }}
         </p>
       </template>
-    </div>
-
-    <div class="im-branch-ctx-bar" role="status" data-testid="branch-context-bar">
-      <span class="im-branch-ctx-main">
-        <i class="ri-shield-check-line" aria-hidden="true" />
-        <span>纯净上下文：仅含本分支 · 0 主聊闲聊</span>
-      </span>
-      <span class="im-branch-ctx-badge">隔离态 ✓</span>
     </div>
 
     <div class="im-branch-stream-wrap">
@@ -714,7 +823,7 @@ onBeforeUnmount(() => {
       </button>
       <p v-if="loading && !branchMessages.length" class="im-branch-empty" aria-busy="true">正在加载分支回复…</p>
       <p v-else-if="!branchMessages.length" class="im-branch-empty">
-        暂无分支回复 · 在下方输入即可开启独立纯净讨论
+        暂无分支回复，在下方输入开始讨论
       </p>
 
       <article
@@ -728,6 +837,11 @@ onBeforeUnmount(() => {
           'is-located': locatedSeq === msg.seq,
         }"
         :data-branch-seq="msg.seq"
+        @mouseenter="onMsgMouseEnter(msg)"
+        @mouseleave="onMsgMouseLeave(msg)"
+        @focusin="onMsgFocusIn(msg)"
+        @focusout="onMsgFocusOut($event, msg)"
+        @contextmenu.prevent="openBranchContextMenu($event, msg)"
       >
         <div v-if="isTwinNotice(msg) && !msg.recalled" class="im-twin-notice" role="status">
           <i class="ri-shield-keyhole-line" aria-hidden="true" />
@@ -794,13 +908,30 @@ onBeforeUnmount(() => {
               <template v-else>{{ part.text }}</template>
             </template>
           </div>
-          <div class="im-branch-msg-actions" role="group" aria-label="分支消息操作">
+          <div
+            v-if="activeActionSeq === msg.seq"
+            class="im-branch-hover-bar"
+            role="toolbar"
+            aria-label="分支消息快捷操作"
+            data-testid="branch-msg-hover-bar"
+          >
             <button
               type="button"
-              class="im-branch-act-btn"
+              class="im-branch-hover-btn"
+              title="复制"
+              aria-label="复制"
+              data-testid="branch-msg-copy-btn"
+              @click="copyBranchMessage(msg)"
+            >
+              <i class="ri-file-copy-line" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="im-branch-hover-btn"
               :class="{ 'is-active': isTodoConverted ? isTodoConverted(msg.seq) : false }"
               :aria-pressed="isTodoConverted ? isTodoConverted(msg.seq) : false"
               :disabled="isTodoBusy ? isTodoBusy(msg.seq) : false"
+              :title="isTodoConverted && isTodoConverted(msg.seq) ? '取消待办' : '转待办'"
               data-testid="branch-msg-todo-btn"
               @click="emit('toggleTodo', msg)"
             >
@@ -813,10 +944,11 @@ onBeforeUnmount(() => {
             <button
               v-if="!isTwinMessage(msg) && !isAiMessage(msg)"
               type="button"
-              class="im-branch-act-btn"
+              class="im-branch-hover-btn"
               :class="{ 'is-active': isNoteConverted ? isNoteConverted(msg.seq) : false }"
               :aria-pressed="isNoteConverted ? isNoteConverted(msg.seq) : false"
               :disabled="isNoteBusy ? isNoteBusy(msg.seq) : false"
+              :title="isNoteConverted && isNoteConverted(msg.seq) ? '取消小记' : '转小记'"
               data-testid="branch-msg-note-btn"
               @click="emit('saveNote', msg)"
             >
@@ -825,6 +957,46 @@ onBeforeUnmount(() => {
                 aria-hidden="true"
               />
               <span>{{ isNoteConverted && isNoteConverted(msg.seq) ? '已转小记' : '转小记' }}</span>
+            </button>
+            <button
+              type="button"
+              class="im-branch-hover-btn"
+              title="更多操作"
+              aria-label="更多操作"
+              data-testid="branch-msg-more-btn"
+              @click="openBranchContextMenu($event, msg, $event.currentTarget as HTMLElement)"
+            >
+              <i class="ri-more-fill" aria-hidden="true" />
+            </button>
+          </div>
+          <div
+            v-if="hasConvertedBadges(msg)"
+            class="im-branch-converted-badges"
+            data-testid="branch-msg-converted-badges"
+          >
+            <button
+              v-if="isTodoConverted && isTodoConverted(msg.seq)"
+              type="button"
+              class="im-branch-status-chip"
+              :disabled="isTodoBusy ? isTodoBusy(msg.seq) : false"
+              title="点击取消待办"
+              data-testid="branch-msg-todo-badge"
+              @click="emit('toggleTodo', msg)"
+            >
+              <i class="ri-checkbox-circle-fill" aria-hidden="true" />
+              <span>已转待办</span>
+            </button>
+            <button
+              v-if="!isTwinMessage(msg) && !isAiMessage(msg) && isNoteConverted && isNoteConverted(msg.seq)"
+              type="button"
+              class="im-branch-status-chip"
+              :disabled="isNoteBusy ? isNoteBusy(msg.seq) : false"
+              title="点击取消小记"
+              data-testid="branch-msg-note-badge"
+              @click="emit('saveNote', msg)"
+            >
+              <i class="ri-sticky-note-fill" aria-hidden="true" />
+              <span>已转小记</span>
             </button>
           </div>
         </template>
@@ -904,9 +1076,6 @@ onBeforeUnmount(() => {
           {{ autoContinueEnabled ? '仅人工讨论' : `续聊 ${autoTargetName}` }}
         </button>
       </div>
-      <div v-else class="im-branch-plain-hint">
-        <span>独立分支讨论 · 不刷屏主聊（输入 @ 可提及成员或唤醒分身）</span>
-      </div>
 
       <p v-if="sendError" class="im-branch-send-error" role="alert">
         <span>{{ sendError }}</span>
@@ -958,5 +1127,6 @@ onBeforeUnmount(() => {
         </label>
       </div>
     </footer>
+    <ContextActionMenu ref="branchMenu" />
   </aside>
 </template>

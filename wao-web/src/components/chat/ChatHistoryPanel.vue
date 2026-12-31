@@ -4,6 +4,7 @@ import { messages, type Room, type Participant, type Message, type Page } from '
 import { useConversations } from '@/stores/conversations'
 import { chatImageType } from '@/utils/chatImage'
 import { isPlayableVideo } from '@/utils/chatFilePreview'
+import { formatChatDateTime } from '@/utils/chatMessageTime'
 import { plainPreview } from '@/utils/plainPreview'
 
 const props = defineProps<{ room: Room; people: Participant[]; rows: Message[]; member: string }>()
@@ -216,7 +217,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
       <button v-for="hit in hits" :key="hit.message.seq" class="history-hit" type="button"
         :aria-current="selected === hit.message.seq" @click="selected = hit.message.seq; emit('locate', selected)">
         <small><span class="im-clip" :class="{ mine: hit.message.senderId === member }">{{ hit.message.author }}</span>
-          <time :datetime="hit.message.createdAt">{{ hit.message.createdAt.slice(0, 16).replace('T', ' ') }}</time></small>
+          <time :datetime="hit.message.createdAt">{{ formatChatDateTime(hit.message.createdAt) }}</time></small>
         <span v-if="hit.message.quoteDeleted || hit.message.quote" class="quote">{{ hit.message.quoteDeleted ? '原消息已删除' : `${hit.message.quoteAuthor ?? ''} ${plainPreview(hit.message.quote ?? '')}`.trim() }}</span>
         <span class="snippet"><i v-if="hit.files.length" :class="hit.files[0]?.media ? 'ri-image-line' : 'ri-attachment-line'" />
           <template v-for="(part, index) in excerpt(hit)" :key="index"><mark v-if="index === 1">{{ part }}</mark><template v-else>{{ part }}</template></template>
