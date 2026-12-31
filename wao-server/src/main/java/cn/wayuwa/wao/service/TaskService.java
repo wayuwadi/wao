@@ -39,6 +39,12 @@ public class TaskService {
 
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(TaskService.class);
     private static final java.security.SecureRandom TASK_ID_RANDOM = new java.security.SecureRandom();
+    static final int BATCH_CHUNK_SIZE = 500;
+    private static final String[] TASK_DTO_COLUMNS = {
+        "id", "parent_task_id", "sort_order", "title", "project_id", "status", "pr",
+        "owner_id", "created_by", "created_at", "updated_at", "start_date", "due_date",
+        "waiting", "description", "detail_json", "completed_at"
+    };
     /** 已完成状态：进入时记完成时间，离开时清掉。 */
     public static final String DONE = "已完成";
     /** 想让同伴一起补充创意的状态：任务一进这个状态就自动分享到飞书群。 */
@@ -100,7 +106,8 @@ public class TaskService {
     public List<TaskDto> list(String memberId, boolean includeCompleted, LocalDateTime updatedAfter) {
         Set<String> visibleProjectIds = projects.visibleProjectIds(memberId);
         Set<String> sharedIds = sharedTaskIds(memberId);
-        QueryWrapper<TaskEntity> scope = listScope(memberId, visibleProjectIds, sharedIds, includeCompleted, updatedAfter);
+        QueryWrapper<TaskEntity> scope = listScope(memberId, visibleProjectIds, sharedIds, includeCompleted, updatedAfter)
+                .select(TASK_DTO_COLUMNS);
         List<TaskEntity> entities = orderChildEntities(taskMapper.selectList(scope));
         List<String> inboxIds = entities.stream()
                 .filter(e -> !StringUtils.hasText(e.getProjectId()))
@@ -132,16 +139,23 @@ public class TaskService {
                 .collect(Collectors.toUnmodifiableSet());
     }
 
-    /** 按指定候选 id 批量加载当前成员可见任务，避免 TodoDayService 全表拉取与解析 detail_json。 */
+    /** 按指定候选 id 批量加载当前成员可见任务，避免 TodoDayService 全表拉取与超长 IN 子句。 */
     public java.util.Map<String, TaskDto> visibleTasksByIds(String memberId, java.util.Collection<String> ids) {
         if (ids == null || ids.isEmpty()) return java.util.Map.of();
         List<String> distinctIds = ids.stream().filter(StringUtils::hasText).distinct().toList();
         if (distinctIds.isEmpty()) return java.util.Map.of();
         Set<String> visibleProjectIds = projects.visibleProjectIds(memberId);
         Set<String> sharedIds = sharedTaskIds(memberId);
-        QueryWrapper<TaskEntity> scope = listScope(memberId, visibleProjectIds, sharedIds, true, null)
-                .in("id", distinctIds);
-        List<TaskEntity> entities = orderChildEntities(taskMapper.selectList(scope));
+        List<TaskEntity> rawEntities = new ArrayList<>();
+        for (int offset = 0; offset < distinctIds.size(); offset += BATCH_CHUNK_SIZE) {
+            List<String> chunk = distinctIds.subList(offset, Math.min(offset + BATCH_CHUNK_SIZE, distinctIds.size()));
+            QueryWrapper<TaskEntity> scope = listScope(memberId, visibleProjectIds, sharedIds, true, null)
+                    .select(TASK_DTO_COLUMNS)
+                    .in("id", chunk);
+            List<TaskEntity> batch = taskMapper.selectList(scope);
+            if (batch != null && !batch.isEmpty()) rawEntities.addAll(batch);
+        }
+        List<TaskEntity> entities = orderChildEntities(rawEntities);
         if (entities.isEmpty()) return java.util.Map.of();
         List<String> inboxIds = entities.stream()
                 .filter(e -> !StringUtils.hasText(e.getProjectId()))
@@ -230,10 +244,16 @@ public class TaskService {
             Set<String> sharedIds, boolean includeCompleted, LocalDateTime updatedAfter) {
         var scope = new QueryWrapper<TaskEntity>();
         scope.and(q -> {
-            if (!visibleProjectIds.isEmpty()) q.in("project_id", visibleProjectIds).or();
+            if (visibleProjectIds != null && !visibleProjectIds.isEmpty()) {
+                appendChunkedIn(q, "project_id", visibleProjectIds);
+                q.or();
+            }
             q.nested(inbox -> inbox.eq("project_id", "").eq("owner_id", memberId));
-            if (!sharedIds.isEmpty()) {
-                q.or().nested(shared -> shared.eq("project_id", "").in("id", sharedIds));
+            if (sharedIds != null && !sharedIds.isEmpty()) {
+                q.or().nested(shared -> {
+                    shared.eq("project_id", "");
+                    appendChunkedIn(shared, "id", sharedIds);
+                });
             }
         });
         if (!includeCompleted) {
@@ -245,6 +265,21 @@ public class TaskService {
                     .nested(c -> c.isNull("updated_at").gt("created_at", updatedAfter)));
         }
         return scope;
+    }
+
+    private static void appendChunkedIn(QueryWrapper<TaskEntity> wrapper, String column, java.util.Collection<String> values) {
+        List<String> distinct = values.stream().filter(StringUtils::hasText).distinct().toList();
+        if (distinct.isEmpty()) return;
+        if (distinct.size() <= BATCH_CHUNK_SIZE) {
+            wrapper.in(column, distinct);
+            return;
+        }
+        wrapper.and(nested -> {
+            for (int offset = 0; offset < distinct.size(); offset += BATCH_CHUNK_SIZE) {
+                if (offset > 0) nested.or();
+                nested.in(column, distinct.subList(offset, Math.min(offset + BATCH_CHUNK_SIZE, distinct.size())));
+            }
+        });
     }
 
     private static void feed(java.security.MessageDigest md, String value) {
@@ -1214,14 +1249,19 @@ public class TaskService {
 
     private java.util.Map<String, List<String>> sharedMembersByTaskIds(List<String> taskIds) {
         if (jdbc == null || taskIds == null || taskIds.isEmpty()) return java.util.Map.of();
-        String placeholders = taskIds.stream().map(id -> "?").collect(Collectors.joining(","));
+        List<String> distinctIds = taskIds.stream().filter(StringUtils::hasText).distinct().toList();
+        if (distinctIds.isEmpty()) return java.util.Map.of();
         java.util.Map<String, List<String>> map = new java.util.HashMap<>();
-        jdbc.query(
-                "SELECT task_id, member_id FROM task_member_access WHERE task_id IN (" + placeholders + ") ORDER BY task_id, member_id",
-                rs -> {
-                    map.computeIfAbsent(rs.getString(1), unused -> new ArrayList<>()).add(rs.getString(2));
-                },
-                taskIds.toArray());
+        for (int offset = 0; offset < distinctIds.size(); offset += BATCH_CHUNK_SIZE) {
+            List<String> chunk = distinctIds.subList(offset, Math.min(offset + BATCH_CHUNK_SIZE, distinctIds.size()));
+            String placeholders = chunk.stream().map(id -> "?").collect(Collectors.joining(","));
+            jdbc.query(
+                    "SELECT task_id, member_id FROM task_member_access WHERE task_id IN (" + placeholders + ") ORDER BY task_id, member_id",
+                    rs -> {
+                        map.computeIfAbsent(rs.getString(1), unused -> new ArrayList<>()).add(rs.getString(2));
+                    },
+                    chunk.toArray());
+        }
         return map;
     }
 

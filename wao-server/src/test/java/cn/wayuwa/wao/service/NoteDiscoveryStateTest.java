@@ -52,9 +52,10 @@ class NoteDiscoveryStateTest {
     void save(DocEntity d,String origin) { tx.executeWithoutResult(status->{jdbc.update("UPDATE doc SET content_markdown=?,rev=? WHERE id=?",d.getContentMarkdown(),d.getRev(),d.getId());changes.saved(d,origin);}); }
     long sequence() { return NoteDiscoveryMapper.number(db.one("SELECT * FROM note_discovery_schedule WHERE member_id='m1'"),"change_seq"); }
     void artifact() {
-        when(docs.selectById("d1")).thenReturn(doc("d1","同一批名称又核对一次",1));when(docs.selectById("d2")).thenReturn(doc("d2","上周也核对这批名称",1));
+        DocEntity d1=doc("d1","同一批名称又核对一次",1), d2=doc("d2","上周也核对这批名称",1);
+        when(docs.selectList(any())).thenReturn(List.of(d1,d2));
         jdbc.update("INSERT INTO note_mining_artifact(id,member_id,origin,validity,content_text,rationale_text,headline,expires_at) VALUES('a','m1','AUTO','VALID','私有结论','私有解释','具体联系',TIMESTAMPADD(DAY,7,CURRENT_TIMESTAMP))");
-        for(String id:List.of("d1","d2")){var d=docs.selectById(id);jdbc.update("INSERT INTO note_mining_artifact_source(artifact_id,doc_id,doc_rev,doc_title,excerpt,source_ord,body_fingerprint) VALUES('a',?,1,'原文',?,0,?)",id,d.getContentMarkdown(),NoteDiscoveryIndexService.hash(d.getContentMarkdown()));}
+        for(DocEntity d:List.of(d1,d2)){jdbc.update("INSERT INTO note_mining_artifact_source(artifact_id,doc_id,doc_rev,doc_title,excerpt,source_ord,body_fingerprint) VALUES('a',?,1,'原文',?,0,?)",d.getId(),d.getContentMarkdown(),NoteDiscoveryIndexService.hash(d.getContentMarkdown()));}
     }
     @Test void repeatedSavesMergeAndUnchangedBodyDoesNotAdvanceFacts() {
         save(doc("d1","同一批名称又核对一次",1),"USER");save(doc("d1","同一批名称又核对一次  \r\n",2),"USER");assertThat(sequence()).isEqualTo(1);

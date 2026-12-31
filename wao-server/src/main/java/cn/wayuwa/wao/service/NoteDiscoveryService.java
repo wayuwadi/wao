@@ -4,6 +4,7 @@ import cn.wayuwa.wao.common.*;
 import cn.wayuwa.wao.domain.*;
 import cn.wayuwa.wao.mapper.*;
 import static cn.wayuwa.wao.mapper.NoteDiscoveryMapper.*;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.core.type.TypeReference;
 import java.time.*;
@@ -18,6 +19,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class NoteDiscoveryService {
     public static final String PREFERENCE_KEY="note-discovery-v1", PIPELINE="discovery-v3";
     public static final String GENERATE="NOTE_DISCOVERY_GENERATE", REVIEW="NOTE_DISCOVERY_REVIEW";
+    static final int BATCH_CHUNK_SIZE = 500;
+    private static final String[] DOC_FINGERPRINT_COLUMNS = {"id", "rev", "content_markdown", "content_json", "blocks_json"};
+    private static final String[] DOC_INDEX_COLUMNS = {"id", "rev", "title", "tags_json", "content_markdown", "content_json", "blocks_json"};
+    private static final String[] DOC_RETRIEVE_COLUMNS = {"id", "rev", "title", "created_at", "content_markdown", "content_json", "blocks_json"};
+    private static final String[] RUN_STATUS_COLUMNS = {"id", "status"};
+    private static final String[] RUN_PROGRESS_COLUMNS = {"id", "member_id", "ai_capability_id", "status", "response_text"};
     private final NoteDiscoveryMapper db;
     private final DocMapper docs;
     private final AiAssistantRunMapper runs;
@@ -71,14 +78,13 @@ public class NoteDiscoveryService {
             var a=db.one("SELECT * FROM note_mining_artifact WHERE id=? AND member_id=? AND validity='VALID' AND expires_at>CURRENT_TIMESTAMP(6)",id,member);
             if(a!=null&&!NoteDiscoveryValidator.hasInternalDetails(string(a,"headline"),string(a,"content_text"),string(a,"rationale_text"),string(a,"next_step"))&&!flagFeedback(member,id,"dismissed_at")) { item=artifact(member,a); if(Boolean.TRUE.equals(item.get("restricted")))item=null; }
         }
-        var job=db.one("SELECT result_type,status FROM note_mining_job WHERE member_id=? AND origin='AUTO' ORDER BY created_at DESC,id DESC LIMIT 1",member);
+        var job=db.one("SELECT result_type,status,source_count FROM note_mining_job WHERE member_id=? AND origin='AUTO' ORDER BY created_at DESC,id DESC LIMIT 1",member);
         String state=!flag(s,"enabled")?(number(s,"enable_generation")==0?"OFF":"PAUSED"):!availableFor(member)?"UNAVAILABLE":
                 job!=null&&"FAILED".equals(string(job,"status"))?"FAILED":job!=null&&"DEFERRED".equals(string(job,"status"))?"DEFERRED":string(s,"active_job_id")!=null?"PROCESSING":"READY";
         result.put("discovery",item);result.put("automationState",state);result.put("lastOutcome",string(job,"result_type"));
         result.put("revision",number(s,"change_seq")+":"+Objects.toString(id,""));
         var coverage=db.one("SELECT COUNT(*) AS eligible,SUM(CASE WHEN n.indexed_rev IS NOT NULL AND n.indexed_rev=d.rev THEN 1 ELSE 0 END) AS indexed FROM doc d JOIN kb k ON k.id=d.kb_id LEFT JOIN note_discovery_note_state n ON n.doc_id=d.id AND n.member_id=? WHERE d.author_id=? AND k.notes=1 AND k.deleted_at IS NULL AND d.deleted_at IS NULL AND d.archived_at IS NULL AND COALESCE(d.auto,0)=0 AND d.updated_at>=TIMESTAMPADD(DAY,-90,CURRENT_TIMESTAMP(6))",member,member);
-        var latest=db.one("SELECT source_count FROM note_mining_job WHERE member_id=? AND origin='AUTO' ORDER BY created_at DESC,id DESC LIMIT 1",member);
-        result.put("coverage",Map.of("days",90,"eligible",number(coverage,"eligible"),"indexed",number(coverage,"indexed"),"analyzed",number(latest,"source_count")));return result;
+        result.put("coverage",Map.of("days",90,"eligible",number(coverage,"eligible"),"indexed",number(coverage,"indexed"),"analyzed",number(job,"source_count")));return result;
     }
     private boolean flagFeedback(String member,String id,String field) {
         var f=db.one("SELECT * FROM note_discovery_feedback WHERE member_id=? AND item_id=?",member,id);return f!=null&&f.get(field)!=null;
@@ -126,16 +132,29 @@ public class NoteDiscoveryService {
     }
     private Map<String,Object> artifact(String member,Map<String,Object> a) {
         String id=string(a,"id");var sources=db.rows("SELECT * FROM note_mining_artifact_source WHERE artifact_id=? ORDER BY source_ord",id);
-        boolean internalDetails="AUTO".equals(string(a,"origin"))&&NoteDiscoveryValidator.hasInternalDetails(string(a,"headline"),string(a,"content_text"),string(a,"rationale_text"),string(a,"next_step"));
+        String origin=string(a,"origin");
+        boolean internalDetails="AUTO".equals(origin)&&NoteDiscoveryValidator.hasInternalDetails(string(a,"headline"),string(a,"content_text"),string(a,"rationale_text"),string(a,"next_step"));
         boolean safe=!sources.isEmpty()&&!internalDetails;List<Map<String,Object>> evidence=new ArrayList<>();
-        for(var source:sources) {
-            String doc=string(source,"doc_id");if(!db.eligible(member,doc)){safe=false;break;}
-            DocEntity live=docs.selectById(doc);
-            if("AUTO".equals(string(a,"origin")) && (!Objects.equals(string(source,"body_fingerprint"),NoteDiscoveryIndexService.hash(index.text(live)))||number(source,"doc_rev")!=(live.getRev()==null?1:live.getRev()))) {safe=false;break;}
-            List<String> quotes=source.get("quotes_json")==null?List.of(string(source,"excerpt")):readStrings(string(source,"quotes_json"));
-            for(String quote:quotes)evidence.add(Map.of("docId",doc,"docRev",number(source,"doc_rev"),"title",Objects.toString(string(source,"doc_title"),"小记"),"quote",quote,"sourceBasis",Objects.toString(string(source,"source_basis"),"LEGACY_UNKNOWN"),"basisRev",number(source,"basis_rev")));
+        if(safe) {
+            for(var source:sources) {
+                if(!db.eligible(member,string(source,"doc_id"))){safe=false;break;}
+            }
         }
-        var out=base(member,id,string(a,"origin"),!safe);out.put("kind",string(a,"kind"));
+        if(safe) {
+            Map<String,DocEntity> liveDocs="AUTO".equals(origin)
+                    ?loadDocsByIds(sources.stream().map(src->string(src,"doc_id")).toList(),DOC_FINGERPRINT_COLUMNS)
+                    :Map.of();
+            for(var source:sources) {
+                String doc=string(source,"doc_id");
+                if("AUTO".equals(origin)) {
+                    DocEntity live=liveDocs.get(doc);
+                    if(live==null||!Objects.equals(string(source,"body_fingerprint"),NoteDiscoveryIndexService.hash(index.text(live)))||number(source,"doc_rev")!=(live.getRev()==null?1:live.getRev())) {safe=false;break;}
+                }
+                List<String> quotes=source.get("quotes_json")==null?List.of(string(source,"excerpt")):readStrings(string(source,"quotes_json"));
+                for(String quote:quotes)evidence.add(Map.of("docId",doc,"docRev",number(source,"doc_rev"),"title",Objects.toString(string(source,"doc_title"),"小记"),"quote",quote,"sourceBasis",Objects.toString(string(source,"source_basis"),"LEGACY_UNKNOWN"),"basisRev",number(source,"basis_rev")));
+            }
+        }
+        var out=base(member,id,origin,!safe);out.put("kind",string(a,"kind"));
         out.put("headline",safe?Objects.toString(string(a,"headline"),string(a,"content_text")):internalDetails?"这条发现暂不可展示":"来源已不可访问");
         out.put("observation",safe?string(a,"content_text"):"");out.put("valueReason",safe?string(a,"rationale_text"):"");
         out.put("optionalNextStep",safe?string(a,"next_step"):null);out.put("evidence",safe?evidence:List.of());
@@ -188,13 +207,20 @@ public class NoteDiscoveryService {
         if(!available())return;
         long now=System.nanoTime();if(lastPollNanos!=0&&now-lastPollNanos<java.util.concurrent.TimeUnit.SECONDS.toNanos(20))return;lastPollNanos=now;
         String allowed=env.getProperty("wao.ai.discoveries.member-ids","");
+        List<Map<String,Object>> finishedAttempts=new ArrayList<>();
         for(var a:db.rows("SELECT a.*,r.member_id FROM note_discovery_ai_attempt a JOIN ai_assistant_run r ON r.id=a.ai_run_id WHERE a.execution_scope=? AND a.status IN ('QUEUED','RUNNING') AND r.status IN ('failed','succeeded')",local.capabilityId())) {
             String member=string(a,"member_id");if(!allowed.isBlank()&&!Arrays.asList(allowed.split(",")).contains(member))continue;
+            finishedAttempts.add(a);
+        }
+        Map<String,AiAssistantRunEntity> runsById=loadRunsByIds(
+                finishedAttempts.stream().map(a->string(a,"ai_run_id")).toList(),RUN_STATUS_COLUMNS);
+        for(var a:finishedAttempts) {
+            String member=string(a,"member_id");
             tx.executeWithoutResult(status -> {
                 var locked=db.one("SELECT * FROM note_discovery_ai_attempt WHERE id=? FOR UPDATE",string(a,"id"));
                 if(!Set.of("QUEUED","RUNNING").contains(string(locked,"status")))return;
                 if("QUEUED".equals(string(locked,"status")))refund(locked,member);
-                var run=runs.selectById(string(a,"ai_run_id"));
+                var run=runsById.get(string(a,"ai_run_id"));
                 boolean succeeded=run!=null&&"succeeded".equals(run.getStatus());
                 db.update("UPDATE note_discovery_ai_attempt SET status=?,error_code=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",succeeded?"SUCCEEDED":"FAILED",succeeded?null:"CALL_FAILED",string(a,"id"));
             });
@@ -225,11 +251,15 @@ public class NoteDiscoveryService {
                 String id=string(s,"active_job_id");
                 String code=ex instanceof IllegalArgumentException?"PROTOCOL_ERROR":ex instanceof BadRequestException?"CONFIG_UNAVAILABLE":"SOURCE_UNAVAILABLE";
                 if(id!=null) {
-                    if(code.equals("PROTOCOL_ERROR")&&number(db.one("SELECT COUNT(*) AS n FROM note_discovery_ai_attempt WHERE job_id=? AND phase=?",id,string(db.one("SELECT phase FROM note_mining_job WHERE id=?",id),"phase")),"n")<2&&number(db.one("SELECT attempt_count FROM note_mining_job WHERE id=?",id),"attempt_count")<4) {
-                        db.update("UPDATE note_mining_job SET status='DEFERRED',result_type='PROTOCOL_ERROR',error_code='PROTOCOL_ERROR',ai_run_id=NULL,retry_at=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP(6)) WHERE id=?",id);delay(member,5);return;
+                    if(code.equals("CONFIG_UNAVAILABLE")) {
+                        db.update("UPDATE note_mining_job SET status='DEFERRED',result_type=?,error_code=?,retry_at=TIMESTAMPADD(MINUTE,15,CURRENT_TIMESTAMP(6)) WHERE id=?",code,code,id);
+                    } else {
+                        var failedJob=db.one("SELECT * FROM note_mining_job WHERE id=?",id);
+                        if(code.equals("PROTOCOL_ERROR")&&number(db.one("SELECT COUNT(*) AS n FROM note_discovery_ai_attempt WHERE job_id=? AND phase=?",id,string(failedJob,"phase")),"n")<2&&number(failedJob,"attempt_count")<4) {
+                            db.update("UPDATE note_mining_job SET status='DEFERRED',result_type='PROTOCOL_ERROR',error_code='PROTOCOL_ERROR',ai_run_id=NULL,retry_at=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP(6)) WHERE id=?",id);delay(member,5);return;
+                        }
+                        terminal(failedJob,"FAILED",code);
                     }
-                    if(code.equals("CONFIG_UNAVAILABLE")) db.update("UPDATE note_mining_job SET status='DEFERRED',result_type=?,error_code=?,retry_at=TIMESTAMPADD(MINUTE,15,CURRENT_TIMESTAMP(6)) WHERE id=?",code,code,id);
-                    else { terminal(db.one("SELECT * FROM note_mining_job WHERE id=?",id),"FAILED",code); }
                 } else {
                     db.update("INSERT INTO note_mining_job(id,member_id,source_snapshot_json,source_count,origin,status,result_type,error_code,finished_at) VALUES(?,?,'[]',0,'AUTO','DEFERRED',?,?,CURRENT_TIMESTAMP(6))","nd"+UUID.randomUUID().toString().replace("-",""),member,code,code);
                 }
@@ -254,8 +284,9 @@ public class NoteDiscoveryService {
         if(!allow.isBlank()) { List<String> ids=Arrays.asList(allow.split(","));scoped=" AND d.id IN ("+String.join(",",Collections.nCopies(ids.size(),"?"))+")";args.addAll(ids); }
         int size=Math.min(20,remaining);args.add(size);
         var rows=flag(s,"index_complete")?List.<Map<String,Object>>of():db.rows("SELECT d.id,d.created_at FROM doc d JOIN kb k ON k.id=d.kb_id WHERE d.author_id=? AND k.notes=1 AND k.deleted_at IS NULL AND d.deleted_at IS NULL AND d.archived_at IS NULL AND COALESCE(d.auto,0)=0 AND d.created_at<=? AND d.created_at"+(phase.equals("RECENT")?">=":"<")+"TIMESTAMPADD(DAY,-90,?) AND (d.created_at<? OR (d.created_at=? AND d.id<?))"+scoped+" ORDER BY d.created_at DESC,d.id DESC LIMIT ?",args.toArray());
+        Map<String,DocEntity> backfillDocs=loadDocsByIds(rows.stream().map(r->string(r,"id")).toList(),DOC_INDEX_COLUMNS);
         for(var row:rows) {
-            String id=string(row,"id");indexDoc(member,docs.selectById(id));remaining--;countIndex(member);
+            String id=string(row,"id");indexDoc(member,backfillDocs.get(id));remaining--;countIndex(member);
             cursorTime=string(row,"created_at");cursorId=id;
         }
         boolean complete=flag(s,"index_complete");
@@ -263,8 +294,14 @@ public class NoteDiscoveryService {
             if(phase.equals("RECENT")){phase="HISTORY";cursorTime=high;cursorId="~";}else complete=true;
         }
         db.update("UPDATE note_discovery_schedule SET backfill_cursor_json=?,index_complete=? WHERE member_id=?",write(Map.of("phase",phase,"time",cursorTime,"id",cursorId)),complete,member);
-        if(remaining>0)for(var row:db.rows("SELECT doc_id FROM note_discovery_note_state WHERE member_id=? AND eligible=1 AND indexed_rev IS NULL AND stable_after<=CURRENT_TIMESTAMP(6) ORDER BY change_seq LIMIT ?",member,Math.min(8,remaining))) {
-            String id=string(row,"doc_id");if(allow.isBlank()||Arrays.asList(allow.split(",")).contains(id)){indexDoc(member,docs.selectById(id));countIndex(member);}
+        if(remaining>0) {
+            List<String> allowedIds=allow.isBlank()?List.of():Arrays.asList(allow.split(","));
+            List<String> pendingIds=new ArrayList<>();
+            for(var row:db.rows("SELECT doc_id FROM note_discovery_note_state WHERE member_id=? AND eligible=1 AND indexed_rev IS NULL AND stable_after<=CURRENT_TIMESTAMP(6) ORDER BY change_seq LIMIT ?",member,Math.min(8,remaining))) {
+                String id=string(row,"doc_id");if(allowedIds.isEmpty()||allowedIds.contains(id))pendingIds.add(id);
+            }
+            Map<String,DocEntity> pendingDocs=loadDocsByIds(pendingIds,DOC_INDEX_COLUMNS);
+            for(String id:pendingIds){indexDoc(member,pendingDocs.get(id));countIndex(member);}
         }
     }
     private void countIndex(String member) { db.update("UPDATE note_discovery_daily_budget SET indexed_docs=indexed_docs+1 WHERE budget_day=DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR) AND scope='MEMBER' AND scope_id=?",member); }
@@ -309,7 +346,8 @@ public class NoteDiscoveryService {
     }
     private List<NoteDiscoveryValidator.Material> retrieve(String member,List<Map<String,Object>> seeds) {
         Set<String> seedIds=new LinkedHashSet<>();Set<String> terms=new HashSet<>();
-        for(var seed:seeds){String id=string(seed,"doc_id");DocEntity d=docs.selectById(id);if(d!=null&&db.eligible(member,id)){seedIds.add(id);terms.addAll(index.terms(index.text(d)));}}
+        Map<String,DocEntity> loadedDocs=new HashMap<>(loadDocsByIds(seeds.stream().map(seed->string(seed,"doc_id")).toList(),DOC_RETRIEVE_COLUMNS));
+        for(var seed:seeds){String id=string(seed,"doc_id");DocEntity d=loadedDocs.get(id);if(d!=null&&db.eligible(member,id)){seedIds.add(id);terms.addAll(index.terms(index.text(d)));}}
         Map<String,Integer> scores=new HashMap<>();Set<String> counterIds=new LinkedHashSet<>();
         List<String> hashes=terms.stream().map(NoteDiscoveryIndexService::hash).sorted().toList();
         // 按倒排键召回，不扫描整位成员的词项。后续状态单独检索，不能被支持材料的前 40 名挤掉。
@@ -321,9 +359,13 @@ public class NoteDiscoveryService {
         }
         seedIds.forEach(id->scores.merge(id,1,Integer::sum));
         if(counterIds.size()>12)throw new ContextLimitException();
-        List<DocEntity> pool=scores.entrySet().stream().sorted(Map.Entry.<String,Integer>comparingByValue().reversed()).limit(28)
-                .map(e->docs.selectById(e.getKey())).filter(Objects::nonNull).filter(d->db.eligible(member,d.getId())).collect(java.util.stream.Collectors.toCollection(ArrayList::new));
-        for(String id:counterIds)if(pool.stream().noneMatch(d->id.equals(d.getId()))&&db.eligible(member,id)){DocEntity d=docs.selectById(id);if(d!=null)pool.add(d);}
+        List<String> topScoreIds=scores.entrySet().stream().sorted(Map.Entry.<String,Integer>comparingByValue().reversed()).limit(28).map(Map.Entry::getKey).toList();
+        List<String> missingIds=new ArrayList<>();
+        for(String id:topScoreIds)if(!loadedDocs.containsKey(id))missingIds.add(id);
+        for(String id:counterIds)if(!loadedDocs.containsKey(id))missingIds.add(id);
+        if(!missingIds.isEmpty())loadedDocs.putAll(loadDocsByIds(missingIds,DOC_RETRIEVE_COLUMNS));
+        List<DocEntity> pool=topScoreIds.stream().map(loadedDocs::get).filter(Objects::nonNull).filter(d->db.eligible(member,d.getId())).collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+        for(String id:counterIds)if(pool.stream().noneMatch(d->id.equals(d.getId()))&&db.eligible(member,id)){DocEntity d=loadedDocs.get(id);if(d!=null)pool.add(d);}
         Comparator<DocEntity> recent=Comparator.comparing(d->d.getCreatedAt()==null?LocalDateTime.MIN:d.getCreatedAt());
         List<DocEntity> ordered=new ArrayList<>();
         pool.stream().filter(d->seedIds.contains(d.getId())).forEach(ordered::add);
@@ -394,7 +436,11 @@ public class NoteDiscoveryService {
     private boolean fresh(Map<String,Object> job,List<NoteDiscoveryValidator.Material> materials) {
         String member=string(job,"member_id");var s=db.one("SELECT * FROM note_discovery_schedule WHERE member_id=?",member);
         if(!flag(s,"enabled")||number(s,"enable_generation")!=number(job,"enable_generation")||!availableFor(member)||!PIPELINE.equals(string(job,"pipeline_version"))||!NoteDiscoveryValidator.PROMPT_VERSION.equals(string(job,"prompt_version")))return false;
-        for(var m:materials){String scope=env.getProperty("wao.ai.discoveries.document-ids","");if(!scope.isBlank()&&!Arrays.asList(scope.split(",")).contains(m.docId()))return false;if(!db.eligible(member,m.docId()))return false;var d=docs.selectById(m.docId());if(d==null||m.docRev()!=(d.getRev()==null?1:d.getRev())||!m.fingerprint().equals(NoteDiscoveryIndexService.hash(index.text(d))))return false;}return true;
+        String scope=env.getProperty("wao.ai.discoveries.document-ids","");
+        List<String> allowedIds=scope.isBlank()?List.of():Arrays.asList(scope.split(","));
+        for(var m:materials){if(!allowedIds.isEmpty()&&!allowedIds.contains(m.docId()))return false;if(!db.eligible(member,m.docId()))return false;}
+        Map<String,DocEntity> docsById=loadDocsByIds(materials.stream().map(NoteDiscoveryValidator.Material::docId).toList(),DOC_FINGERPRINT_COLUMNS);
+        for(var m:materials){var d=docsById.get(m.docId());if(d==null||m.docRev()!=(d.getRev()==null?1:d.getRev())||!m.fingerprint().equals(NoteDiscoveryIndexService.hash(index.text(d))))return false;}return true;
     }
     private void progress(Map<String,Object> s,String token) {
         var job=db.one("SELECT * FROM note_mining_job WHERE id=? FOR UPDATE",string(s,"active_job_id"));if(job==null){db.update("UPDATE note_discovery_schedule SET active_job_id=NULL WHERE member_id=?",string(s,"member_id"));return;}
@@ -404,7 +450,7 @@ public class NoteDiscoveryService {
         if(!fresh(job,materials)){terminal(job,"SUPERSEDED",flag(s,"enabled")?"STALE_INPUT":"PAUSED");return;}
         String phase=string(job,"phase");String runId=string(job,"ai_run_id");
         if(runId==null||"DEFERRED".equals(string(job,"status"))){submit(job,phase,phase.equals("GENERATING")?validator.generationPrompt(input):validator.reviewPrompt(input,string(job,"candidate_json")));return;}
-        var run=runs.selectById(runId);if(run==null){terminal(job,"FAILED","CALL_FAILED");return;}
+        var run=loadRunsByIds(List.of(runId),RUN_PROGRESS_COLUMNS).get(runId);if(run==null){terminal(job,"FAILED","CALL_FAILED");return;}
         if(!string(job,"member_id").equals(run.getMemberId())||!string(job,"execution_scope").equals(run.getAiCapabilityId()))throw new IllegalStateException("来源范围失效");
         if(Set.of("secure_queued","provider_running").contains(run.getStatus()))return;
         if(!"succeeded".equals(run.getStatus())) {
@@ -532,6 +578,34 @@ public class NoteDiscoveryService {
             });
         }
         if(allowed.isBlank())db.update("DELETE FROM note_discovery_daily_budget WHERE scope='GLOBAL' AND budget_day<DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR)-INTERVAL 180 DAY");
+    }
+    private Map<String,DocEntity> loadDocsByIds(Collection<String> ids,String... columns) {
+        List<String> distinct=distinctNonBlank(ids);
+        if(distinct.isEmpty())return Map.of();
+        Map<String,DocEntity> out=new LinkedHashMap<>(distinct.size());
+        for(int offset=0;offset<distinct.size();offset+=BATCH_CHUNK_SIZE) {
+            List<String> chunk=distinct.subList(offset,Math.min(offset+BATCH_CHUNK_SIZE,distinct.size()));
+            List<DocEntity> rows=docs.selectList(new QueryWrapper<DocEntity>().select(columns).in("id",chunk));
+            if(rows!=null)for(DocEntity row:rows)if(row!=null&&row.getId()!=null)out.put(row.getId(),row);
+        }
+        return out;
+    }
+    private Map<String,AiAssistantRunEntity> loadRunsByIds(Collection<String> ids,String... columns) {
+        List<String> distinct=distinctNonBlank(ids);
+        if(distinct.isEmpty())return Map.of();
+        Map<String,AiAssistantRunEntity> out=new LinkedHashMap<>(distinct.size());
+        for(int offset=0;offset<distinct.size();offset+=BATCH_CHUNK_SIZE) {
+            List<String> chunk=distinct.subList(offset,Math.min(offset+BATCH_CHUNK_SIZE,distinct.size()));
+            List<AiAssistantRunEntity> rows=runs.selectList(new QueryWrapper<AiAssistantRunEntity>().select(columns).in("id",chunk));
+            if(rows!=null)for(AiAssistantRunEntity row:rows)if(row!=null&&row.getId()!=null)out.put(row.getId(),row);
+        }
+        return out;
+    }
+    private static List<String> distinctNonBlank(Collection<String> ids) {
+        if(ids==null||ids.isEmpty())return List.of();
+        Set<String> seen=new LinkedHashSet<>();
+        for(String id:ids)if(id!=null&&!id.isBlank())seen.add(id);
+        return seen.isEmpty()?List.of():new ArrayList<>(seen);
     }
     private String write(Object value){try{return json.writeValueAsString(value);}catch(Exception ex){throw new IllegalStateException("发现状态无法序列化",ex);}}
     private JsonNode read(String value){try{return json.readTree(value);}catch(Exception ex){throw new IllegalArgumentException("PROTOCOL_ERROR");}}

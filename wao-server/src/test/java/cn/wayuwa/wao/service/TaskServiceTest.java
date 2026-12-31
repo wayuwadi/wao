@@ -873,4 +873,80 @@ class TaskServiceTest {
                 "2026-08-13", null, "", List.of(), List.of(), List.of(), List.of(), List.of(),
                 List.of(), List.of(), List.of(), List.of(), null, null, null);
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listAndVisibleTasksByIdsUseExplicitProjectionAndChunkOver500Ids() {
+        when(projects.visibleProjectIds("wg")).thenReturn(Set.of("p1"));
+        TaskEntity entity = todo();
+        when(mapper.selectList(any())).thenReturn(List.of(entity));
+
+        List<TaskDto> listed = service.list("wg", true, null);
+        assertThat(listed).hasSize(1);
+        assertThat(listed.get(0).steps()).hasSize(1);
+
+        ArgumentCaptor<QueryWrapper<TaskEntity>> listCaptor = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(mapper, times(1)).selectList(listCaptor.capture());
+        assertThat(listCaptor.getValue().getSqlSelect())
+                .contains("id", "parent_task_id", "sort_order", "title", "project_id", "detail_json", "completed_at");
+
+        // 空集合 / 全空白 ID 早返，不触发查库
+        assertThat(service.visibleTasksByIds("wg", List.of())).isEmpty();
+        assertThat(service.visibleTasksByIds("wg", java.util.Arrays.asList(null, "", "   "))).isEmpty();
+        verify(mapper, times(1)).selectList(any());
+
+        // 1005 个去重 ID 拆分为 500 + 500 + 5 三次批量查库
+        java.util.List<String> manyIds = new java.util.ArrayList<>();
+        java.util.Map<String, TaskEntity> byId = new java.util.HashMap<>();
+        for (int i = 0; i < 1005; i++) {
+            String tid = "t-" + i;
+            manyIds.add(tid);
+            TaskEntity row = todo();
+            row.setId(tid);
+            row.setTitle("任务-" + i);
+            byId.put(tid, row);
+        }
+        manyIds.add("t-0"); // 重复 ID 应去重
+        when(mapper.selectList(any())).thenAnswer(inv -> {
+            QueryWrapper<TaskEntity> qw = inv.getArgument(0);
+            qw.getSqlSegment();
+            java.util.List<TaskEntity> matched = new java.util.ArrayList<>();
+            for (Object val : qw.getParamNameValuePairs().values()) {
+                if (val instanceof String s && byId.containsKey(s)) matched.add(byId.get(s));
+            }
+            return matched;
+        });
+
+        var result = service.visibleTasksByIds("wg", manyIds);
+        assertThat(result).hasSize(1005);
+        assertThat(result.get("t-1004").title()).isEqualTo("任务-1004");
+
+        ArgumentCaptor<QueryWrapper<TaskEntity>> batchCaptor = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(mapper, times(4)).selectList(batchCaptor.capture()); // 1 次 list + 3 次分片
+        assertThat(batchCaptor.getAllValues().subList(1, 4)).allSatisfy(qw ->
+                assertThat(qw.getSqlSelect()).contains("id", "detail_json", "completed_at"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void visibleTaskIdsAndListEtagKeepLightweightProjectionAndChunkLargeProjectScope() {
+        java.util.Set<String> manyProjects = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < 505; i++) manyProjects.add("p-" + i);
+        when(projects.visibleProjectIds("wg")).thenReturn(manyProjects);
+        when(mapper.selectList(any())).thenReturn(List.of());
+
+        service.visibleTaskIds("wg");
+        service.listEtag("wg", true, null, "");
+
+        ArgumentCaptor<QueryWrapper<TaskEntity>> captor = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(mapper, times(2)).selectList(captor.capture());
+        assertThat(captor.getAllValues().get(0).getSqlSelect()).isEqualTo("id");
+        assertThat(captor.getAllValues().get(1).getSqlSelect())
+                .doesNotContain("detail_json")
+                .doesNotContain("description")
+                .contains("id", "updated_at", "completed_at");
+        // >500 项目集合被拆成两个 IN 子句 OR 连接
+        String segment = captor.getAllValues().get(0).getSqlSegment();
+        assertThat(segment).contains("project_id IN").contains(" OR project_id IN");
+    }
 }

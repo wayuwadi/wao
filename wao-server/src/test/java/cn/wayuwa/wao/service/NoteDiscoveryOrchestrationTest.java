@@ -18,7 +18,7 @@ class NoteDiscoveryOrchestrationTest {
     @BeforeEach void setup() throws Exception {
         db=mock(NoteDiscoveryMapper.class);local=mock(LocalNoteAiService.class);when(local.enabled()).thenReturn(true);when(local.ready()).thenReturn(true);when(local.capabilityId()).thenReturn("own-scope");
         var docs=mock(DocMapper.class);var runs=mock(AiAssistantRunMapper.class);var crypto=mock(VaultCryptoService.class);
-        var doc=new DocEntity();doc.setId("synthetic-doc");doc.setAuthorId("m1");doc.setRev(1);doc.setContentMarkdown("合成事实");when(docs.selectById("synthetic-doc")).thenReturn(doc);when(db.eligible("m1","synthetic-doc")).thenReturn(true);
+        var doc=new DocEntity();doc.setId("synthetic-doc");doc.setAuthorId("m1");doc.setRev(1);doc.setContentMarkdown("合成事实");when(docs.selectList(any())).thenReturn(List.of(doc));when(db.eligible("m1","synthetic-doc")).thenReturn(true);
         var material=new NoteDiscoveryValidator.Material("synthetic-doc",1,"合成","合成事实",NoteDiscoveryIndexService.hash("合成事实"),"USER","2026-10-03");
         when(crypto.decrypt(any(byte[].class),any(byte[].class))).thenReturn(json.writeValueAsString(Map.of("materials",List.of(material),"existing",List.of())));
         schedule=new HashMap<>(Map.of("member_id","m1","enabled",true,"enable_generation",1L,"active_job_id","j","lease_epoch",1L));
@@ -28,7 +28,7 @@ class NoteDiscoveryOrchestrationTest {
         when(db.lock("m1")).thenAnswer(call->schedule);when(db.claim(eq("m1"),anyString(),eq(120))).thenAnswer(call->{schedule.put("lease_token",call.getArgument(1));return 1;});
         when(db.one(anyString(),any(Object[].class))).thenAnswer(call->{String sql=call.getArgument(0);if(sql.contains("COUNT(*)"))return Map.of("n",count.get());if(sql.contains("AS day"))return Map.of("day","2026-10-03");if(sql.contains("note_discovery_ai_attempt"))return attempt;if(sql.contains("note_mining_job"))return job;if(sql.contains("note_discovery_schedule"))return schedule;if(sql.contains("scope='MEMBER'"))return Map.of("started_calls",1);if(sql.contains("scope='GLOBAL'"))return Map.of("started_calls",0);return null;});
         when(db.update(anyString(),any(Object[].class))).thenReturn(1);
-        run=new AiAssistantRunEntity();run.setId("r");run.setMemberId("m1");run.setAiCapabilityId("own-scope");run.setUsagePurpose(NoteDiscoveryService.GENERATE);run.setStatus("succeeded");run.setResponseText("invalid JSON");when(runs.selectById("r")).thenReturn(run);
+        run=new AiAssistantRunEntity();run.setId("r");run.setMemberId("m1");run.setAiCapabilityId("own-scope");run.setUsagePurpose(NoteDiscoveryService.GENERATE);run.setStatus("succeeded");run.setResponseText("invalid JSON");when(runs.selectList(any())).thenReturn(List.of(run));
         env=new MockEnvironment().withProperty("wao.ai.discoveries.enabled","true");var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID(),"sa","");
         service=new NoteDiscoveryService(db,docs,runs,local,mock(LocalCodexModelService.class),mock(MemberPreferenceMapper.class),new NoteDiscoveryIndexService(json),new NoteDiscoveryValidator(json),json,crypto,env,new DataSourceTransactionManager(ds));
     }
