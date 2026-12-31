@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { toast } from '@/composables/toast'
 import { useAppIcon, type WaoAppIconPresetId } from '@/utils/appIcon'
@@ -29,8 +29,16 @@ function triggerPop() {
   if (popTimer) clearTimeout(popTimer)
   popTimer = setTimeout(() => {
     popping.value = false
+    popTimer = null
   }, 140)
 }
+
+onBeforeUnmount(() => {
+  if (popTimer) {
+    clearTimeout(popTimer)
+    popTimer = null
+  }
+})
 
 async function handleCycle(delta: number) {
   triggerPop()
@@ -102,7 +110,7 @@ async function handleRemoveCustom() {
         <i class="ri-apps-2-line" aria-hidden="true"></i>
         <span>应用图标</span>
       </h3>
-      <p class="icon-desc">选择内置预设或上传自定义图片，支持键盘左右键切换或直接拖入预览区。</p>
+      <span class="preset-status">{{ isCustom ? '自定义' : activePreset.name }}</span>
     </div>
 
     <div
@@ -146,31 +154,35 @@ async function handleRemoveCustom() {
       </div>
 
       <div class="preset-meta">
-        <div class="preset-name-row">
-          <span class="preset-name">{{ isCustom ? '自定义图标' : activePreset.name }}</span>
-          <span class="preset-badge">{{ isCustom ? '已上传' : activePreset.badge }}</span>
-        </div>
-        <p class="preset-desc">
-          {{
-            isCustom
-              ? `${customFileName ? `来源：${customFileName} · ` : ''}已自动居中 1:1 裁切并按 macOS 规范圆角渲染`
-              : activePreset.desc
-          }}
-        </p>
+        <span class="preset-name">{{ isCustom ? '自定义图标' : activePreset.name }}</span>
+        <span v-if="isCustom && customFileName" class="preset-file">{{ customFileName }}</span>
       </div>
 
-      <div class="preset-dots" role="tablist" aria-label="内置图标预设">
+      <div class="preset-grid" role="tablist" aria-label="内置图标预设">
         <button
           v-for="(preset, index) in presets"
           :key="preset.id"
           type="button"
           role="tab"
-          class="preset-dot"
+          class="preset-tile"
           :class="{ active: !isCustom && index === activePresetIndex }"
           :aria-selected="!isCustom && index === activePresetIndex"
           :aria-label="preset.name"
+          :disabled="busy"
           @click="handleSelectPreset(preset.id)"
-        ></button>
+        >
+          <span
+            class="preset-swatch"
+            :style="{ background: preset.bgStart, color: preset.stroke }"
+            aria-hidden="true"
+          >
+            <i class="ri-apps-2-line"></i>
+          </span>
+          <span class="preset-tile-label">{{ preset.name }}</span>
+          <span v-if="!isCustom && index === activePresetIndex" class="preset-check" aria-hidden="true">
+            <i class="ri-check-line"></i>
+          </span>
+        </button>
       </div>
 
       <div class="actions-row">
@@ -189,7 +201,7 @@ async function handleRemoveCustom() {
           @click="openFilePicker"
         >
           <i class="ri-upload-2-line" aria-hidden="true"></i>
-          <span>替换自定义图标…</span>
+          <span>上传自定义图标…</span>
         </WaoButton>
         <WaoButton
           v-if="isCustom"
@@ -207,10 +219,6 @@ async function handleRemoveCustom() {
         <i class="ri-error-warning-line" aria-hidden="true"></i>
         <span>{{ errorMessage }}</span>
       </p>
-
-      <p class="platform-hint">
-        实时作用于当前浏览器标签页与 Mac 运行时 Dock / ⌘Tab，不影响应用签名
-      </p>
     </div>
   </section>
 </template>
@@ -227,8 +235,9 @@ async function handleRemoveCustom() {
 
 .icon-head {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-2);
 }
 
 .icon-title {
@@ -247,10 +256,8 @@ async function handleRemoveCustom() {
   color: var(--wao-text-2);
 }
 
-.icon-desc {
-  margin: 0;
-  font-size: var(--wao-font-help);
-  line-height: 1.6;
+.preset-status {
+  font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
 }
 
@@ -260,10 +267,10 @@ async function handleRemoveCustom() {
   align-items: center;
   gap: var(--wao-space-2);
   padding: var(--wao-space-3) var(--wao-space-2);
-  background: var(--wao-bg-sub);
+  background: var(--wao-bg-card);
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.2s ease;
 }
 
 .icon-stage:focus-visible {
@@ -288,8 +295,8 @@ async function handleRemoveCustom() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   padding: 0;
   border: 1px solid var(--wao-line-control);
   border-radius: 50%;
@@ -297,12 +304,11 @@ async function handleRemoveCustom() {
   color: var(--wao-text);
   font-size: var(--wao-font-section);
   cursor: pointer;
-  transition: border-color 0.18s ease, color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
 }
 
 .nav-arrow:hover:not(:disabled) {
-  border-color: var(--wao-primary);
-  color: var(--wao-primary-text);
+  border-color: var(--wao-line-strong);
   background: var(--wao-bg-hover);
 }
 
@@ -321,17 +327,17 @@ async function handleRemoveCustom() {
 }
 
 .icon-preview-box {
-  width: 96px;
-  height: 96px;
+  width: 84px;
+  height: 84px;
   border-radius: var(--wao-app-icon-radius);
   overflow: hidden;
-  background: var(--wao-bg-card);
-  box-shadow: var(--wao-app-icon-shadow);
-  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line);
+  transition: transform 0.2s ease;
 }
 
 .icon-preview-box.is-popping {
-  transform: scale(0.93);
+  transform: scale(0.94);
 }
 
 .icon-preview-box img {
@@ -343,14 +349,6 @@ async function handleRemoveCustom() {
 
 .preset-meta {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  text-align: center;
-}
-
-.preset-name-row {
-  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--wao-space-1);
@@ -363,51 +361,91 @@ async function handleRemoveCustom() {
   color: var(--wao-text);
 }
 
-.preset-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+.preset-file {
   font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
-  line-height: 1.4;
-}
-
-.preset-desc {
-  margin: 0;
-  max-width: 540px;
-  font-size: var(--wao-font-caption);
-  line-height: 1.5;
   color: var(--wao-text-3);
 }
 
-.preset-dots {
-  display: inline-flex;
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--wao-space-1);
+  width: 100%;
+  max-width: 560px;
+}
+
+.preset-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 6px;
-}
-
-.preset-dot {
-  width: 7px;
-  height: 7px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-line-strong);
+  padding: 10px 6px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font: inherit;
   cursor: pointer;
-  transition: width 0.2s ease, background-color 0.2s ease;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
 }
 
-.preset-dot.active {
-  width: 20px;
-  background: var(--wao-primary);
+.preset-tile:hover:not(:disabled) {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 
-.preset-dot:focus-visible {
+.preset-tile.active {
+  border: 1.5px solid var(--wao-primary);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+}
+
+.preset-tile:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 2px;
+}
+
+.preset-tile:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.preset-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line);
+  font-size: var(--wao-font-body);
+}
+
+.preset-tile-label {
+  font-size: var(--wao-font-caption);
+  line-height: 1.3;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.preset-check {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-caption);
 }
 
 .actions-row {
@@ -432,14 +470,6 @@ async function handleRemoveCustom() {
   line-height: 1.5;
 }
 
-.platform-hint {
-  margin: 0;
-  text-align: center;
-  font-size: var(--wao-font-caption);
-  line-height: 1.5;
-  color: var(--wao-text-3);
-}
-
 .sr-only {
   position: absolute;
   width: 1px;
@@ -452,10 +482,16 @@ async function handleRemoveCustom() {
   border: 0;
 }
 
+@media (max-width: 560px) {
+  .preset-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .icon-preview-box,
   .nav-arrow,
-  .preset-dot,
+  .preset-tile,
   .icon-stage {
     transition: none;
   }
