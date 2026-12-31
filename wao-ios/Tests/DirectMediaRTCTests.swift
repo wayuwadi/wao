@@ -150,8 +150,24 @@ struct DirectMediaRTCTests {
     // MARK: - 3. Session Controller State Machine: Join, Mute, Speaker/Bluetooth, Pip Swap & Hangup Leave
 
     private actor MockSignalingAPI: DirectMediaSignalingAPI {
+        private(set) var stateCalls: [String] = []
         private(set) var presenceCalls: [(roomId: String, request: DirectMediaPresenceRequest)] = []
         private(set) var tokenCalls: [String] = []
+
+        var stateResponse: DirectMediaStateResponse? = nil
+        var presenceTransportMode: String = "livekit"
+        var presenceParticipants: [DirectMediaParticipantState] = [
+            DirectMediaParticipantState(
+                memberId: "peer",
+                sessionId: "mac-01",
+                cameraOn: true,
+                screenOn: true,
+                audioOn: true,
+                watching: false,
+                updatedAt: 1_798_620_192_000
+            )
+        ]
+        var tokenError: Error? = nil
         let tokenResponse = LiveKitTokenResponse(
             url: "",
             token: "mock-jwt-token",
@@ -160,43 +176,72 @@ struct DirectMediaRTCTests {
             expiresAt: 1_798_623_600_000
         )
 
+        func setStateResponse(_ state: DirectMediaStateResponse?) {
+            stateResponse = state
+        }
+
+        func setPresenceTransportMode(_ mode: String) {
+            presenceTransportMode = mode
+        }
+
+        func setTokenError(_ error: Error?) {
+            tokenError = error
+        }
+
+        func fetchState(roomId: String) async throws -> DirectMediaStateResponse? {
+            stateCalls.append(roomId)
+            return stateResponse
+        }
+
         func reportPresence(roomId: String, request: DirectMediaPresenceRequest) async throws -> DirectMediaStateResponse {
             presenceCalls.append((roomId, request))
-            return DirectMediaStateResponse(roomId: roomId, participants: [], transportMode: "livekit")
+            return DirectMediaStateResponse(
+                roomId: roomId,
+                participants: presenceParticipants,
+                transportMode: presenceTransportMode
+            )
         }
 
         func fetchLiveKitToken(roomId: String) async throws -> LiveKitTokenResponse {
             tokenCalls.append(roomId)
+            if let tokenError {
+                throw tokenError
+            }
             return tokenResponse
         }
     }
 
-    @Test @MainActor func sessionControllerLifecycleAudioRoutesAndHangupLeave() async {
+    @Test @MainActor func sessionControllerDefaultsMutedOnJoinAndTogglesExplicitMic() async {
         let signaling = MockSignalingAPI()
         let rtc = MockDirectMediaRTCClient()
         let controller = DirectMediaSessionController(
             roomId: "chat",
             peerName: "小雨",
             initialMode: .screen,
+            myMemberId: "demo",
             sessionId: "ios-test-01",
             signaling: signaling,
             rtc: rtc,
-            heartbeatInterval: 0
+            heartbeatInterval: 0,
+            peerLeaveGraceInterval: 0.05,
+            autoDismissDelay: 0
         )
 
         #expect(controller.phase == .idle)
+        #expect(controller.isMuted == true)
 
-        // Join: reports presence, requests LiveKit token, connects to fallback URL, enables mic
+        // Join: reports presence with audioOn=false (default muted), requests LiveKit token, never auto-enables mic
         await controller.join()
         #expect(controller.phase == .connected)
+        #expect(controller.isMuted == true)
         #expect(controller.connectedURL == DirectMediaConstants.fallbackLiveKitURL)
         #expect(rtc.connectedURLs == [DirectMediaConstants.fallbackLiveKitURL])
         #expect(rtc.connectedTokens == ["mock-jwt-token"])
-        #expect(rtc.microphoneStates == [true])
+        #expect(rtc.microphoneStates.isEmpty)
         let joinPresenceCalls = await signaling.presenceCalls
         #expect(joinPresenceCalls.count == 1)
         #expect(joinPresenceCalls[0].request.watching == true)
-        #expect(joinPresenceCalls[0].request.audioOn == true)
+        #expect(joinPresenceCalls[0].request.audioOn == false)
         #expect(joinPresenceCalls[0].request.cameraOn == false)
         #expect(joinPresenceCalls[0].request.screenOn == false)
 
@@ -207,7 +252,14 @@ struct DirectMediaRTCTests {
         #expect(controller.effectivePrimaryFeed == .camera)
         #expect(controller.secondaryPipFeed == .screen)
 
-        // Mute toggles mic & syncs presence audioOn=false
+        // Explicit unmute enables mic & syncs presence audioOn=true
+        await controller.toggleMute()
+        #expect(controller.isMuted == false)
+        #expect(rtc.microphoneStates == [true])
+        let unmutePresenceCalls = await signaling.presenceCalls
+        #expect(unmutePresenceCalls.last?.request.audioOn == true)
+
+        // Mute again disables mic & syncs presence audioOn=false
         await controller.toggleMute()
         #expect(controller.isMuted == true)
         #expect(rtc.microphoneStates == [true, false])
@@ -233,5 +285,460 @@ struct DirectMediaRTCTests {
         // Idempotent second leave does not double-send
         await controller.leave()
         #expect(rtc.disconnectCount == 1)
+    }
+
+    // MARK: - 4. Peer End Auto-Dismiss vs Active Unmuted Protection
+
+    @Test @MainActor func pureViewerAutoDismissesWhenPeerEndsAllMedia() async throws {
+        let signaling = MockSignalingAPI()
+        let rtc = MockDirectMediaRTCClient()
+        let controller = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            myMemberId: "demo",
+            sessionId: "ios-viewer-01",
+            signaling: signaling,
+            rtc: rtc,
+            heartbeatInterval: 0,
+            peerLeaveGraceInterval: 0.05,
+            autoDismissDelay: 0
+        )
+
+        var dismissedCount = 0
+        controller.onAutoDismiss = { dismissedCount += 1 }
+
+        await controller.join()
+        #expect(controller.phase == .connected)
+        #expect(controller.isMuted == true)
+
+        // Peer stops screen share, camera, and audio -> server broadcasts only local watching entry
+        controller.handleServerState(DirectMediaStateResponse(
+            roomId: "chat",
+            participants: [
+                DirectMediaParticipantState(
+                    memberId: "demo",
+                    sessionId: "ios-viewer-01",
+                    cameraOn: false,
+                    screenOn: false,
+                    audioOn: false,
+                    watching: true
+                )
+            ],
+            transportMode: "livekit"
+        ))
+
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(controller.phase == .disconnected)
+        #expect(controller.endNoticeMessage == DirectMediaConstants.peerEndedScreenShareMessage)
+        #expect(dismissedCount == 1)
+        #expect(rtc.disconnectCount == 1)
+        let calls = await signaling.presenceCalls
+        #expect(calls.last?.request == .offline(sessionId: "ios-viewer-01"))
+    }
+
+    @Test @MainActor func unmutedSpeakerIsNotKickedWhenPeerStillHasAudioOrStopsScreen() async throws {
+        let signaling = MockSignalingAPI()
+        let rtc = MockDirectMediaRTCClient()
+        let controller = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            myMemberId: "demo",
+            sessionId: "ios-speaker-01",
+            signaling: signaling,
+            rtc: rtc,
+            heartbeatInterval: 0,
+            peerLeaveGraceInterval: 0.05,
+            autoDismissDelay: 0
+        )
+
+        var dismissedCount = 0
+        controller.onAutoDismiss = { dismissedCount += 1 }
+
+        await controller.join()
+        await controller.toggleMute()
+        #expect(controller.isMuted == false)
+
+        // Peer turns off screen share but remains in voice call
+        controller.handleServerState(DirectMediaStateResponse(
+            roomId: "chat",
+            participants: [
+                DirectMediaParticipantState(
+                    memberId: "peer",
+                    sessionId: "mac-01",
+                    cameraOn: false,
+                    screenOn: false,
+                    audioOn: true,
+                    watching: true
+                ),
+                DirectMediaParticipantState(
+                    memberId: "demo",
+                    sessionId: "ios-speaker-01",
+                    cameraOn: false,
+                    screenOn: false,
+                    audioOn: true,
+                    watching: true
+                )
+            ],
+            transportMode: "livekit"
+        ))
+
+        // Even if peer mutes briefly while local is actively unmuted, local is never kicked
+        controller.handleServerState(DirectMediaStateResponse(
+            roomId: "chat",
+            participants: [
+                DirectMediaParticipantState(
+                    memberId: "demo",
+                    sessionId: "ios-speaker-01",
+                    cameraOn: false,
+                    screenOn: false,
+                    audioOn: true,
+                    watching: true
+                )
+            ],
+            transportMode: "livekit"
+        ))
+
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(controller.phase == .connected)
+        #expect(controller.endNoticeMessage == nil)
+        #expect(dismissedCount == 0)
+        #expect(rtc.disconnectCount == 0)
+    }
+
+    @Test @MainActor func liveKitParticipantDisconnectTriggersGraceAutoDismissForMutedViewer() async throws {
+        let signaling = MockSignalingAPI()
+        let rtc = MockDirectMediaRTCClient()
+        let controller = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            myMemberId: "demo",
+            sessionId: "ios-grace-01",
+            signaling: signaling,
+            rtc: rtc,
+            heartbeatInterval: 0,
+            peerLeaveGraceInterval: 0.05,
+            autoDismissDelay: 0
+        )
+
+        var dismissedCount = 0
+        controller.onAutoDismiss = { dismissedCount += 1 }
+
+        await controller.join()
+        rtc.simulateRemoteParticipantDisconnected()
+
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(controller.phase == .disconnected)
+        #expect(controller.endNoticeMessage == DirectMediaConstants.peerEndedScreenShareMessage)
+        #expect(dismissedCount == 1)
+        let calls = await signaling.presenceCalls
+        #expect(calls.last?.request == .offline(sessionId: "ios-grace-01"))
+    }
+
+    // MARK: - 5. Takeover, Join Failure Offline Rollback & P2P Guard
+
+    @Test @MainActor func takeoverEventExitsGracefullyWithoutSendingOffline() async throws {
+        let signaling = MockSignalingAPI()
+        let rtc = MockDirectMediaRTCClient()
+        let controller = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            myMemberId: "demo",
+            sessionId: "ios-old-01",
+            signaling: signaling,
+            rtc: rtc,
+            heartbeatInterval: 0,
+            peerLeaveGraceInterval: 0.05,
+            autoDismissDelay: 0
+        )
+
+        var dismissedCount = 0
+        controller.onAutoDismiss = { dismissedCount += 1 }
+
+        await controller.join()
+
+        // Mismatched sessionId must be ignored
+        controller.handleTakeover(DirectMediaTakeoverEvent(
+            roomId: "chat",
+            memberId: "demo",
+            oldSessionId: "some-other-session",
+            newSessionId: "mac-new-01"
+        ))
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(controller.phase == .connected)
+        #expect(dismissedCount == 0)
+
+        // Matching oldSessionId triggers graceful exit without reporting offline
+        controller.handleTakeover(DirectMediaTakeoverEvent(
+            roomId: "chat",
+            memberId: "demo",
+            oldSessionId: "ios-old-01",
+            newSessionId: "mac-new-01",
+            reason: "another_device_active",
+            seq: 42
+        ))
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(controller.phase == .disconnected)
+        #expect(controller.endNoticeMessage == DirectMediaConstants.takeoverNoticeMessage)
+        #expect(dismissedCount == 1)
+        #expect(rtc.disconnectCount == 1)
+        let calls = await signaling.presenceCalls
+        #expect(calls.count == 1) // Only the initial join presence; no offline sent on takeover
+    }
+
+    @Test @MainActor func joinFailureRollsBackOfflinePresence() async {
+        struct TokenFetchError: LocalizedError {
+            var errorDescription: String? { "token_boom" }
+        }
+
+        let signaling = MockSignalingAPI()
+        await signaling.setTokenError(TokenFetchError())
+        let rtc = MockDirectMediaRTCClient()
+        let controller = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            myMemberId: "demo",
+            sessionId: "ios-fail-01",
+            signaling: signaling,
+            rtc: rtc,
+            heartbeatInterval: 0
+        )
+
+        await controller.join()
+        if case .failed(let msg) = controller.phase {
+            #expect(msg == "token_boom")
+        } else {
+            Issue.record("Expected failed phase after token error")
+        }
+        let calls = await signaling.presenceCalls
+        #expect(calls.count == 2)
+        #expect(calls[0].request.watching == true)
+        #expect(calls[1].request == .offline(sessionId: "ios-fail-01"))
+    }
+
+    @Test @MainActor func p2pTransportModeShowsFriendlyErrorAndSkipsLiveKitToken() async {
+        // Case A: Pre-check fetchState reports p2p -> fails before touching presence or token
+        let signalingA = MockSignalingAPI()
+        await signalingA.setStateResponse(DirectMediaStateResponse(
+            roomId: "chat",
+            participants: [],
+            transportMode: "p2p"
+        ))
+        let rtcA = MockDirectMediaRTCClient()
+        let controllerA = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            sessionId: "ios-p2p-a",
+            signaling: signalingA,
+            rtc: rtcA,
+            heartbeatInterval: 0
+        )
+
+        await controllerA.join()
+        #expect(controllerA.phase == .failed(DirectMediaConstants.unsupportedP2PMessage))
+        #expect(await signalingA.tokenCalls.isEmpty)
+        #expect(await signalingA.presenceCalls.isEmpty)
+
+        // Case B: fetchState is nil, reportPresence returns p2p -> rolls back offline and skips token
+        let signalingB = MockSignalingAPI()
+        await signalingB.setPresenceTransportMode("p2p")
+        let rtcB = MockDirectMediaRTCClient()
+        let controllerB = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            sessionId: "ios-p2p-b",
+            signaling: signalingB,
+            rtc: rtcB,
+            heartbeatInterval: 0
+        )
+
+        await controllerB.join()
+        #expect(controllerB.phase == .failed(DirectMediaConstants.unsupportedP2PMessage))
+        #expect(await signalingB.tokenCalls.isEmpty)
+        let callsB = await signalingB.presenceCalls
+        #expect(callsB.count == 2)
+        #expect(callsB[1].request == .offline(sessionId: "ios-p2p-b"))
+    }
+
+    // MARK: - 6. SSE direct-media Parsing (state & takeover)
+
+    @Test func parseDirectMediaSSEEventsHandlesStateTakeoverAndRejectsInvalid() throws {
+        let stateJSON = """
+        {
+          "roomId": "dm-01",
+          "event": "state",
+          "data": {
+            "participants": [
+              {
+                "memberId": "peer",
+                "sessionId": "mac-99",
+                "cameraOn": false,
+                "screenOn": true,
+                "audioOn": false,
+                "watching": true,
+                "updatedAt": 1798620200000
+              }
+            ],
+            "transportMode": "livekit",
+            "callId": "call-xyz",
+            "startedAt": 1798620100000
+          }
+        }
+        """
+        let stateEvent = try #require(APIClient.parseSSEEvent(event: "direct-media", data: stateJSON))
+        #expect(stateEvent.kind == .directMedia)
+        #expect(stateEvent.roomId == "dm-01")
+        if case .state(let state)? = stateEvent.directMediaEvent {
+            #expect(state.roomId == "dm-01")
+            #expect(state.transportMode == "livekit")
+            #expect(state.callId == "call-xyz")
+            #expect(state.resolvedPeerMode(excluding: "me") == .screen)
+        } else {
+            Issue.record("Expected directMedia .state event")
+        }
+
+        let takeoverJSON = """
+        {
+          "roomId": "dm-01",
+          "event": "takeover",
+          "data": {
+            "memberId": "me",
+            "oldSessionId": "ios-1",
+            "newSessionId": "mac-2",
+            "reason": "another_device_active",
+            "seq": 88
+          }
+        }
+        """
+        let takeoverEvent = try #require(APIClient.parseSSEEvent(event: "direct-media", data: takeoverJSON))
+        #expect(takeoverEvent.kind == .directMedia)
+        if case .takeover(let takeover)? = takeoverEvent.directMediaEvent {
+            #expect(takeover.roomId == "dm-01")
+            #expect(takeover.oldSessionId == "ios-1")
+            #expect(takeover.newSessionId == "mac-2")
+            #expect(takeover.seq == 88)
+        } else {
+            Issue.record("Expected directMedia .takeover event")
+        }
+
+        // P2P signal events & malformed payloads are safely ignored
+        let signalJSON = #"{"roomId":"dm-01","event":"signal","data":{"kind":"offer","fromSessionId":"s1"}}"#
+        #expect(APIClient.parseSSEEvent(event: "direct-media", data: signalJSON) == nil)
+        #expect(APIClient.parseSSEEvent(event: "direct-media", data: #"{"roomId":"dm-01","event":"takeover","data":{"oldSessionId":""}}"#) == nil)
+        #expect(APIClient.parseSSEEvent(event: "direct-media", data: "not-json") == nil)
+    }
+
+    // MARK: - 7. Workspace Real-Time State & Cross-Page Global Alert Deduplication
+
+    @Test @MainActor func workspaceDirectMediaStateAndGlobalAlertLifecycle() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wao-dm-ws-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let profile = AuthSession(
+            accountId: "acc-dm",
+            member: Member(id: "me", name: "我", initial: "我", color: "#4358d6", role: "成员")
+        )
+        let space = Workspace(profile: profile, api: APIClient(), root: root)
+        space.inbox = Inbox(
+            rooms: [
+                Room(id: "dm-1", title: "", updatedAt: "2026-12-31T14:00:00", direct: true, pinned: false, muted: false, unread: 0, lastSeq: 10, readSeq: 10, joinedSeq: 1, latestUnreadSeq: nil, preview: nil, manualUnread: nil, avatarVersion: nil),
+                Room(id: "dm-muted", title: "", updatedAt: "2026-12-31T14:00:00", direct: true, pinned: false, muted: true, unread: 0, lastSeq: 5, readSeq: 5, joinedSeq: 1, latestUnreadSeq: nil, preview: nil, manualUnread: nil, avatarVersion: nil)
+            ],
+            people: [
+                Inbox.Person(roomId: "dm-1", memberId: "me", name: "我", avatarVersion: nil, joinedSeq: 1, readSeq: 10),
+                Inbox.Person(roomId: "dm-1", memberId: "peer", name: "娃哥", avatarVersion: nil, joinedSeq: 1, readSeq: 10),
+                Inbox.Person(roomId: "dm-muted", memberId: "me", name: "我", avatarVersion: nil, joinedSeq: 1, readSeq: 5),
+                Inbox.Person(roomId: "dm-muted", memberId: "peer2", name: "静音好友", avatarVersion: nil, joinedSeq: 1, readSeq: 5)
+            ]
+        )
+
+        // 1. Muted room never raises a cross-page global alert
+        space.applyDirectMediaState(DirectMediaStateResponse(
+            roomId: "dm-muted",
+            participants: [
+                DirectMediaParticipantState(memberId: "peer2", sessionId: "m1", cameraOn: false, screenOn: true, audioOn: false, watching: true)
+            ],
+            transportMode: "livekit",
+            callId: "call-muted"
+        ))
+        #expect(space.activeDirectCallAlert == nil)
+
+        // 2. Non-muted direct room raises alert while user is outside that chat
+        let activeScreenState = DirectMediaStateResponse(
+            roomId: "dm-1",
+            participants: [
+                DirectMediaParticipantState(memberId: "peer", sessionId: "mac-1", cameraOn: false, screenOn: true, audioOn: false, watching: true)
+            ],
+            transportMode: "livekit",
+            callId: "call-live-01",
+            startedAt: 1_798_620_000_000
+        )
+        space.applyDirectMediaState(activeScreenState)
+        #expect(space.activeDirectCallAlert?.roomId == "dm-1")
+        #expect(space.activeDirectCallAlert?.peerName == "娃哥")
+        #expect(space.activeDirectCallAlert?.mode == .screen)
+        #expect(space.activeDirectCallAlert?.callKey == "call-live-01")
+
+        // 3. Real-time state takes precedence over timeline fallback (even when timeline has no active bubble)
+        let resolvedFromLive = space.activeDirectCallRecord(for: "dm-1", fallbackTimelineMessages: [])
+        #expect(resolvedFromLive?.mode == .screen)
+        #expect(resolvedFromLive?.status == .active)
+
+        // 4. Dismissing by callId suppresses duplicate re-alerts for the same call
+        space.dismissActiveDirectCallAlert()
+        #expect(space.activeDirectCallAlert == nil)
+        space.applyDirectMediaState(activeScreenState)
+        #expect(space.activeDirectCallAlert == nil)
+
+        // 5. A new callId raises a fresh alert, and entering that chat clears the global alert
+        let nextCallState = DirectMediaStateResponse(
+            roomId: "dm-1",
+            participants: [
+                DirectMediaParticipantState(memberId: "peer", sessionId: "mac-2", cameraOn: false, screenOn: true, audioOn: false, watching: true)
+            ],
+            transportMode: "livekit",
+            callId: "call-live-02"
+        )
+        space.applyDirectMediaState(nextCallState)
+        #expect(space.activeDirectCallAlert?.callKey == "call-live-02")
+
+        space.updateVisibleChatRoom("dm-1")
+        #expect(space.activeDirectCallAlert == nil)
+
+        // 6. When server reports empty participants, stale timeline active bubble is suppressed
+        let staleActiveMeta = MessageMeta(
+            kind: "direct_call",
+            version: 1,
+            callId: "call-stale",
+            mode: "screen",
+            status: "active",
+            startedAt: 1_798_600_000_000,
+            endedAt: nil,
+            durationSec: nil,
+            peerJoined: false,
+            initiatorId: "peer"
+        )
+        let staleMessage = Message(
+            seq: 9,
+            senderId: "peer",
+            author: "娃哥",
+            body: "共享屏幕中",
+            createdAt: "2026-12-31T13:00:00",
+            recalled: false,
+            revision: 0,
+            meta: staleActiveMeta
+        )
+        space.applyDirectMediaState(DirectMediaStateResponse(
+            roomId: "dm-1",
+            participants: [],
+            transportMode: "livekit"
+        ))
+        #expect(space.activeDirectCallRecord(for: "dm-1", fallbackTimelineMessages: [staleMessage]) == nil)
     }
 }

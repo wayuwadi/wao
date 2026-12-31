@@ -142,7 +142,7 @@ final class AppIconPresetTests: XCTestCase {
         let content = try String(contentsOf: projectYmlURL, encoding: .utf8)
 
         XCTAssertTrue(content.contains("MARKETING_VERSION: 0.9.2"))
-        XCTAssertTrue(content.contains("CURRENT_PROJECT_VERSION: 23"))
+        XCTAssertTrue(content.contains("CURRENT_PROJECT_VERSION: 24"))
         XCTAssertTrue(content.contains("PRODUCT_BUNDLE_IDENTIFIER: cn.wayuwa.wao.iphone"))
         XCTAssertTrue(content.contains("INFOPLIST_KEY_UIUserInterfaceStyle: Light"))
         XCTAssertTrue(content.contains("ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon"))

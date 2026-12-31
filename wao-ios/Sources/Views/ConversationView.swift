@@ -196,8 +196,17 @@ struct ConversationView: View {
                 roomId: request.roomId,
                 peerName: request.peerName,
                 initialMode: request.mode,
-                onDismiss: { directMediaStage = nil }
+                myMemberId: space.me,
+                onDismiss: {
+                    directMediaStage = nil
+                    space.setActiveDirectMediaRoom(nil)
+                    Task {
+                        await space.refreshDirectMediaState(roomId: chat.id)
+                        _ = await refresh()
+                    }
+                }
             )
+            .environmentObject(space)
         }
         .alert(item: $cameraProblem) { $0.alert }
     }
@@ -538,6 +547,10 @@ struct ConversationView: View {
         .task(id: "\(chat.id)-\(phase == .active)-\(space.network.isOnline)-\(status.isSelfChat)-typing") {
             guard !status.isSelfChat, phase == .active, space.network.isOnline else { return }
             await space.refreshRoomTyping(roomId: chat.id)
+        }
+        .task(id: "\(chat.id)-\(phase == .active)-\(space.network.isOnline)-\(status.isSelfChat)-directMedia") {
+            guard chat.direct, !status.isSelfChat, phase == .active, space.network.isOnline else { return }
+            await space.refreshDirectMediaState(roomId: chat.id)
         }
         .onChange(of: space.inboxRevision) {
             guard visible, phase == .active, space.network.isOnline,
@@ -1494,18 +1507,14 @@ struct ConversationView: View {
 
     private var activeDirectCallRecord: DirectCallRecord? {
         guard chat.direct, !status.isSelfChat else { return nil }
-        return timeline.messages.reversed().compactMap { msg -> DirectCallRecord? in
-            guard !msg.recalled, let record = msg.directCallRecord, record.status == .active else {
-                return nil
-            }
-            return record
-        }.first
+        return space.activeDirectCallRecord(for: chat.id, fallbackTimelineMessages: timeline.messages)
     }
 
     private func openDirectMediaStage(for record: DirectCallRecord) {
         guard chat.direct, !status.isSelfChat else { return }
         focused = false
         emojis = false
+        space.setActiveDirectMediaRoom(chat.id)
         directMediaStage = DirectMediaStageLaunchRequest(
             roomId: chat.id,
             peerName: chat.name,

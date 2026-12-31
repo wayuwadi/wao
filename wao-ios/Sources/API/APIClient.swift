@@ -718,6 +718,7 @@ actor APIClient {
             case typing
             case threadMessage
             case threadSummary
+            case directMedia
         }
         let kind: Kind
         let roomId: String
@@ -731,6 +732,7 @@ actor APIClient {
         let typingEvent: TypingEvent?
         let threadMessageEvent: ThreadMessageEvent?
         let threadSummaryEvent: ThreadSummaryEvent?
+        let directMediaEvent: DirectMediaSSEEvent?
 
         init(
             kind: Kind = .conversionChanged,
@@ -744,7 +746,8 @@ actor APIClient {
             presenceEvent: PresenceChangedEvent? = nil,
             typingEvent: TypingEvent? = nil,
             threadMessageEvent: ThreadMessageEvent? = nil,
-            threadSummaryEvent: ThreadSummaryEvent? = nil
+            threadSummaryEvent: ThreadSummaryEvent? = nil,
+            directMediaEvent: DirectMediaSSEEvent? = nil
         ) {
             self.kind = kind
             self.roomId = roomId
@@ -758,10 +761,51 @@ actor APIClient {
             self.typingEvent = typingEvent
             self.threadMessageEvent = threadMessageEvent
             self.threadSummaryEvent = threadSummaryEvent
+            self.directMediaEvent = directMediaEvent
         }
     }
 
     static func parseSSEEvent(event: String, data: String) -> ConversationEvent? {
+        if event == "direct-media" {
+            guard let bytes = data.data(using: .utf8),
+                  let root = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  let rawRoomId = root["roomId"] as? String else {
+                return nil
+            }
+            let roomId = rawRoomId.trimmed
+            guard !roomId.isEmpty,
+                  let kindName = (root["event"] as? String)?.trimmed,
+                  let innerDataObj = root["data"],
+                  JSONSerialization.isValidJSONObject(innerDataObj),
+                  let innerBytes = try? JSONSerialization.data(withJSONObject: innerDataObj) else {
+                return nil
+            }
+            switch kindName {
+            case "state":
+                guard let decoded = try? JSONDecoder().decode(DirectMediaStateResponse.self, from: innerBytes) else {
+                    return nil
+                }
+                let normalized = decoded.withRoomIdFallback(roomId)
+                return ConversationEvent(
+                    kind: .directMedia,
+                    roomId: roomId,
+                    directMediaEvent: .state(normalized)
+                )
+            case "takeover":
+                guard let decoded = try? JSONDecoder().decode(DirectMediaTakeoverEvent.self, from: innerBytes) else {
+                    return nil
+                }
+                let normalized = decoded.withRoomId(roomId)
+                guard !normalized.oldSessionId.trimmed.isEmpty else { return nil }
+                return ConversationEvent(
+                    kind: .directMedia,
+                    roomId: roomId,
+                    directMediaEvent: .takeover(normalized)
+                )
+            default:
+                return nil
+            }
+        }
         if event == "thread_message" {
             guard let bytes = data.data(using: .utf8),
                   let decoded = try? JSONDecoder().decode(ThreadMessageEvent.self, from: bytes),

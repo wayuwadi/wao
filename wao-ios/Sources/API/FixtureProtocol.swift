@@ -1785,24 +1785,33 @@ final class FixtureProtocol: URLProtocol {
             demoRhythmMeditateCount += 1
             return (200, ["lastMeditateAt": at, "todayCount": demoRhythmMeditateCount] as Object)
         case ("GET", "/api/conversations/chat/media/state"):
+            if directCallFixture && directCallScene == "active" {
+                return (200, [
+                    "roomId": "chat",
+                    "participants": [
+                        [
+                            "memberId": "peer",
+                            "sessionId": "mac-peer-01",
+                            "cameraOn": true,
+                            "screenOn": true,
+                            "audioOn": true,
+                            "watching": false,
+                            "updatedAt": Int64(1_798_620_190_000)
+                        ] as Object
+                    ],
+                    "iceServers": [] as [Object],
+                    "signalCursor": 12,
+                    "transportMode": "livekit",
+                    "callId": "call-active-screen-02",
+                    "startedAt": Int64(1_798_620_087_000)
+                ] as Object)
+            }
             return (200, [
                 "roomId": "chat",
-                "participants": [
-                    [
-                        "memberId": "peer",
-                        "sessionId": "mac-peer-01",
-                        "cameraOn": true,
-                        "screenOn": true,
-                        "audioOn": true,
-                        "watching": false,
-                        "updatedAt": Int64(1_798_620_190_000)
-                    ] as Object
-                ],
+                "participants": [] as [Object],
                 "iceServers": [] as [Object],
                 "signalCursor": 12,
-                "transportMode": "livekit",
-                "callId": "call-active-screen-02",
-                "startedAt": Int64(1_798_620_087_000)
+                "transportMode": "livekit"
             ] as Object)
         case ("POST", "/api/conversations/chat/media/presence"):
             return (200, [

@@ -257,7 +257,7 @@ final class Wave5DailyReviewTests: XCTestCase {
         let projectYml = try String(contentsOf: waoIosDir.appendingPathComponent("project.yml"), encoding: .utf8)
         XCTAssertTrue(projectYml.contains("INFOPLIST_KEY_UIUserInterfaceStyle: Light"))
         XCTAssertTrue(projectYml.contains("MARKETING_VERSION: 0.9.2"))
-        XCTAssertTrue(projectYml.contains("CURRENT_PROJECT_VERSION: 23"))
+        XCTAssertTrue(projectYml.contains("CURRENT_PROJECT_VERSION: 24"))
         XCTAssertTrue(projectYml.contains("PRODUCT_BUNDLE_IDENTIFIER: cn.wayuwa.wao.iphone"))
 
         let rootView = try String(contentsOf: waoIosDir.appendingPathComponent("Sources/Views/RootView.swift"), encoding: .utf8)

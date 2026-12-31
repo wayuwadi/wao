@@ -269,7 +269,7 @@ struct AutoEvolveConsoleTests {
         let content = try String(contentsOf: projectYmlURL, encoding: .utf8)
 
         #expect(content.contains("MARKETING_VERSION: 0.9.2"))
-        #expect(content.contains("CURRENT_PROJECT_VERSION: 23"))
+        #expect(content.contains("CURRENT_PROJECT_VERSION: 24"))
         #expect(content.contains("PRODUCT_BUNDLE_IDENTIFIER: cn.wayuwa.wao.iphone"))
         #expect(content.contains("INFOPLIST_KEY_UIUserInterfaceStyle: Light"))
     }

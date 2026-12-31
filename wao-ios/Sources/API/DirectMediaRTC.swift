@@ -6,8 +6,16 @@ import Foundation
 enum DirectMediaConstants {
     static let fallbackLiveKitURL = "wss://wao.wayuwa.cn/livekit-rtc"
     static let heartbeatIntervalSeconds: TimeInterval = 12.0
+    static let peerLeaveGraceSeconds: TimeInterval = 1.5
+    static let autoDismissDelaySeconds: TimeInterval = 1.2
+    static let hudAutoHideSeconds: TimeInterval = 5.0
     static let minZoomScale: CGFloat = 1.0
     static let maxZoomScale: CGFloat = 3.0
+    static let unsupportedP2PMessage = "当前服务端处于 P2P 模式，未启用 LiveKit 媒体服务，手机端暂不支持直连观看"
+    static let peerEndedScreenShareMessage = "对方已结束屏幕共享"
+    static let peerEndedCallMessage = "对方已结束通话"
+    static let takeoverNoticeMessage = "已在其他设备观看"
+    static let microphonePermissionFailedMessage = "无法开启麦克风，请检查系统麦克风权限"
 }
 
 struct DirectMediaPresenceRequest: Encodable, Equatable, Sendable {
@@ -134,6 +142,150 @@ struct DirectMediaStateResponse: Decodable, Equatable, Sendable {
         callId = (rawCallId?.isEmpty == false) ? rawCallId : nil
         startedAt = try c.decodeIfPresent(Int64.self, forKey: .startedAt)
     }
+
+    var isLiveKitTransport: Bool {
+        transportMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "livekit"
+    }
+
+    func withRoomIdFallback(_ fallbackRoomId: String) -> DirectMediaStateResponse {
+        guard roomId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return self }
+        return DirectMediaStateResponse(
+            roomId: fallbackRoomId,
+            participants: participants,
+            signalCursor: signalCursor,
+            transportMode: transportMode,
+            callId: callId,
+            startedAt: startedAt
+        )
+    }
+
+    func peerParticipants(excluding me: String) -> [DirectMediaParticipantState] {
+        let trimmedMe = me.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedMe.isEmpty else { return participants }
+        return participants.filter { $0.memberId != trimmedMe }
+    }
+
+    func hasActivePeerMedia(excluding me: String) -> Bool {
+        peerParticipants(excluding: me).contains { $0.screenOn || $0.cameraOn || $0.audioOn }
+    }
+
+    func hasActivePeerMedia(excludingSessionId sessionId: String, memberId me: String) -> Bool {
+        let trimmedMe = me.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedMe.isEmpty {
+            return hasActivePeerMedia(excluding: trimmedMe)
+        }
+        return participants.contains { $0.sessionId != sessionId && ($0.screenOn || $0.cameraOn || $0.audioOn) }
+    }
+
+    func hasSelfActiveParticipant(me: String) -> Bool {
+        let trimmedMe = me.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedMe.isEmpty else { return false }
+        return participants.contains {
+            $0.memberId == trimmedMe && ($0.screenOn || $0.cameraOn || $0.audioOn || $0.watching)
+        }
+    }
+
+    func resolvedPeerMode(excluding me: String) -> DirectCallMode? {
+        let peers = peerParticipants(excluding: me)
+        if peers.contains(where: \.screenOn) { return .screen }
+        if peers.contains(where: \.cameraOn) { return .video }
+        if peers.contains(where: \.audioOn) { return .audio }
+        return nil
+    }
+
+    func activePeerParticipant(excluding me: String) -> DirectMediaParticipantState? {
+        let peers = peerParticipants(excluding: me)
+        return peers.first(where: \.screenOn)
+            ?? peers.first(where: \.cameraOn)
+            ?? peers.first(where: \.audioOn)
+    }
+
+    func activeCallRecord(excluding me: String) -> DirectCallRecord? {
+        guard let mode = resolvedPeerMode(excluding: me) else { return nil }
+        let peer = activePeerParticipant(excluding: me)
+        return DirectCallRecord(
+            callId: callId,
+            mode: mode,
+            status: .active,
+            startedAt: startedAt,
+            endedAt: nil,
+            durationSec: nil,
+            peerJoined: hasSelfActiveParticipant(me: me),
+            initiatorId: peer?.memberId
+        )
+    }
+}
+
+struct DirectMediaTakeoverEvent: Decodable, Equatable, Sendable {
+    let roomId: String
+    let memberId: String
+    let oldSessionId: String
+    let newSessionId: String
+    let reason: String?
+    let seq: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case roomId, memberId, oldSessionId, newSessionId, reason, seq
+    }
+
+    init(
+        roomId: String,
+        memberId: String,
+        oldSessionId: String,
+        newSessionId: String,
+        reason: String? = nil,
+        seq: Int64? = nil
+    ) {
+        self.roomId = roomId
+        self.memberId = memberId
+        self.oldSessionId = oldSessionId
+        self.newSessionId = newSessionId
+        self.reason = reason
+        self.seq = seq
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        roomId = (try? c.decodeIfPresent(String.self, forKey: .roomId)) ?? ""
+        memberId = (try? c.decodeIfPresent(String.self, forKey: .memberId)) ?? ""
+        oldSessionId = (try? c.decodeIfPresent(String.self, forKey: .oldSessionId)) ?? ""
+        newSessionId = (try? c.decodeIfPresent(String.self, forKey: .newSessionId)) ?? ""
+        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        seq = try? c.decodeIfPresent(Int64.self, forKey: .seq)
+    }
+
+    func withRoomId(_ resolvedRoomId: String) -> DirectMediaTakeoverEvent {
+        DirectMediaTakeoverEvent(
+            roomId: resolvedRoomId,
+            memberId: memberId,
+            oldSessionId: oldSessionId,
+            newSessionId: newSessionId,
+            reason: reason,
+            seq: seq
+        )
+    }
+}
+
+enum DirectMediaSSEEvent: Equatable, Sendable {
+    case state(DirectMediaStateResponse)
+    case takeover(DirectMediaTakeoverEvent)
+
+    var roomId: String {
+        switch self {
+        case .state(let value): return value.roomId
+        case .takeover(let value): return value.roomId
+        }
+    }
+}
+
+struct DirectMediaGlobalAlert: Identifiable, Equatable, Sendable {
+    let roomId: String
+    let callKey: String
+    let peerName: String
+    let mode: DirectCallMode
+    let startedAt: Int64?
+
+    var id: String { callKey }
 }
 
 struct LiveKitTokenResponse: Decodable, Equatable, Sendable {
@@ -186,8 +338,13 @@ extension APIClient {
 // MARK: - Signaling Client Abstraction (Testable without live network)
 
 protocol DirectMediaSignalingAPI: Sendable {
+    func fetchState(roomId: String) async throws -> DirectMediaStateResponse?
     func reportPresence(roomId: String, request: DirectMediaPresenceRequest) async throws -> DirectMediaStateResponse
     func fetchLiveKitToken(roomId: String) async throws -> LiveKitTokenResponse
+}
+
+extension DirectMediaSignalingAPI {
+    func fetchState(roomId: String) async throws -> DirectMediaStateResponse? { nil }
 }
 
 struct LiveDirectMediaSignalingAPI: DirectMediaSignalingAPI {
@@ -195,6 +352,10 @@ struct LiveDirectMediaSignalingAPI: DirectMediaSignalingAPI {
 
     init(client: APIClient = .shared) {
         self.client = client
+    }
+
+    func fetchState(roomId: String) async throws -> DirectMediaStateResponse? {
+        try await client.directMediaState(roomId: roomId)
     }
 
     func reportPresence(roomId: String, request: DirectMediaPresenceRequest) async throws -> DirectMediaStateResponse {
@@ -269,6 +430,10 @@ struct DirectMediaRemoteTracksSnapshot: Equatable, Sendable {
     var hasBothVideoFeeds: Bool {
         hasScreenTrack && hasCameraTrack
     }
+
+    var hasAnyTrack: Bool {
+        hasScreenTrack || hasCameraTrack || hasAudioTrack
+    }
 }
 
 @MainActor
@@ -277,6 +442,7 @@ protocol DirectMediaRTCClient: AnyObject {
     var onRemoteTracksChange: ((DirectMediaRemoteTracksSnapshot) -> Void)? { get set }
     var onAudioRouteChange: ((DirectMediaAudioRoute) -> Void)? { get set }
     var onDataPacket: ((Data, String?) -> Void)? { get set }
+    var onRemoteParticipantDisconnected: (() -> Void)? { get set }
 
     func connect(url: String, token: String) async throws
     func disconnect() async
@@ -387,26 +553,37 @@ struct DirectMediaStageTransform: Equatable, Sendable {
 final class DirectMediaSessionController: ObservableObject {
     @Published private(set) var phase: DirectMediaConnectionPhase = .idle
     @Published private(set) var remoteTracks: DirectMediaRemoteTracksSnapshot = .empty
-    @Published private(set) var isMuted: Bool = false
+    /// Default muted on join: viewer-first privacy guard & prevents locking server CallSession on peer stop.
+    @Published private(set) var isMuted: Bool = true
     @Published private(set) var speakerPreferred: Bool = true
     @Published private(set) var audioRoute: DirectMediaAudioRoute = .speaker
     @Published private(set) var primaryFeedOverride: DirectMediaFeedKind? = nil
     @Published private(set) var connectedURL: String? = nil
     @Published private(set) var roomName: String? = nil
+    @Published private(set) var endNoticeMessage: String? = nil
+    @Published private(set) var micErrorMessage: String? = nil
     @Published private(set) var overlayState = DirectMediaOverlayState()
     @Published private(set) var overlayClockMs: Int64 = DirectMediaSessionController.currentTimeMs()
     @Published var transform = DirectMediaStageTransform()
 
+    var onAutoDismiss: (() -> Void)?
+
     let roomId: String
     let peerName: String
     let initialMode: DirectCallMode
+    let myMemberId: String
     let sessionId: String
 
     private let signaling: DirectMediaSignalingAPI
     private let rtc: DirectMediaRTCClient
     private let heartbeatInterval: TimeInterval
+    private let peerLeaveGraceInterval: TimeInterval
+    private let autoDismissDelay: TimeInterval
     private var heartbeatTask: Task<Void, Never>?
     private var overlayTickTask: Task<Void, Never>?
+    private var peerLeaveGraceTask: Task<Void, Never>?
+    private var autoDismissTask: Task<Void, Never>?
+    private var hasObservedRemoteMedia = false
     private var hasLeft = false
 
     static func currentTimeMs() -> Int64 {
@@ -417,18 +594,24 @@ final class DirectMediaSessionController: ObservableObject {
         roomId: String,
         peerName: String,
         initialMode: DirectCallMode,
+        myMemberId: String = "",
         sessionId: String = "ios-\(UUID().uuidString.lowercased())",
         signaling: DirectMediaSignalingAPI = LiveDirectMediaSignalingAPI(),
         rtc: DirectMediaRTCClient,
-        heartbeatInterval: TimeInterval = DirectMediaConstants.heartbeatIntervalSeconds
+        heartbeatInterval: TimeInterval = DirectMediaConstants.heartbeatIntervalSeconds,
+        peerLeaveGraceInterval: TimeInterval = DirectMediaConstants.peerLeaveGraceSeconds,
+        autoDismissDelay: TimeInterval = DirectMediaConstants.autoDismissDelaySeconds
     ) {
         self.roomId = roomId
         self.peerName = peerName
         self.initialMode = initialMode
+        self.myMemberId = myMemberId
         self.sessionId = sessionId
         self.signaling = signaling
         self.rtc = rtc
         self.heartbeatInterval = heartbeatInterval
+        self.peerLeaveGraceInterval = peerLeaveGraceInterval
+        self.autoDismissDelay = autoDismissDelay
 
         self.rtc.onPhaseChange = { [weak self] newPhase in
             guard let self else { return }
@@ -441,7 +624,14 @@ final class DirectMediaSessionController: ObservableObject {
             }
         }
         self.rtc.onRemoteTracksChange = { [weak self] snapshot in
-            self?.remoteTracks = snapshot
+            guard let self else { return }
+            self.remoteTracks = snapshot
+            if snapshot.hasAnyTrack {
+                self.hasObservedRemoteMedia = true
+                self.cancelPeerLeaveGrace()
+            } else if self.hasObservedRemoteMedia, self.isMuted, !self.hasLeft, self.phase == .connected {
+                self.schedulePeerLeaveGrace()
+            }
         }
         self.rtc.onAudioRouteChange = { [weak self] route in
             self?.audioRoute = route
@@ -453,6 +643,11 @@ final class DirectMediaSessionController: ObservableObject {
         }
         self.rtc.onDataPacket = { [weak self] data, topic in
             self?.handleIncomingDataPacket(data, topic: topic)
+        }
+        self.rtc.onRemoteParticipantDisconnected = { [weak self] in
+            guard let self else { return }
+            guard self.isMuted, !self.hasLeft, self.phase == .connected else { return }
+            self.schedulePeerLeaveGrace()
         }
     }
 
@@ -497,6 +692,113 @@ final class DirectMediaSessionController: ObservableObject {
         overlayTickTask = nil
     }
 
+    private func cancelPeerLeaveGrace() {
+        peerLeaveGraceTask?.cancel()
+        peerLeaveGraceTask = nil
+    }
+
+    private func schedulePeerLeaveGrace() {
+        guard peerLeaveGraceTask == nil else { return }
+        let delay = max(0, peerLeaveGraceInterval)
+        peerLeaveGraceTask = Task { [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.peerLeaveGraceTask = nil
+            guard !self.hasLeft, self.isMuted, !self.remoteTracks.hasAnyTrack else { return }
+            await self.finishWithAutoDismiss(
+                notice: self.peerEndedNoticeText,
+                reportOffline: true
+            )
+        }
+    }
+
+    private var peerEndedNoticeText: String {
+        if initialMode == .screen {
+            return DirectMediaConstants.peerEndedScreenShareMessage
+        }
+        return DirectMediaConstants.peerEndedCallMessage
+    }
+
+    private func sendOfflineBestEffort() async {
+        let signalingAPI = self.signaling
+        let targetRoomId = self.roomId
+        let targetSessionId = self.sessionId
+        await Task.detached(priority: .utility) {
+            _ = try? await signalingAPI.reportPresence(
+                roomId: targetRoomId,
+                request: .offline(sessionId: targetSessionId)
+            )
+        }.value
+    }
+
+    private func finishWithAutoDismiss(notice: String, reportOffline: Bool) async {
+        guard !hasLeft else { return }
+        hasLeft = true
+        cancelPeerLeaveGrace()
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        clearOverlay()
+        endNoticeMessage = notice
+
+        if reportOffline {
+            await sendOfflineBestEffort()
+        }
+        await rtc.disconnect()
+        phase = .disconnected
+
+        autoDismissTask?.cancel()
+        let delay = max(0, autoDismissDelay)
+        if delay <= 0 {
+            onAutoDismiss?()
+            return
+        }
+        autoDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.autoDismissTask = nil
+            self.onAutoDismiss?()
+        }
+    }
+
+    func handleServerState(_ state: DirectMediaStateResponse) {
+        guard state.roomId == roomId, !hasLeft else { return }
+        guard phase == .connecting || phase == .connected || phase == .reconnecting else { return }
+
+        let peerActive = state.hasActivePeerMedia(excludingSessionId: sessionId, memberId: myMemberId)
+        if peerActive {
+            hasObservedRemoteMedia = true
+            cancelPeerLeaveGrace()
+            return
+        }
+
+        // Only auto-exit when local is in pure viewer mode (muted, no camera/screen publish)
+        // and peer has stopped all active media. Never kick a user who has unmuted to speak.
+        if isMuted {
+            cancelPeerLeaveGrace()
+            Task { [weak self] in
+                guard let self else { return }
+                await self.finishWithAutoDismiss(
+                    notice: self.peerEndedNoticeText,
+                    reportOffline: true
+                )
+            }
+        }
+    }
+
+    func handleTakeover(_ event: DirectMediaTakeoverEvent) {
+        guard event.roomId == roomId, event.oldSessionId == sessionId, !hasLeft else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            // Do not send offline presence on takeover to avoid any race with the newly active session.
+            await self.finishWithAutoDismiss(
+                notice: DirectMediaConstants.takeoverNoticeMessage,
+                reportOffline: false
+            )
+        }
+    }
+
     var effectivePrimaryFeed: DirectMediaFeedKind? {
         if let override = primaryFeedOverride {
             if override == .screen, remoteTracks.hasScreenTrack { return .screen }
@@ -519,10 +821,29 @@ final class DirectMediaSessionController: ObservableObject {
     func join() async {
         guard phase == .idle || phase == .disconnected || isFailedPhase else { return }
         hasLeft = false
+        endNoticeMessage = nil
+        micErrorMessage = nil
+        hasObservedRemoteMedia = false
+        cancelPeerLeaveGrace()
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
         phase = .connecting
 
+        var presenceReported = false
         do {
-            // 1. Report presence (watching + bidirectional audio, no mobile screen/camera publish in V1)
+            // 1. Pre-check transportMode when state endpoint is available to avoid raw 503 on P2P servers
+            if let preState = try await signaling.fetchState(roomId: roomId) {
+                try Task.checkCancellation()
+                guard preState.isLiveKitTransport else {
+                    phase = .failed(DirectMediaConstants.unsupportedP2PMessage)
+                    return
+                }
+                if preState.hasActivePeerMedia(excludingSessionId: sessionId, memberId: myMemberId) {
+                    hasObservedRemoteMedia = true
+                }
+            }
+
+            // 2. Report presence (viewer-first: watching=true, audioOn=!isMuted which defaults to false)
             let joinPresence = DirectMediaPresenceRequest(
                 sessionId: sessionId,
                 cameraOn: false,
@@ -530,19 +851,33 @@ final class DirectMediaSessionController: ObservableObject {
                 audioOn: !isMuted,
                 watching: true
             )
-            _ = try await signaling.reportPresence(roomId: roomId, request: joinPresence)
+            let presenceState = try await signaling.reportPresence(roomId: roomId, request: joinPresence)
+            presenceReported = true
 
-            // 2. Request LiveKit SFU short-lived JWT token
+            guard presenceState.isLiveKitTransport else {
+                await sendOfflineBestEffort()
+                phase = .failed(DirectMediaConstants.unsupportedP2PMessage)
+                return
+            }
+            if presenceState.hasActivePeerMedia(excludingSessionId: sessionId, memberId: myMemberId) {
+                hasObservedRemoteMedia = true
+            }
+
+            try Task.checkCancellation()
+
+            // 3. Request LiveKit SFU short-lived JWT token
             let tokenPayload = try await signaling.fetchLiveKitToken(roomId: roomId)
+            try Task.checkCancellation()
             let targetURL = tokenPayload.resolvedConnectURL
             connectedURL = targetURL
             roomName = tokenPayload.roomName
 
-            // 3. Configure preferred speaker output and connect to LiveKit room
+            // 4. Configure preferred speaker output and connect to LiveKit room
             await rtc.setSpeakerPreferred(speakerPreferred)
             try await rtc.connect(url: targetURL, token: tokenPayload.token)
+            try Task.checkCancellation()
 
-            // 4. Enable bidirectional microphone unless muted
+            // 5. Never enable microphone automatically when muted (default true).
             if !isMuted {
                 try? await rtc.setMicrophoneEnabled(true)
             }
@@ -551,25 +886,56 @@ final class DirectMediaSessionController: ObservableObject {
                 phase = .connected
             }
             startHeartbeat()
+        } catch is CancellationError {
+            if presenceReported && !hasLeft {
+                await sendOfflineBestEffort()
+            }
+            await rtc.disconnect()
+            if !hasLeft {
+                phase = .disconnected
+            }
         } catch {
-            phase = .failed(error.localizedDescription)
+            if presenceReported && !hasLeft {
+                await sendOfflineBestEffort()
+            }
+            await rtc.disconnect()
+            if !hasLeft {
+                phase = .failed(error.localizedDescription)
+            }
         }
     }
 
     func toggleMute() async {
         let nextMuted = !isMuted
-        isMuted = nextMuted
-        try? await rtc.setMicrophoneEnabled(!nextMuted)
+        micErrorMessage = nil
+        if !nextMuted {
+            // Explicitly unmuting: request mic & publish track before flipping state.
+            do {
+                try await rtc.setMicrophoneEnabled(true)
+                isMuted = false
+            } catch {
+                isMuted = true
+                micErrorMessage = DirectMediaConstants.microphonePermissionFailedMessage
+                return
+            }
+        } else {
+            isMuted = true
+            try? await rtc.setMicrophoneEnabled(false)
+        }
         if !hasLeft && (phase == .connected || phase == .reconnecting) {
             let req = DirectMediaPresenceRequest(
                 sessionId: sessionId,
                 cameraOn: false,
                 screenOn: false,
-                audioOn: !nextMuted,
+                audioOn: !isMuted,
                 watching: true
             )
             _ = try? await signaling.reportPresence(roomId: roomId, request: req)
         }
+    }
+
+    func clearMicError() {
+        micErrorMessage = nil
     }
 
     func toggleSpeaker() async {
@@ -588,15 +954,15 @@ final class DirectMediaSessionController: ObservableObject {
     func leave() async {
         guard !hasLeft else { return }
         hasLeft = true
+        cancelPeerLeaveGrace()
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
         clearOverlay()
 
-        // Always report offline presence and release RTC/audio resources.
-        _ = try? await signaling.reportPresence(
-            roomId: roomId,
-            request: .offline(sessionId: sessionId)
-        )
+        // Always report offline presence in a non-cancelled context and release RTC/audio resources.
+        await sendOfflineBestEffort()
         await rtc.disconnect()
         phase = .disconnected
     }
@@ -621,7 +987,9 @@ final class DirectMediaSessionController: ObservableObject {
                     audioOn: !self.isMuted,
                     watching: true
                 )
-                _ = try? await self.signaling.reportPresence(roomId: self.roomId, request: req)
+                if let state = try? await self.signaling.reportPresence(roomId: self.roomId, request: req) {
+                    self.handleServerState(state)
+                }
             }
         }
     }
@@ -635,6 +1003,7 @@ final class MockDirectMediaRTCClient: DirectMediaRTCClient {
     var onRemoteTracksChange: ((DirectMediaRemoteTracksSnapshot) -> Void)?
     var onAudioRouteChange: ((DirectMediaAudioRoute) -> Void)?
     var onDataPacket: ((Data, String?) -> Void)?
+    var onRemoteParticipantDisconnected: (() -> Void)?
 
     private(set) var connectedURLs: [String] = []
     private(set) var connectedTokens: [String] = []
@@ -643,6 +1012,7 @@ final class MockDirectMediaRTCClient: DirectMediaRTCClient {
     private(set) var disconnectCount: Int = 0
 
     var connectError: Error?
+    var microphoneError: Error?
     var initialRemoteTracks: DirectMediaRemoteTracksSnapshot
 
     init(
@@ -674,6 +1044,9 @@ final class MockDirectMediaRTCClient: DirectMediaRTCClient {
     }
 
     func setMicrophoneEnabled(_ enabled: Bool) async throws {
+        if enabled, let microphoneError {
+            throw microphoneError
+        }
         microphoneStates.append(enabled)
     }
 
@@ -688,6 +1061,11 @@ final class MockDirectMediaRTCClient: DirectMediaRTCClient {
 
     func simulateRemoteTracks(_ tracks: DirectMediaRemoteTracksSnapshot) {
         onRemoteTracksChange?(tracks)
+    }
+
+    func simulateRemoteParticipantDisconnected() {
+        onRemoteTracksChange?(.empty)
+        onRemoteParticipantDisconnected?()
     }
 
     func simulateDataPacket(_ data: Data, topic: String?) {

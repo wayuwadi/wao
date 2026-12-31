@@ -286,6 +286,13 @@ final class Workspace: ObservableObject {
     @Published private(set) var threadMessageTick = 0
     @Published private(set) var lastThreadMessageEvent: ThreadMessageEvent?
     private var threadMessageHistory: [(tick: Int, event: ThreadMessageEvent)] = []
+    @Published private(set) var directMediaStates: [String: DirectMediaStateResponse] = [:]
+    @Published private(set) var directMediaEventTick = 0
+    @Published private(set) var lastDirectMediaEvent: DirectMediaSSEEvent?
+    @Published private(set) var activeDirectCallAlert: DirectMediaGlobalAlert?
+    @Published var activeDirectMediaRoomId: String? = nil
+    private var visibleChatRoomId: String? = nil
+    private var dismissedDirectCallKeys: Set<String> = []
     static let maxOrcaSelectMessages = 60
     @Published private(set) var orcaNodes: [OrcaNode] = []
     @Published private(set) var orcaSharedTargets: [OrcaSharedTarget] = []
@@ -1599,7 +1606,7 @@ final class Workspace: ObservableObject {
             }
             lastMessageUpdateEvent = event
             messageUpdateTick += 1
-            if event.action == "deleted" {
+            if event.action == "deleted" || event.action == "direct_call" {
                 inboxEtag = nil
                 await refreshInbox()
             }
@@ -1619,7 +1626,126 @@ final class Workspace: ObservableObject {
             if let summaryEvent = event.threadSummaryEvent {
                 recordThreadSummaryEvent(summaryEvent)
             }
+        case .directMedia:
+            if let dmEvent = event.directMediaEvent {
+                applyDirectMediaEvent(dmEvent)
+            }
         }
+    }
+
+    // MARK: - Direct Media Real-Time State & Cross-Page Alert
+
+    func updateVisibleChatRoom(_ roomId: String?) {
+        visibleChatRoomId = roomId
+        if let roomId, activeDirectCallAlert?.roomId == roomId {
+            activeDirectCallAlert = nil
+        }
+    }
+
+    func setActiveDirectMediaRoom(_ roomId: String?) {
+        activeDirectMediaRoomId = roomId
+        if let roomId, activeDirectCallAlert?.roomId == roomId {
+            activeDirectCallAlert = nil
+        }
+    }
+
+    func refreshDirectMediaState(roomId: String) async {
+        guard network.isOnline else { return }
+        guard let fetched = try? await api.directMediaState(roomId: roomId) else { return }
+        applyDirectMediaState(fetched.withRoomIdFallback(roomId))
+    }
+
+    func applyDirectMediaEvent(_ event: DirectMediaSSEEvent) {
+        switch event {
+        case .state(let state):
+            applyDirectMediaState(state)
+        case .takeover(let takeover):
+            lastDirectMediaEvent = .takeover(takeover)
+            directMediaEventTick += 1
+        }
+    }
+
+    func applyDirectMediaState(_ state: DirectMediaStateResponse) {
+        let roomId = state.roomId.trimmed
+        guard !roomId.isEmpty else { return }
+        let normalized = state.withRoomIdFallback(roomId)
+        directMediaStates[roomId] = normalized
+        lastDirectMediaEvent = .state(normalized)
+        directMediaEventTick += 1
+        reconcileDirectCallAlert(for: normalized)
+    }
+
+    func dismissActiveDirectCallAlert() {
+        guard let alert = activeDirectCallAlert else { return }
+        dismissedDirectCallKeys.insert(alert.callKey)
+        activeDirectCallAlert = nil
+    }
+
+    func activeDirectCallRecord(for roomId: String, fallbackTimelineMessages: [Message]) -> DirectCallRecord? {
+        if let liveState = directMediaStates[roomId] {
+            return liveState.activeCallRecord(excluding: me)
+        }
+        return fallbackTimelineMessages.reversed().compactMap { msg -> DirectCallRecord? in
+            guard !msg.recalled, let record = msg.directCallRecord, record.status == .active else {
+                return nil
+            }
+            return record
+        }.first
+    }
+
+    private func reconcileDirectCallAlert(for state: DirectMediaStateResponse) {
+        let roomId = state.roomId
+        let room = inbox.rooms.first(where: { $0.id == roomId })
+        if let room, (!room.direct || room.muted || room.isSelfChat == true) {
+            if activeDirectCallAlert?.roomId == roomId {
+                activeDirectCallAlert = nil
+            }
+            return
+        }
+
+        guard let peerMode = state.resolvedPeerMode(excluding: me),
+              let peerParticipant = state.activePeerParticipant(excluding: me),
+              !state.hasSelfActiveParticipant(me: me),
+              activeDirectMediaRoomId != roomId,
+              visibleChatRoomId != roomId else {
+            if activeDirectCallAlert?.roomId == roomId {
+                activeDirectCallAlert = nil
+            }
+            return
+        }
+
+        let callKey: String
+        if let callId = state.callId?.trimmed, !callId.isEmpty {
+            callKey = callId
+        } else {
+            callKey = "\(roomId):\(peerParticipant.sessionId)"
+        }
+
+        if dismissedDirectCallKeys.contains(callKey) {
+            if activeDirectCallAlert?.roomId == roomId {
+                activeDirectCallAlert = nil
+            }
+            return
+        }
+
+        let peerName: String = {
+            if let room {
+                let display = inbox.title(for: room, me: me).trimmed
+                if !display.isEmpty { return display }
+            }
+            if let person = peerByRoom[roomId], !person.name.trimmed.isEmpty {
+                return person.name.trimmed
+            }
+            return "对方"
+        }()
+
+        activeDirectCallAlert = DirectMediaGlobalAlert(
+            roomId: roomId,
+            callKey: callKey,
+            peerName: peerName,
+            mode: peerMode,
+            startedAt: state.startedAt
+        )
     }
 
     func effectiveConversions(in room: String, seq: Int, server: [MessageConversionItem]) -> [MessageConversionItem] {

@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Light-Mode Chat Top Active Call Banner
 
@@ -69,8 +72,11 @@ struct DirectMediaStageView: View {
     let roomId: String
     let peerName: String
     let initialMode: DirectCallMode
+    let myMemberId: String
     let onDismiss: () -> Void
 
+    @EnvironmentObject private var space: Workspace
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var controller: DirectMediaSessionController
     #if canImport(LiveKit)
     private let liveKitClient: LiveKitDirectMediaClient?
@@ -79,6 +85,8 @@ struct DirectMediaStageView: View {
     @State private var pinchBaseScale: CGFloat = 1.0
     @State private var dragBaseOffset: CGSize = .zero
     @State private var isLeaving = false
+    @State private var chromeVisible = true
+    @State private var chromeAutoHideToken = 0
 
     private static let stageBackground = Color(red: 17/255, green: 20/255, blue: 29/255) // #11141D
     private static let capsuleSurface = Color(red: 24/255, green: 28/255, blue: 38/255).opacity(0.92)
@@ -88,11 +96,13 @@ struct DirectMediaStageView: View {
         roomId: String,
         peerName: String,
         initialMode: DirectCallMode,
+        myMemberId: String = "",
         onDismiss: @escaping () -> Void
     ) {
         self.roomId = roomId
         self.peerName = peerName
         self.initialMode = initialMode
+        self.myMemberId = myMemberId
         self.onDismiss = onDismiss
 
         let useSimulatedRTC: Bool = {
@@ -119,6 +129,7 @@ struct DirectMediaStageView: View {
                 roomId: roomId,
                 peerName: peerName,
                 initialMode: initialMode,
+                myMemberId: myMemberId,
                 rtc: mock
             ))
         } else {
@@ -128,6 +139,7 @@ struct DirectMediaStageView: View {
                 roomId: roomId,
                 peerName: peerName,
                 initialMode: initialMode,
+                myMemberId: myMemberId,
                 rtc: client
             ))
         }
@@ -144,9 +156,40 @@ struct DirectMediaStageView: View {
             roomId: roomId,
             peerName: peerName,
             initialMode: initialMode,
+            myMemberId: myMemberId,
             rtc: mock
         ))
         #endif
+    }
+
+    private var isAutoHideSuppressedForDemo: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        return ProcessInfo.processInfo.arguments.contains("-livekitStageDemo")
+        #else
+        return false
+        #endif
+    }
+
+    private var shouldKeepChromeVisible: Bool {
+        controller.transform.isZoomed
+            || controller.phase != .connected
+            || controller.effectivePrimaryFeed == nil
+            || controller.endNoticeMessage != nil
+    }
+
+    private var effectiveChromeVisible: Bool {
+        shouldKeepChromeVisible || chromeVisible
+    }
+
+    private func updateIdleTimer(active: Bool) {
+        #if canImport(UIKit)
+        UIApplication.shared.isIdleTimerDisabled = active
+        #endif
+    }
+
+    private func bumpChromeTimer() {
+        chromeVisible = true
+        chromeAutoHideToken += 1
     }
 
     var body: some View {
@@ -195,6 +238,47 @@ struct DirectMediaStageView: View {
         .statusBarHidden(true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("directMediaStage")
+        .onAppear {
+            updateIdleTimer(active: scenePhase == .active)
+            controller.onAutoDismiss = {
+                guard !isLeaving else { return }
+                isLeaving = true
+                updateIdleTimer(active: false)
+                onDismiss()
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            updateIdleTimer(active: newPhase == .active && !isLeaving)
+        }
+        .onChange(of: space.directMediaEventTick) {
+            guard let event = space.lastDirectMediaEvent else { return }
+            switch event {
+            case .state(let state) where state.roomId == roomId:
+                controller.handleServerState(state)
+            case .takeover(let takeover) where takeover.roomId == roomId:
+                controller.handleTakeover(takeover)
+            default:
+                break
+            }
+        }
+        .task(id: "\(chromeAutoHideToken)-\(chromeVisible)-\(shouldKeepChromeVisible)") {
+            guard chromeVisible, !shouldKeepChromeVisible, !isAutoHideSuppressedForDemo else { return }
+            do {
+                try await Task.sleep(for: .seconds(DirectMediaConstants.hudAutoHideSeconds))
+                guard !Task.isCancelled, !shouldKeepChromeVisible else { return }
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    chromeVisible = false
+                }
+            } catch {
+                // Cancelled on user interaction or stage dismissal
+            }
+        }
+        .task(id: controller.micErrorMessage) {
+            guard controller.micErrorMessage != nil else { return }
+            try? await Task.sleep(for: .seconds(3.0))
+            guard !Task.isCancelled else { return }
+            controller.clearMicError()
+        }
         .task {
             await controller.join()
             #if DEBUG && targetEnvironment(simulator)
@@ -217,6 +301,7 @@ struct DirectMediaStageView: View {
             #endif
         }
         .onDisappear {
+            updateIdleTimer(active: false)
             if !isLeaving {
                 isLeaving = true
                 Task { await controller.leave() }
@@ -232,24 +317,25 @@ struct DirectMediaStageView: View {
         topInset: CGFloat,
         bottomInset: CGFloat
     ) -> some View {
-        let canvasSize = CGSize(
-            width: max(1, logicalSize.width - leadingInset - trailingInset),
-            height: max(1, logicalSize.height - topInset - bottomInset - 124)
-        )
+        // Use full logicalSize for bounded pan math so 90° landscape can reach every edge without clipping.
+        let canvasSize = logicalSize
 
         ZStack {
-            // 1. Primary Video Canvas (Pinch 1.0x–3.0x + Bounded Single-Finger Drag + Double-Tap Reset)
+            // 1. Primary Video Canvas (Pinch 1.0x–3.0x + Bounded Single-Finger Drag + Double-Tap Zoom + Single-Tap HUD Toggle)
             primaryVideoLayer(canvasSize: canvasSize)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
 
             // 2. Top Status & Zoom HUD
-            VStack(spacing: 0) {
-                topOverlayBar
-                    .padding(.top, topInset)
-                    .padding(.leading, leadingInset)
-                    .padding(.trailing, trailingInset)
-                Spacer()
+            if effectiveChromeVisible {
+                VStack(spacing: 0) {
+                    topOverlayBar
+                        .padding(.top, topInset)
+                        .padding(.leading, leadingInset)
+                        .padding(.trailing, trailingInset)
+                    Spacer()
+                }
+                .transition(.opacity)
             }
 
             // 3. Picture-in-Picture (PiP) secondary video card (tappable to swap)
@@ -262,19 +348,43 @@ struct DirectMediaStageView: View {
                     }
                     .padding(.leading, leadingInset)
                     .padding(.trailing, trailingInset)
-                    .padding(.bottom, controller.transform.isLandscape90 ? (bottomInset + 6) : (bottomInset + 108))
+                    .padding(.bottom, effectiveChromeVisible
+                        ? (controller.transform.isLandscape90 ? (bottomInset + 6) : (bottomInset + 108))
+                        : bottomInset)
                 }
             }
 
-            // 4. Bottom Floating High-Contrast Control Capsule
-            VStack {
-                Spacer()
-                controlCapsule
-                    .padding(.leading, leadingInset)
-                    .padding(.trailing, trailingInset)
-                    .padding(.bottom, bottomInset)
+            // 4. End / Takeover / Mic Error Notice Toast
+            if let noticeText = controller.endNoticeMessage ?? controller.micErrorMessage {
+                VStack {
+                    Spacer()
+                    Text(noticeText)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.82), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
+                        .padding(.bottom, bottomInset + 96)
+                        .accessibilityIdentifier("directMediaNoticeToast")
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+
+            // 5. Bottom Floating High-Contrast Control Capsule
+            if effectiveChromeVisible {
+                VStack {
+                    Spacer()
+                    controlCapsule
+                        .padding(.leading, leadingInset)
+                        .padding(.trailing, trailingInset)
+                        .padding(.bottom, bottomInset)
+                }
+                .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: effectiveChromeVisible)
     }
 
     @ViewBuilder
@@ -285,6 +395,17 @@ struct DirectMediaStageView: View {
                     .scaleEffect(controller.transform.scale)
                     .offset(controller.transform.offset)
                     .contentShape(Rectangle())
+                    .highPriorityGesture(
+                        TapGesture(count: 2)
+                            .onEnded {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    controller.transform.toggleDoubleTapZoom(contentSize: canvasSize)
+                                    pinchBaseScale = controller.transform.scale
+                                    dragBaseOffset = controller.transform.offset
+                                }
+                                bumpChromeTimer()
+                            }
+                    )
                     .gesture(
                         MagnificationGesture()
                             .onChanged { value in
@@ -296,6 +417,7 @@ struct DirectMediaStageView: View {
                             }
                             .onEnded { _ in
                                 pinchBaseScale = controller.transform.scale
+                                bumpChromeTimer()
                             }
                             .simultaneously(
                                 with: DragGesture(minimumDistance: 6)
@@ -311,11 +433,13 @@ struct DirectMediaStageView: View {
                                     }
                             )
                     )
-                    .onTapGesture(count: 2) {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            controller.transform.toggleDoubleTapZoom(contentSize: canvasSize)
-                            pinchBaseScale = controller.transform.scale
-                            dragBaseOffset = controller.transform.offset
+                    .onTapGesture(count: 1) {
+                        guard !shouldKeepChromeVisible else { return }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            chromeVisible.toggle()
+                        }
+                        if chromeVisible {
+                            chromeAutoHideToken += 1
                         }
                     }
                     .accessibilityIdentifier("directMediaPrimaryCanvas")
@@ -407,13 +531,14 @@ struct DirectMediaStageView: View {
         HStack(spacing: controller.transform.isLandscape90 ? 18 : 14) {
             controlButton(
                 symbol: controller.isMuted ? "mic.slash.fill" : "mic.fill",
-                label: controller.isMuted ? "已静音" : "麦克风",
+                label: controller.isMuted ? "开麦" : "静音",
                 isActive: !controller.isMuted,
                 activeTint: Color.white.opacity(0.18),
                 inactiveTint: Color(red: 229/255, green: 72/255, blue: 77/255).opacity(0.28),
                 foreground: controller.isMuted ? Color(red: 252/255, green: 165/255, blue: 165/255) : .white,
                 id: "directMediaMuteButton"
             ) {
+                bumpChromeTimer()
                 Task { await controller.toggleMute() }
             }
 
@@ -426,6 +551,7 @@ struct DirectMediaStageView: View {
                 foreground: .white,
                 id: "directMediaSpeakerButton"
             ) {
+                bumpChromeTimer()
                 Task { await controller.toggleSpeaker() }
             }
 
@@ -438,6 +564,7 @@ struct DirectMediaStageView: View {
                 foreground: .white,
                 id: "directMediaLandscapeButton"
             ) {
+                bumpChromeTimer()
                 withAnimation(.easeInOut(duration: 0.24)) {
                     controller.toggleLandscape90()
                     pinchBaseScale = 1.0
@@ -448,6 +575,7 @@ struct DirectMediaStageView: View {
             Button {
                 guard !isLeaving else { return }
                 isLeaving = true
+                updateIdleTimer(active: false)
                 Task {
                     await controller.leave()
                     onDismiss()

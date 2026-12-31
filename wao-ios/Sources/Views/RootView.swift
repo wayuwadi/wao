@@ -8,6 +8,7 @@ struct RootView: View {
     @State private var tab = 0
     @State private var path: [Conversation] = []
     @State private var alerts = MessageAlerts()
+    @State private var globalDirectMediaStage: DirectMediaStageLaunchRequest?
     @StateObject private var updates = PhoneUpdates()
     @AppStorage("autoCheckPhoneBuild") private var automatic = true
     @AppStorage("messageBanners") private var banners = true
@@ -87,8 +88,34 @@ struct RootView: View {
         }
         .overlay(alignment: .top) {
             if !workspace.editingNote {
-                MessageAlertOverlay()
+                if globalDirectMediaStage == nil && workspace.activeDirectCallAlert != nil {
+                    DirectMediaGlobalBannerOverlay { alert in
+                        workspace.setActiveDirectMediaRoom(alert.roomId)
+                        globalDirectMediaStage = DirectMediaStageLaunchRequest(
+                            roomId: alert.roomId,
+                            peerName: alert.peerName,
+                            mode: alert.mode
+                        )
+                    }
+                } else {
+                    MessageAlertOverlay()
+                }
             }
+        }
+        .fullScreenCover(item: $globalDirectMediaStage) { request in
+            DirectMediaStageView(
+                roomId: request.roomId,
+                peerName: request.peerName,
+                initialMode: request.mode,
+                myMemberId: workspace.me,
+                onDismiss: {
+                    let dismissedRoom = request.roomId
+                    globalDirectMediaStage = nil
+                    workspace.setActiveDirectMediaRoom(nil)
+                    Task { await workspace.refreshDirectMediaState(roomId: dismissedRoom) }
+                }
+            )
+            .environmentObject(workspace)
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: workspace.banner) { _, new in haptics && new != nil }
         .onChange(of: banners) { if !banners { workspace.banner = nil } }
@@ -97,7 +124,11 @@ struct RootView: View {
             guard workspace.banner != nil else { return }
             do { try await Task.sleep(for: .seconds(5)); workspace.banner = nil } catch {}
         }
-        .onChange(of: visible) { if visible == workspace.banner?.room { workspace.banner = nil } }
+        .onAppear { workspace.updateVisibleChatRoom(visible) }
+        .onChange(of: visible) {
+            workspace.updateVisibleChatRoom(visible)
+            if visible == workspace.banner?.room { workspace.banner = nil }
+        }
         .onChange(of: workspace.notificationRoom) { openRequestedChat() }
         .onChange(of: workspace.pendingChatJump) { openPendingChatJump() }
         .onChange(of: workspace.pendingTodoJumpId) { _, todoId in

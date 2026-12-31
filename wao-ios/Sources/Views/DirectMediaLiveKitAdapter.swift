@@ -5,7 +5,9 @@ import SwiftUI
 import LiveKit
 #endif
 
-// MARK: - AVAudioSession Route & Interruption Manager
+// MARK: - AVAudioSession Route & Interruption Observer
+// Delegates actual AVAudioSession category/activation to LiveKit.AudioManager.shared when LiveKit is linked
+// so muted viewer playback uses .playback cleanly without competing for AVAudioSession or raising a mic indicator.
 
 @MainActor
 final class DirectMediaAudioSessionManager {
@@ -17,44 +19,37 @@ final class DirectMediaAudioSessionManager {
     func activate(speakerPreferred: Bool) {
         self.speakerPreferred = speakerPreferred
         installObservers()
-        applySessionConfiguration(speakerPreferred: speakerPreferred)
+        applySpeakerPreference(speakerPreferred)
         onRouteChanged?(detectCurrentRoute())
     }
 
     func setSpeakerPreferred(_ preferred: Bool) {
         self.speakerPreferred = preferred
-        #if canImport(LiveKit)
-        LiveKit.AudioManager.shared.isSpeakerOutputPreferred = preferred
-        #endif
-        applySessionConfiguration(speakerPreferred: preferred)
+        applySpeakerPreference(preferred)
         onRouteChanged?(detectCurrentRoute())
     }
 
     func deactivate() {
         removeObservers()
-        #if os(iOS)
+        #if os(iOS) && !canImport(LiveKit)
         let session = AVAudioSession.sharedInstance()
         try? session.overrideOutputAudioPort(.none)
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
         #endif
     }
 
-    private func applySessionConfiguration(speakerPreferred: Bool) {
-        #if os(iOS)
+    private func applySpeakerPreference(_ preferred: Bool) {
+        #if canImport(LiveKit)
+        // Let LiveKit.AudioManager own AVAudioSession configuration (playback-only while muted,
+        // playAndRecord only when mic is explicitly enabled), avoiding category races.
+        LiveKit.AudioManager.shared.isSpeakerOutputPreferred = preferred
+        #elseif os(iOS)
         let session = AVAudioSession.sharedInstance()
-        let options: AVAudioSession.CategoryOptions = [
-            .allowBluetoothHFP,
-            .allowBluetoothA2DP,
-            .defaultToSpeaker
-        ]
-        try? session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
-        try? session.setActive(true)
         let currentRoute = detectCurrentRoute()
         if currentRoute == .bluetooth || currentRoute == .wiredHeadset {
-            // Respect external Bluetooth/wired audio routes instead of forcing speaker override.
             try? session.overrideOutputAudioPort(.none)
         } else {
-            try? session.overrideOutputAudioPort(speakerPreferred ? .speaker : .none)
+            try? session.overrideOutputAudioPort(preferred ? .speaker : .none)
         }
         #endif
     }
@@ -107,7 +102,7 @@ final class DirectMediaAudioSessionManager {
             if type == .ended {
                 Task { @MainActor in
                     guard let self else { return }
-                    self.applySessionConfiguration(speakerPreferred: self.speakerPreferred)
+                    self.applySpeakerPreference(self.speakerPreferred)
                     self.onRouteChanged?(self.detectCurrentRoute())
                 }
             }
@@ -136,6 +131,7 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
     var onRemoteTracksChange: ((DirectMediaRemoteTracksSnapshot) -> Void)?
     var onAudioRouteChange: ((DirectMediaAudioRoute) -> Void)?
     var onDataPacket: ((Data, String?) -> Void)?
+    var onRemoteParticipantDisconnected: (() -> Void)?
 
     @Published private(set) var screenVideoTrack: LiveKit.VideoTrack?
     @Published private(set) var cameraVideoTrack: LiveKit.VideoTrack?
@@ -152,7 +148,6 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
 
     func connect(url: String, token: String) async throws {
         audioManager.activate(speakerPreferred: true)
-        LiveKit.AudioManager.shared.isSpeakerOutputPreferred = true
 
         let proxy = RoomDelegateProxy { [weak self] event in
             Task { @MainActor in
@@ -201,6 +196,7 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
         case reconnected
         case disconnected(String?)
         case tracksUpdated
+        case remoteParticipantDisconnected
         case dataReceived(Data, String)
     }
 
@@ -233,6 +229,7 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
 
         func room(_ room: LiveKit.Room, participantDidDisconnect participant: LiveKit.RemoteParticipant) {
             emit(.tracksUpdated)
+            emit(.remoteParticipantDisconnected)
         }
 
         func room(_ room: LiveKit.Room, participant: LiveKit.RemoteParticipant, didSubscribeTrack publication: LiveKit.RemoteTrackPublication) {
@@ -240,6 +237,10 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
         }
 
         func room(_ room: LiveKit.Room, participant: LiveKit.RemoteParticipant, didUnsubscribeTrack publication: LiveKit.RemoteTrackPublication) {
+            emit(.tracksUpdated)
+        }
+
+        func room(_ room: LiveKit.Room, participant: LiveKit.Participant, trackPublication: LiveKit.TrackPublication, didUpdateIsMuted isMuted: Bool) {
             emit(.tracksUpdated)
         }
 
@@ -272,6 +273,10 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
             }
         case .tracksUpdated:
             reconcileRemoteTracks()
+        case .remoteParticipantDisconnected:
+            if let room, room.remoteParticipants.isEmpty {
+                onRemoteParticipantDisconnected?()
+            }
         case .dataReceived(let data, let topic):
             onDataPacket?(data, topic)
         }
@@ -292,14 +297,14 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
                 }
             }
             for publication in participant.videoTracks {
-                guard let videoTrack = publication.track as? LiveKit.VideoTrack else { continue }
+                guard !publication.isMuted, let videoTrack = publication.track as? LiveKit.VideoTrack else { continue }
                 if publication.source == .screenShareVideo {
                     foundScreen = videoTrack
                 } else if foundCamera == nil {
                     foundCamera = videoTrack
                 }
             }
-            if !participant.audioTracks.isEmpty {
+            if participant.audioTracks.contains(where: { !$0.isMuted }) {
                 hasAudio = true
             }
         }
@@ -318,19 +323,17 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
 
 // MARK: - LiveKit Video Surface & Simulator Preview Canvas
 
-struct DirectMediaVideoSurface: View {
+#if canImport(LiveKit)
+private struct LiveKitObservedVideoSurface: View {
+    @ObservedObject var client: LiveKitDirectMediaClient
     let feed: DirectMediaFeedKind
     let isPip: Bool
     let peerName: String
     var overlayState: DirectMediaOverlayState? = nil
     var overlayNowMs: Int64 = 0
-    #if canImport(LiveKit)
-    let liveKitClient: LiveKitDirectMediaClient?
-    #endif
 
     var body: some View {
-        #if canImport(LiveKit)
-        if let client = liveKitClient, let track = (feed == .screen ? client.screenVideoTrack : client.cameraVideoTrack) {
+        if let track = (feed == .screen ? client.screenVideoTrack : client.cameraVideoTrack) {
             SwiftUIVideoView(track, layoutMode: isPip ? .fill : .fit)
                 .overlay {
                     if !isPip, feed == .screen, let overlayState, overlayState.hasActiveItems {
@@ -352,6 +355,42 @@ struct DirectMediaVideoSurface: View {
                         .allowsHitTesting(false)
                     }
                 }
+        } else {
+            if feed == .screen {
+                SimulatedScreenShareCanvas(
+                    peerName: peerName,
+                    overlayState: isPip ? nil : overlayState,
+                    overlayNowMs: overlayNowMs
+                )
+            } else {
+                SimulatedCameraFeedCanvas(peerName: peerName, isPip: isPip)
+            }
+        }
+    }
+}
+#endif
+
+struct DirectMediaVideoSurface: View {
+    let feed: DirectMediaFeedKind
+    let isPip: Bool
+    let peerName: String
+    var overlayState: DirectMediaOverlayState? = nil
+    var overlayNowMs: Int64 = 0
+    #if canImport(LiveKit)
+    let liveKitClient: LiveKitDirectMediaClient?
+    #endif
+
+    var body: some View {
+        #if canImport(LiveKit)
+        if let client = liveKitClient {
+            LiveKitObservedVideoSurface(
+                client: client,
+                feed: feed,
+                isPip: isPip,
+                peerName: peerName,
+                overlayState: overlayState,
+                overlayNowMs: overlayNowMs
+            )
         } else {
             simulatedSurface
         }
