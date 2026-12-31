@@ -30,6 +30,7 @@ import cn.wayuwa.wao.feishu.FeishuOpenApiClient.FeishuMessage;
 import cn.wayuwa.wao.mapper.AccountIdentityMapper;
 import cn.wayuwa.wao.mapper.AccountMapper;
 import cn.wayuwa.wao.mapper.FeishuQuickCollectEventMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -372,7 +373,13 @@ public class FeishuQuickCollectService {
         }
         try {
             if (claim == ClaimMode.UPDATE) {
-                FeishuQuickCollectEventEntity stored = events.selectById(eventKey);
+                FeishuQuickCollectEventEntity stored = events.selectOne(
+                        new LambdaQueryWrapper<FeishuQuickCollectEventEntity>()
+                                .select(FeishuQuickCollectEventEntity::getEventKey,
+                                        FeishuQuickCollectEventEntity::getCaptureKind,
+                                        FeishuQuickCollectEventEntity::getTargetId,
+                                        FeishuQuickCollectEventEntity::getTargetVersion)
+                                .eq(FeishuQuickCollectEventEntity::getEventKey, eventKey));
                 if (targetGuard != null && !targetGuard.mayUpdate(stored)) {
                     finish(eventKey, "REJECTED", stored.getCaptureKind(), stored.getTargetId(), fingerprint, "TARGET_CHANGED");
                     return;
@@ -409,7 +416,14 @@ public class FeishuQuickCollectService {
                 log.info("群聊个人收集：已创建任务 {}（项目 {}）", task.id(), project.id());
             }
             react(messageId, reactionPolicy.receivedEmoji());
-            if (targetGuard != null) targetGuard.remember(events.selectById(eventKey));
+            if (targetGuard != null) {
+                targetGuard.remember(events.selectOne(
+                        new LambdaQueryWrapper<FeishuQuickCollectEventEntity>()
+                                .select(FeishuQuickCollectEventEntity::getEventKey,
+                                        FeishuQuickCollectEventEntity::getCaptureKind,
+                                        FeishuQuickCollectEventEntity::getTargetId)
+                                .eq(FeishuQuickCollectEventEntity::getEventKey, eventKey)));
+            }
         } catch (RuntimeException ex) {
             finish(eventKey, "FAILED", capture.kind(), null, null, "CAPTURE_FAILED");
             react(messageId, "ERROR");
@@ -482,7 +496,12 @@ public class FeishuQuickCollectService {
             events.insert(event);
             return ClaimMode.CREATE;
         } catch (DuplicateKeyException ex) {
-            FeishuQuickCollectEventEntity existing = events.selectById(key);
+            FeishuQuickCollectEventEntity existing = events.selectOne(
+                    new LambdaQueryWrapper<FeishuQuickCollectEventEntity>()
+                            .select(FeishuQuickCollectEventEntity::getSourceFingerprint,
+                                    FeishuQuickCollectEventEntity::getTargetId,
+                                    FeishuQuickCollectEventEntity::getStatus)
+                            .eq(FeishuQuickCollectEventEntity::getEventKey, key));
             if (existing == null || fingerprint.equals(existing.getSourceFingerprint())) {
                 return ClaimMode.NONE;
             }
@@ -502,7 +521,10 @@ public class FeishuQuickCollectService {
         if (updated != 0 || !StringUtils.hasText(targetId)) {
             return;
         }
-        FeishuQuickCollectEventEntity latest = events.selectById(key);
+        FeishuQuickCollectEventEntity latest = events.selectOne(
+                new LambdaQueryWrapper<FeishuQuickCollectEventEntity>()
+                        .select(FeishuQuickCollectEventEntity::getStatus)
+                        .eq(FeishuQuickCollectEventEntity::getEventKey, key));
         if (latest != null && ("RECALLING".equals(latest.getStatus())
                 || "RECALLED".equals(latest.getStatus()))) {
             events.attachRecalledTarget(key, targetId, fingerprint, updatedAt);
@@ -724,8 +746,10 @@ public class FeishuQuickCollectService {
     }
 
     private String memberId(AccountIdentityEntity identity) {
-        if (identity == null) return null;
-        AccountEntity account = accounts.selectById(identity.getAccountId());
+        if (identity == null || !StringUtils.hasText(identity.getAccountId())) return null;
+        AccountEntity account = accounts.selectOne(new LambdaQueryWrapper<AccountEntity>()
+                .select(AccountEntity::getMemberId)
+                .eq(AccountEntity::getId, identity.getAccountId()));
         return account != null && StringUtils.hasText(account.getMemberId()) ? account.getMemberId() : null;
     }
 

@@ -9,6 +9,7 @@ import cn.wayuwa.wao.mapper.AiEvolutionSuggestionMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 /** 保存并读取 AI 从真实 WAO 资产中挖掘出的任务建议批次。 */
 @Service
@@ -24,11 +25,19 @@ public class AiEvolutionSuggestionRepository {
     public List<AiEvolutionSuggestionDto> latest() {
         AiEvolutionSuggestionEntity newest = mapper.selectOne(
                 new LambdaQueryWrapper<AiEvolutionSuggestionEntity>()
+                        .select(AiEvolutionSuggestionEntity::getBatchId)
                         .orderByDesc(AiEvolutionSuggestionEntity::getCreatedAt)
                         .orderByDesc(AiEvolutionSuggestionEntity::getBatchId)
                         .last("LIMIT 1"));
         if (newest == null) return List.of();
         return mapper.selectList(new LambdaQueryWrapper<AiEvolutionSuggestionEntity>()
+                        .select(AiEvolutionSuggestionEntity::getId,
+                                AiEvolutionSuggestionEntity::getTitle,
+                                AiEvolutionSuggestionEntity::getDescription,
+                                AiEvolutionSuggestionEntity::getIcon,
+                                AiEvolutionSuggestionEntity::getGoal,
+                                AiEvolutionSuggestionEntity::getSourceTitle,
+                                AiEvolutionSuggestionEntity::getSourceUrl)
                         .eq(AiEvolutionSuggestionEntity::getBatchId, newest.getBatchId())
                         .orderByAsc(AiEvolutionSuggestionEntity::getOrd))
                 .stream().map(AiEvolutionSuggestionRepository::toDto).toList();
@@ -36,7 +45,16 @@ public class AiEvolutionSuggestionRepository {
 
     /** 按不可猜测 id 读取一条曾经展示过的建议，刷新后已打开页面仍可安全派发。 */
     public AiEvolutionSuggestionDto find(String id) {
-        AiEvolutionSuggestionEntity entity = mapper.selectById(id);
+        if (!StringUtils.hasText(id)) return null;
+        AiEvolutionSuggestionEntity entity = mapper.selectOne(new LambdaQueryWrapper<AiEvolutionSuggestionEntity>()
+                .select(AiEvolutionSuggestionEntity::getId,
+                        AiEvolutionSuggestionEntity::getTitle,
+                        AiEvolutionSuggestionEntity::getDescription,
+                        AiEvolutionSuggestionEntity::getIcon,
+                        AiEvolutionSuggestionEntity::getGoal,
+                        AiEvolutionSuggestionEntity::getSourceTitle,
+                        AiEvolutionSuggestionEntity::getSourceUrl)
+                .eq(AiEvolutionSuggestionEntity::getId, id));
         return entity == null ? null : toDto(entity);
     }
 

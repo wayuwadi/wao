@@ -6,9 +6,11 @@ import cn.wayuwa.wao.dto.ReviewableTaskDto;
 import cn.wayuwa.wao.dto.TaskDto;
 import cn.wayuwa.wao.mapper.AiTaskRunMapper;
 import cn.wayuwa.wao.mapper.ProjectMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -19,6 +21,7 @@ import org.springframework.util.StringUtils;
 /** 从任务状态与每条任务最近一次真实 AI Run 派生首页验收队列。 */
 @Service
 public class TaskReviewService {
+    static final int CHUNK_SIZE = 500;
     private static final String ACCEPTANCE = "ACCEPTANCE";
     private static final String RETRY = "RETRY";
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
@@ -47,9 +50,7 @@ public class TaskReviewService {
                 visible.stream().map(TaskDto::id).toList());
         Map<String, ReviewableTaskRunRow> latestByTask = latest.stream()
                 .collect(Collectors.toMap(ReviewableTaskRunRow::getReviewTaskId, Function.identity()));
-        Map<String, String> projectNames = projects.selectBatchIds(
-                        visible.stream().map(TaskDto::project).collect(Collectors.toSet())).stream()
-                .collect(Collectors.toMap(ProjectEntity::getId, ProjectEntity::getName));
+        Map<String, String> projectNames = loadProjectNames(visible);
 
         return visible.stream()
                 .map(task -> item(task, latestByTask.get(task.id()), projectNames.get(task.project())))
@@ -59,6 +60,27 @@ public class TaskReviewService {
                                 Comparator.nullsLast(Comparator.reverseOrder()))
                         .thenComparing(ReviewableTaskDto::taskId))
                 .toList();
+    }
+
+    private Map<String, String> loadProjectNames(List<TaskDto> visible) {
+        List<String> projectIds = visible.stream()
+                .map(TaskDto::project)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        if (projectIds.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+        Map<String, String> names = new LinkedHashMap<>();
+        for (int from = 0; from < projectIds.size(); from += CHUNK_SIZE) {
+            List<String> chunk = projectIds.subList(from, Math.min(from + CHUNK_SIZE, projectIds.size()));
+            for (ProjectEntity project : projects.selectList(new LambdaQueryWrapper<ProjectEntity>()
+                    .select(ProjectEntity::getId, ProjectEntity::getName)
+                    .in(ProjectEntity::getId, chunk))) {
+                names.put(project.getId(), project.getName());
+            }
+        }
+        return names;
     }
 
     private ReviewableTaskDto item(TaskDto task, ReviewableTaskRunRow run, String projectName) {
