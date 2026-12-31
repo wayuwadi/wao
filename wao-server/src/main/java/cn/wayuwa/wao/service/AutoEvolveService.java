@@ -11,6 +11,8 @@ import cn.wayuwa.wao.dto.AutoEvolveDtos.AutoEvolveCurrentResponse;
 import cn.wayuwa.wao.dto.AutoEvolveDtos.AutoEvolveEventDto;
 import cn.wayuwa.wao.dto.AutoEvolveDtos.AutoEvolveHeartbeatRequest;
 import cn.wayuwa.wao.dto.AutoEvolveDtos.AutoEvolveHeartbeatResponse;
+import cn.wayuwa.wao.dto.AutoEvolveDtos.AutoEvolveLaneStateDto;
+import cn.wayuwa.wao.dto.AutoEvolveDtos.AutoEvolveLaneStatePatchDto;
 import cn.wayuwa.wao.dto.AutoEvolveDtos.AutoEvolveRunDto;
 import cn.wayuwa.wao.dto.AutoEvolveDtos.DeliveredPrDto;
 import cn.wayuwa.wao.dto.AutoEvolveDtos.QuotaHintDto;
@@ -30,7 +32,9 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -60,6 +64,87 @@ public class AutoEvolveService {
     public static final String STATUS_STOPPED = "STOPPED";
     public static final String STATUS_COMPLETED = "COMPLETED";
     public static final String STATUS_FAILED = "FAILED";
+
+    public static final String LANE_STATUS_QUEUED = "QUEUED";
+    public static final String LANE_STATUS_RUNNING = "RUNNING";
+    public static final String LANE_STATUS_STOPPING = "STOPPING";
+    public static final String LANE_STATUS_STOPPED = "STOPPED";
+    public static final String LANE_STATUS_COMPLETED = "COMPLETED";
+    public static final String LANE_STATUS_FAILED = "FAILED";
+
+    public static final String LANE_MODE_AUTO = "auto";
+    public static final String LANE_MODE_CUSTOM = "custom";
+    public static final int DEFAULT_MAX_CONCURRENCY = 2;
+    public static final Set<Integer> ALLOWED_CONCURRENCIES = Set.of(1, 2, 4, 6);
+    public static final Set<String> ALLOWED_LANE_MODES = Set.of(LANE_MODE_AUTO, LANE_MODE_CUSTOM);
+    public static final Set<String> ALLOWED_LANE_STATUSES = Set.of(
+            LANE_STATUS_QUEUED,
+            LANE_STATUS_RUNNING,
+            LANE_STATUS_STOPPING,
+            LANE_STATUS_STOPPED,
+            LANE_STATUS_COMPLETED,
+            LANE_STATUS_FAILED);
+    private static final int MAX_LANE_TASK_CHARS = 200;
+    private static final int ENVELOPE_VERSION = 2;
+
+    public static final String LANE_WEB_UX = "web_ux";
+    public static final String LANE_PERF_STABILITY = "perf_stability";
+    public static final String LANE_IOS_NATIVE = "ios_native";
+    public static final String LANE_MAC_DESKTOP = "mac_desktop";
+    public static final String LANE_SERVER_SYNC = "server_sync";
+    public static final String LANE_KNOWLEDGE_TOOLS = "knowledge_tools";
+
+    private record LaneSpec(String id, String label, List<String> exclusivePaths) {}
+
+    private record ResolvedLaneConfig(int maxConcurrency, String laneMode, List<String> lanes) {}
+
+    private record EventsEnvelope(
+            Integer v,
+            Integer maxConcurrency,
+            String laneMode,
+            List<String> lanes,
+            List<AutoEvolveLaneStateDto> laneStates,
+            List<AutoEvolveEventDto> events) {}
+
+    private static final Map<String, LaneSpec> LANE_SPECS = buildLaneSpecs();
+
+    private static Map<String, LaneSpec> buildLaneSpecs() {
+        Map<String, LaneSpec> map = new LinkedHashMap<>();
+        map.put(
+                LANE_WEB_UX,
+                new LaneSpec(
+                        LANE_WEB_UX,
+                        "Web 体验与减噪",
+                        List.of("wao-web/src/components/", "wao-web/src/views/（排除知识库/小记/待办）")));
+        map.put(
+                LANE_PERF_STABILITY,
+                new LaneSpec(
+                        LANE_PERF_STABILITY,
+                        "性能与稳定性",
+                        List.of("wao-web/src/composables/", "wao-web/src/utils/", "wao-web/src/__tests__/perf*")));
+        map.put(
+                LANE_IOS_NATIVE,
+                new LaneSpec(LANE_IOS_NATIVE, "iOS 原生端", List.of("wao-ios/")));
+        map.put(
+                LANE_MAC_DESKTOP,
+                new LaneSpec(LANE_MAC_DESKTOP, "Mac 桌面端", List.of("wao-client/")));
+        map.put(
+                LANE_SERVER_SYNC,
+                new LaneSpec(LANE_SERVER_SYNC, "服务端与同步", List.of("wao-server/", "docs/api.md")));
+        map.put(
+                LANE_KNOWLEDGE_TOOLS,
+                new LaneSpec(
+                        LANE_KNOWLEDGE_TOOLS,
+                        "知识库与效率工具",
+                        List.of(
+                                "wao-web/src/views/Knowledge*",
+                                "wao-web/src/views/Notes*",
+                                "wao-web/src/views/Todo*",
+                                "wao-web/src/components/knowledge/",
+                                "wao-web/src/components/notes/",
+                                "wao-web/src/components/todo/")));
+        return Collections.unmodifiableMap(map);
+    }
 
     public static final String STOP_MANUAL = "MANUAL_STOP";
     public static final String STOP_DEADLINE = "DEADLINE_REACHED";
@@ -153,11 +238,23 @@ public class AutoEvolveService {
         int minQuotaPct = validateMinQuotaPct(input.minQuotaPct());
         String focusPrompt = sanitizeFocusPrompt(input.focusPrompt());
         boolean autoDecide = input.autoDecide() == null || input.autoDecide();
+        ResolvedLaneConfig laneConfig = resolveLaneConfig(input.maxConcurrency(), input.laneMode(), input.lanes());
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime stopAt = resolveStopAt(input, now);
 
         String runId = UUID.randomUUID().toString();
-        String instruction = buildStartInstruction(runId, scope, focusPrompt, autoDecide, stopAt, maxRounds, minQuotaPct);
+        List<AutoEvolveLaneStateDto> initialLaneStates = buildInitialLaneStates(laneConfig.lanes(), now);
+        String instruction = buildStartInstruction(
+                runId,
+                scope,
+                focusPrompt,
+                autoDecide,
+                stopAt,
+                maxRounds,
+                minQuotaPct,
+                laneConfig.maxConcurrency(),
+                laneConfig.laneMode(),
+                laneConfig.lanes());
 
         AutoEvolveDispatchResult dispatch = relayService == null
                 ? AutoEvolveDispatchResult.offline("当前环境未启用 Orca 中继，任务已记录。")
@@ -181,6 +278,14 @@ public class AutoEvolveService {
                     dispatch.notice()));
         }
 
+        EventsEnvelope envelope = new EventsEnvelope(
+                ENVELOPE_VERSION,
+                laneConfig.maxConcurrency(),
+                laneConfig.laneMode(),
+                laneConfig.lanes(),
+                initialLaneStates,
+                eventList);
+
         mapper.insert(
                 runId,
                 actor,
@@ -195,7 +300,7 @@ public class AutoEvolveService {
                 dispatch.dispatchId(),
                 null,
                 "[]",
-                writeJson(eventList),
+                writeJson(envelope),
                 null,
                 now,
                 null,
@@ -216,7 +321,8 @@ public class AutoEvolveService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        String stopInstruction = buildStopInstruction(row.id(), row.dispatchId());
+        EventsEnvelope envelope = readEventsEnvelope(row.eventsJson());
+        String stopInstruction = buildStopInstruction(row.id(), row.dispatchId(), envelope.lanes());
         AutoEvolveDispatchResult stopDispatch = relayService == null
                 ? AutoEvolveDispatchResult.offline("本机 Orca 桌面端离线，已直接标记停止。")
                 : relayService.dispatchAutoEvolve(
@@ -230,7 +336,11 @@ public class AutoEvolveService {
         LocalDateTime endedAt = immediateStopped ? now : row.endedAt();
 
         List<DeliveredPrDto> prs = readPrs(row.deliveredPrsJson());
-        List<AutoEvolveEventDto> eventList = new ArrayList<>(readEvents(row.eventsJson()));
+        List<AutoEvolveEventDto> eventList = new ArrayList<>(envelope.events());
+        List<AutoEvolveLaneStateDto> nextLaneStates = transitionNonTerminalLanes(
+                envelope.laneStates(),
+                immediateStopped ? LANE_STATUS_STOPPED : LANE_STATUS_STOPPING,
+                now);
         appendEvent(eventList, now, STOP_MANUAL,
                 stopDispatch.dispatched()
                         ? "已触发一键急停，急停指令已通过既有 Orca 中继发出，正在安全收口"
@@ -240,6 +350,14 @@ public class AutoEvolveService {
                 ? row.summaryMarkdown()
                 : buildSummaryMarkdown(row, nextStatus, STOP_MANUAL, row.currentRound(), prs);
 
+        EventsEnvelope updatedEnvelope = new EventsEnvelope(
+                ENVELOPE_VERSION,
+                envelope.maxConcurrency(),
+                envelope.laneMode(),
+                envelope.lanes(),
+                nextLaneStates,
+                eventList);
+
         mapper.updateState(
                 row.id(),
                 actor,
@@ -248,7 +366,7 @@ public class AutoEvolveService {
                 null,
                 STOP_MANUAL,
                 writeJson(prs),
-                writeJson(eventList),
+                writeJson(updatedEnvelope),
                 summary,
                 endedAt,
                 now);
@@ -274,7 +392,13 @@ public class AutoEvolveService {
         }
 
         List<DeliveredPrDto> prs = mergeDeliveredPrs(readPrs(row.deliveredPrsJson()), input.deliveredPrs());
-        List<AutoEvolveEventDto> eventList = new ArrayList<>(readEvents(row.eventsJson()));
+        EventsEnvelope envelope = readEventsEnvelope(row.eventsJson());
+        List<AutoEvolveEventDto> eventList = new ArrayList<>(envelope.events());
+        List<AutoEvolveLaneStateDto> laneStates = mergeLaneStates(
+                envelope.lanes(),
+                envelope.laneStates(),
+                input.laneStates(),
+                now);
         if (StringUtils.hasText(input.stage()) || StringUtils.hasText(input.summary())) {
             String stage = truncate(input.stage(), 48, "HEARTBEAT");
             String summary = truncate(input.summary(), 300, "第 " + currentRound + " 轮心跳上报");
@@ -327,10 +451,27 @@ public class AutoEvolveService {
                     "AI 剩余额度已触及保护底线（≤" + row.minQuotaPct() + "%），自动刹车留足白天保底额度");
         }
 
+        if (!shouldContinue) {
+            String terminalLaneStatus = STATUS_COMPLETED.equals(nextStatus)
+                    ? LANE_STATUS_COMPLETED
+                    : STATUS_FAILED.equals(nextStatus)
+                            ? LANE_STATUS_FAILED
+                            : LANE_STATUS_STOPPED;
+            laneStates = transitionNonTerminalLanes(laneStates, terminalLaneStatus, now);
+        }
+
         LocalDateTime endedAt = shouldContinue ? row.endedAt() : (row.endedAt() != null ? row.endedAt() : now);
         if (!shouldContinue && !StringUtils.hasText(summaryMarkdown)) {
             summaryMarkdown = buildSummaryMarkdown(row, nextStatus, stopReason, currentRound, prs);
         }
+
+        EventsEnvelope updatedEnvelope = new EventsEnvelope(
+                ENVELOPE_VERSION,
+                envelope.maxConcurrency(),
+                envelope.laneMode(),
+                envelope.lanes(),
+                laneStates,
+                eventList);
 
         mapper.updateState(
                 row.id(),
@@ -340,7 +481,7 @@ public class AutoEvolveService {
                 null,
                 stopReason,
                 writeJson(prs),
-                writeJson(eventList),
+                writeJson(updatedEnvelope),
                 summaryMarkdown,
                 endedAt,
                 now);
@@ -578,6 +719,191 @@ public class AutoEvolveService {
         return trimmed;
     }
 
+    private static ResolvedLaneConfig resolveLaneConfig(
+            Integer rawMaxConcurrency,
+            String rawLaneMode,
+            List<String> rawLanes) {
+        int requestedMaxConcurrency = validateMaxConcurrency(rawMaxConcurrency);
+        String laneMode = validateLaneMode(rawLaneMode);
+        if (LANE_MODE_AUTO.equals(laneMode)) {
+            List<String> autoLanes = switch (requestedMaxConcurrency) {
+                case 1 -> List.of(LANE_WEB_UX);
+                case 2 -> List.of(LANE_WEB_UX, LANE_IOS_NATIVE);
+                case 4 -> List.of(LANE_WEB_UX, LANE_PERF_STABILITY, LANE_IOS_NATIVE, LANE_MAC_DESKTOP);
+                case 6 -> List.of(
+                        LANE_WEB_UX,
+                        LANE_PERF_STABILITY,
+                        LANE_IOS_NATIVE,
+                        LANE_MAC_DESKTOP,
+                        LANE_SERVER_SYNC,
+                        LANE_KNOWLEDGE_TOOLS);
+                default -> throw new BadRequestException(
+                        "AUTO_EVOLVE_CONCURRENCY_INVALID",
+                        "并发线程数仅允许 1 / 2 / 4 / 6");
+            };
+            return new ResolvedLaneConfig(requestedMaxConcurrency, laneMode, autoLanes);
+        }
+
+        if (rawLanes == null || rawLanes.isEmpty()) {
+            throw new BadRequestException(
+                    "AUTO_EVOLVE_LANES_REQUIRED",
+                    "自选方向模式下至少需要选择 1 条演进泳道");
+        }
+        LinkedHashSet<String> deduped = new LinkedHashSet<>();
+        for (String item : rawLanes) {
+            if (!StringUtils.hasText(item)) {
+                throw new BadRequestException(
+                        "AUTO_EVOLVE_LANE_INVALID",
+                        "演进泳道标识不能为空");
+            }
+            String normalized = item.trim().toLowerCase(Locale.ROOT);
+            if (!LANE_SPECS.containsKey(normalized)) {
+                throw new BadRequestException(
+                        "AUTO_EVOLVE_LANE_INVALID",
+                        "不支持的演进泳道：" + item);
+            }
+            deduped.add(normalized);
+        }
+        List<String> customLanes = List.copyOf(deduped);
+        int effectiveMaxConcurrency = Math.min(requestedMaxConcurrency, customLanes.size());
+        return new ResolvedLaneConfig(effectiveMaxConcurrency, laneMode, customLanes);
+    }
+
+    private static int validateMaxConcurrency(Integer raw) {
+        int value = raw == null ? DEFAULT_MAX_CONCURRENCY : raw;
+        if (!ALLOWED_CONCURRENCIES.contains(value)) {
+            throw new BadRequestException(
+                    "AUTO_EVOLVE_CONCURRENCY_INVALID",
+                    "并发线程数仅允许 1 / 2 / 4 / 6");
+        }
+        return value;
+    }
+
+    private static String validateLaneMode(String raw) {
+        String mode = StringUtils.hasText(raw) ? raw.trim().toLowerCase(Locale.ROOT) : LANE_MODE_AUTO;
+        if (!ALLOWED_LANE_MODES.contains(mode)) {
+            throw new BadRequestException(
+                    "AUTO_EVOLVE_LANE_MODE_INVALID",
+                    "分轨模式仅允许 auto 或 custom");
+        }
+        return mode;
+    }
+
+    private static List<AutoEvolveLaneStateDto> buildInitialLaneStates(List<String> lanes, LocalDateTime now) {
+        String ts = TS_FMT.format(now);
+        List<AutoEvolveLaneStateDto> states = new ArrayList<>(lanes.size());
+        for (String laneId : lanes) {
+            LaneSpec spec = LANE_SPECS.get(laneId);
+            if (spec == null) continue;
+            states.add(new AutoEvolveLaneStateDto(
+                    spec.id(),
+                    spec.label(),
+                    spec.exclusivePaths(),
+                    LANE_STATUS_QUEUED,
+                    null,
+                    0,
+                    ts));
+        }
+        return List.copyOf(states);
+    }
+
+    private static List<AutoEvolveLaneStateDto> mergeLaneStates(
+            List<String> activeLanes,
+            List<AutoEvolveLaneStateDto> existing,
+            List<AutoEvolveLaneStatePatchDto> patches,
+            LocalDateTime now) {
+        if (patches == null || patches.isEmpty()) {
+            return existing == null ? List.of() : existing;
+        }
+        Map<String, AutoEvolveLaneStateDto> byLane = new LinkedHashMap<>();
+        if (existing != null) {
+            for (AutoEvolveLaneStateDto state : existing) {
+                if (state != null && StringUtils.hasText(state.lane())) {
+                    byLane.put(state.lane(), state);
+                }
+            }
+        }
+        String ts = TS_FMT.format(now);
+        boolean enforceActiveSet = activeLanes != null && !activeLanes.isEmpty();
+        for (AutoEvolveLaneStatePatchDto patch : patches) {
+            if (patch == null || !StringUtils.hasText(patch.lane())) {
+                throw new BadRequestException("AUTO_EVOLVE_LANE_INVALID", "泳道标识不能为空");
+            }
+            String laneId = patch.lane().trim().toLowerCase(Locale.ROOT);
+            LaneSpec spec = LANE_SPECS.get(laneId);
+            if (spec == null || (enforceActiveSet && !activeLanes.contains(laneId))) {
+                throw new BadRequestException(
+                        "AUTO_EVOLVE_LANE_INVALID",
+                        "非法或未激活的演进泳道：" + patch.lane());
+            }
+            String nextStatus = null;
+            if (patch.status() != null) {
+                String normalizedStatus = patch.status().trim().toUpperCase(Locale.ROOT);
+                if (!ALLOWED_LANE_STATUSES.contains(normalizedStatus)) {
+                    throw new BadRequestException(
+                            "AUTO_EVOLVE_LANE_STATUS_INVALID",
+                            "非法的泳道状态：" + patch.status());
+                }
+                nextStatus = normalizedStatus;
+            }
+            if (patch.mergedPrCount() != null && patch.mergedPrCount() < 0) {
+                throw new BadRequestException(
+                        "AUTO_EVOLVE_LANE_PR_COUNT_INVALID",
+                        "泳道已合入 PR 数不能为负数");
+            }
+            AutoEvolveLaneStateDto prev = byLane.get(laneId);
+            String mergedStatus = nextStatus != null
+                    ? nextStatus
+                    : (prev != null ? prev.status() : LANE_STATUS_QUEUED);
+            String mergedTask = patch.currentTask() != null
+                    ? (StringUtils.hasText(patch.currentTask())
+                            ? truncate(patch.currentTask(), MAX_LANE_TASK_CHARS, null)
+                            : null)
+                    : (prev != null ? prev.currentTask() : null);
+            int mergedPrCount = patch.mergedPrCount() != null
+                    ? patch.mergedPrCount()
+                    : (prev != null ? prev.mergedPrCount() : 0);
+            byLane.put(
+                    laneId,
+                    new AutoEvolveLaneStateDto(
+                            spec.id(),
+                            spec.label(),
+                            spec.exclusivePaths(),
+                            mergedStatus,
+                            mergedTask,
+                            mergedPrCount,
+                            ts));
+        }
+        return List.copyOf(byLane.values());
+    }
+
+    private static List<AutoEvolveLaneStateDto> transitionNonTerminalLanes(
+            List<AutoEvolveLaneStateDto> laneStates,
+            String targetStatus,
+            LocalDateTime now) {
+        if (laneStates == null || laneStates.isEmpty()) {
+            return List.of();
+        }
+        String ts = TS_FMT.format(now);
+        List<AutoEvolveLaneStateDto> updated = new ArrayList<>(laneStates.size());
+        for (AutoEvolveLaneStateDto state : laneStates) {
+            if (state == null) continue;
+            if (isTerminal(state.status())) {
+                updated.add(state);
+            } else {
+                updated.add(new AutoEvolveLaneStateDto(
+                        state.lane(),
+                        state.label(),
+                        state.exclusivePaths(),
+                        targetStatus,
+                        state.currentTask(),
+                        state.mergedPrCount(),
+                        ts));
+            }
+        }
+        return List.copyOf(updated);
+    }
+
     private static String buildStartInstruction(
             String runId,
             String scope,
@@ -585,11 +911,29 @@ public class AutoEvolveService {
             boolean autoDecide,
             LocalDateTime stopAt,
             int maxRounds,
-            int minQuotaPct) {
+            int minQuotaPct,
+            int maxConcurrency,
+            String laneMode,
+            List<String> lanes) {
         StringBuilder sb = new StringBuilder();
-        sb.append("[WAO Auto-Evolve v1 | START]\n");
+        sb.append("[WAO Auto-Evolve v2 | START | contract=auto-evolve-v2-concurrency]\n");
         sb.append("runId=").append(runId).append('\n');
         sb.append("scope=").append(scope).append(" (仅限个人域 WAO)\n");
+        sb.append("maxConcurrency=").append(maxConcurrency).append('\n');
+        sb.append("laneMode=").append(laneMode).append('\n');
+        sb.append("lanes=").append(String.join(",", lanes)).append('\n');
+        sb.append("laneBoundaries:\n");
+        for (String laneId : lanes) {
+            LaneSpec spec = LANE_SPECS.get(laneId);
+            if (spec == null) continue;
+            sb.append("  - ")
+                    .append(spec.id())
+                    .append(" (")
+                    .append(spec.label())
+                    .append("): ")
+                    .append(String.join(" | ", spec.exclusivePaths()))
+                    .append('\n');
+        }
         sb.append("stopAt=").append(TS_FMT.format(stopAt)).append('\n');
         sb.append("maxRounds=").append(maxRounds).append('\n');
         sb.append("minQuotaPct=").append(minQuotaPct).append("%\n");
@@ -597,17 +941,24 @@ public class AutoEvolveService {
         if (StringUtils.hasText(focusPrompt)) {
             sb.append("focusPrompt=").append(focusPrompt).append('\n');
         }
-        sb.append("guardrails=仅限个人 WAO | 必过单测与视觉门禁 | 截止前 20-30 分钟自动收口 | 随时一键急停与自动战报\n");
+        sb.append("guardrails=仅限个人 WAO | 严禁同批次两条线程触碰同一目录或同一文件 | 必过单测与视觉门禁 | 截止前 20-30 分钟自动收口 | 随时一键急停与自动战报\n");
         sb.append("heartbeatEndpoint=POST /api/auto-evolve/runs/").append(runId).append("/heartbeat");
         return sb.toString();
     }
 
-    private static String buildStopInstruction(String runId, String dispatchId) {
-        return "[WAO Auto-Evolve v1 | KILL_SWITCH]\n"
-                + "runId=" + runId + "\n"
-                + (StringUtils.hasText(dispatchId) ? "originDispatchId=" + dispatchId + "\n" : "")
-                + "action=MANUAL_STOP\n"
-                + "directive=立即停派新单、取消待触发巡检、在途任务安全收口并上报最终战报。";
+    private static String buildStopInstruction(String runId, String dispatchId, List<String> lanes) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("[WAO Auto-Evolve v2 | KILL_SWITCH]\n");
+        sb.append("runId=").append(runId).append('\n');
+        if (StringUtils.hasText(dispatchId)) {
+            sb.append("originDispatchId=").append(dispatchId).append('\n');
+        }
+        if (lanes != null && !lanes.isEmpty()) {
+            sb.append("activeLanes=").append(String.join(",", lanes)).append('\n');
+        }
+        sb.append("action=MANUAL_STOP\n");
+        sb.append("directive=立即停派新单、取消待触发巡检、向全部激活泳道广播统一刹车并安全收口上报最终战报。");
+        return sb.toString();
     }
 
     private static String buildSummaryMarkdown(
@@ -664,6 +1015,7 @@ public class AutoEvolveService {
     }
 
     private AutoEvolveRunDto toDto(SessionRow row, boolean orcaOnline, String notice) {
+        EventsEnvelope envelope = readEventsEnvelope(row.eventsJson());
         return new AutoEvolveRunDto(
                 row.id(),
                 row.ownerMemberId(),
@@ -678,13 +1030,17 @@ public class AutoEvolveService {
                 row.dispatchId(),
                 row.stopReason(),
                 readPrs(row.deliveredPrsJson()),
-                readEvents(row.eventsJson()),
+                envelope.events(),
                 row.summaryMarkdown(),
                 row.startedAt(),
                 row.endedAt(),
                 row.updatedAt(),
                 orcaOnline,
-                notice);
+                notice,
+                envelope.maxConcurrency(),
+                envelope.laneMode(),
+                envelope.lanes(),
+                envelope.laneStates());
     }
 
     private void publishUpdated(SessionRow row, int deliveredPrCount) {
@@ -704,8 +1060,47 @@ public class AutoEvolveService {
         return readJson(raw, PRS_TYPE, List.of());
     }
 
-    private List<AutoEvolveEventDto> readEvents(String raw) {
-        return readJson(raw, EVENTS_TYPE, List.of());
+    private EventsEnvelope readEventsEnvelope(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return defaultEnvelope(List.of());
+        }
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("[")) {
+            List<AutoEvolveEventDto> legacyEvents = readJson(trimmed, EVENTS_TYPE, List.of());
+            return defaultEnvelope(legacyEvents);
+        }
+        try {
+            EventsEnvelope parsed = json.readValue(trimmed, EventsEnvelope.class);
+            if (parsed == null) {
+                return defaultEnvelope(List.of());
+            }
+            int maxConcurrency = (parsed.maxConcurrency() != null && parsed.maxConcurrency() > 0)
+                    ? parsed.maxConcurrency()
+                    : DEFAULT_MAX_CONCURRENCY;
+            String laneMode = (parsed.laneMode() != null && ALLOWED_LANE_MODES.contains(parsed.laneMode()))
+                    ? parsed.laneMode()
+                    : LANE_MODE_AUTO;
+            List<String> lanes = parsed.lanes() == null ? List.of() : List.copyOf(parsed.lanes());
+            List<AutoEvolveLaneStateDto> laneStates = parsed.laneStates() == null
+                    ? List.of()
+                    : List.copyOf(parsed.laneStates());
+            List<AutoEvolveEventDto> eventList = parsed.events() == null
+                    ? List.of()
+                    : List.copyOf(parsed.events());
+            return new EventsEnvelope(ENVELOPE_VERSION, maxConcurrency, laneMode, lanes, laneStates, eventList);
+        } catch (Exception ignored) {
+            return defaultEnvelope(List.of());
+        }
+    }
+
+    private static EventsEnvelope defaultEnvelope(List<AutoEvolveEventDto> eventList) {
+        return new EventsEnvelope(
+                ENVELOPE_VERSION,
+                DEFAULT_MAX_CONCURRENCY,
+                LANE_MODE_AUTO,
+                List.of(),
+                List.of(),
+                eventList == null ? List.of() : List.copyOf(eventList));
     }
 
     private <T> T readJson(String raw, TypeReference<T> type, T fallback) {
