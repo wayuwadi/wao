@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import AiAccountPanel from '@/components/settings/AiAccountPanel.vue'
@@ -323,5 +325,39 @@ describe('AiAccountPanel', () => {
     expect(cards[0]?.text()).toContain('受信网关')
     expect(cards[0]?.find('.polish-default').text()).toBe('文档润色')
     expect(cards[1]?.find('.polish-default').exists()).toBe(false)
+  })
+
+  it('清零 backdrop-filter 与技术自嗨文案，删除确认弹层支持 Esc 关闭与卸载清理', async () => {
+    const aiPanelSrc = readFileSync(resolve(__dirname, '../components/settings/AiAccountPanel.vue'), 'utf8')
+    const settingsSrc = readFileSync(resolve(__dirname, '../views/SettingsView.vue'), 'utf8')
+    expect(aiPanelSrc).not.toMatch(/backdrop-filter/i)
+    expect(settingsSrc).not.toMatch(/backdrop-filter/i)
+    expect(aiPanelSrc).not.toMatch(/will-change/i)
+    expect(settingsSrc).not.toMatch(/will-change/i)
+
+    fetchAiAccounts.mockResolvedValue([account({ id: 'del-1', label: '待删账号' })])
+    const wrapper = mountPanel(document.body)
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('AES-256-GCM')
+    expect(wrapper.text()).not.toContain('管理模型连接和加密凭据')
+
+    await wrapper.find('button[title="删除"]').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.find('.confirm-card[role="alertdialog"]')
+    expect(dialog.exists()).toBe(true)
+    expect(document.activeElement).toBe(dialog.element)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('.confirm-card').exists()).toBe(false)
+
+    // 再次打开后卸载组件，验证不残留全局监听。
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    await wrapper.find('button[title="删除"]').trigger('click')
+    await flushPromises()
+    wrapper.unmount()
+    expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
+    removeSpy.mockRestore()
   })
 })

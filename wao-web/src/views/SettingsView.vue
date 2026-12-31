@@ -222,7 +222,10 @@ async function confirmCurrentSettings(): Promise<boolean> {
   if (tab.value === 'notes' && discoveryPanel.value && !(await discoveryPanel.value.confirmLeave())) return false
   return true
 }
-onUnmounted(removeWebhookRouteGuard)
+onUnmounted(() => {
+  removeWebhookRouteGuard()
+  window.removeEventListener('keydown', onMemberCreateKeydown)
+})
 const accountForm = reactive({ email: '', currentPassword: '', newPassword: '' })
 const profileForm = reactive({ name: '', initial: '' })
 const accountBusy = ref(false)
@@ -244,8 +247,8 @@ watchEffect(() => {
 const orgMembers = computed(() =>
   session.members.map((m) => ({
     name: m.name, initial: m.initial, color: m.color, role: m.role,
-    roleBg: m.role === '管理员' ? '#E9EDFB' : '#F0F1F4',
-    roleColor: m.role === '管理员' ? '#3A4CC2' : '#5A5E6B',
+    roleBg: m.role === '管理员' ? 'var(--wao-bg-hover-2)' : 'var(--wao-bg-sub-2)',
+    roleColor: m.role === '管理员' ? 'var(--wao-text)' : 'var(--wao-text-3)',
     meTag: m.id === session.currentUser.id ? '（我）' : '',
   })),
 )
@@ -353,14 +356,36 @@ const accountCreateOpen = ref(false)
 const accountCreateForm = reactive({ name: '', email: '', password: '' })
 const accountCreateBusy = ref(false)
 const accountCreateError = ref('')
+const memberNameInput = ref<HTMLInputElement | null>(null)
+const memberCreateTrigger = ref<HTMLButtonElement | null>(null)
+
+function onMemberCreateKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  event.preventDefault()
+  event.stopPropagation()
+  closeAccountCreate()
+}
+
+watch(accountCreateOpen, (open, prev) => {
+  if (open && !prev) {
+    window.addEventListener('keydown', onMemberCreateKeydown)
+    void nextTick(() => memberNameInput.value?.focus())
+  } else if (!open && prev) {
+    window.removeEventListener('keydown', onMemberCreateKeydown)
+  }
+})
 
 function closeAccountCreate(force = false) {
   if (accountCreateBusy.value && !force) return
+  const shouldRestoreFocus = accountCreateOpen.value
   accountCreateOpen.value = false
   accountCreateError.value = ''
   accountCreateForm.name = ''
   accountCreateForm.email = ''
   accountCreateForm.password = ''
+  if (shouldRestoreFocus) {
+    void nextTick(() => memberCreateTrigger.value?.focus())
+  }
 }
 
 async function createMemberAccount() {
@@ -489,13 +514,19 @@ async function bindFeishu() {
               <div class="spacer"></div>
               <button
                 v-if="canManageMembers"
+                ref="memberCreateTrigger"
                 class="btn-primary sm"
                 type="button"
                 @click="accountCreateOpen = !accountCreateOpen"
               ><i class="ri-user-add-line"></i>新建成员账号</button>
             </div>
-            <form v-if="accountCreateOpen" class="credential-form member-account-form" @submit.prevent="createMemberAccount">
-              <input v-model.trim="accountCreateForm.name" maxlength="64" required placeholder="成员姓名" />
+            <form
+              v-if="accountCreateOpen"
+              class="credential-form member-account-form"
+              @submit.prevent="createMemberAccount"
+              @keydown.esc.stop.prevent="closeAccountCreate()"
+            >
+              <input ref="memberNameInput" v-model.trim="accountCreateForm.name" maxlength="64" required placeholder="成员姓名" />
               <input v-model.trim="accountCreateForm.email" type="email" autocomplete="off" required placeholder="登录邮箱" />
               <input v-model="accountCreateForm.password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required placeholder="初始密码（至少 8 位）" />
               <div class="member-account-actions">
@@ -509,7 +540,6 @@ async function bindFeishu() {
               <span class="mem-name">{{ m.name }}<span class="me-tag">{{ m.meTag }}</span></span>
               <span class="mem-role" :style="{ background: m.roleBg, color: m.roleColor }">{{ m.role }}</span>
             </div>
-            <div class="hint">WAO 不区分「个人版 / 团队版」：内容归属由负责人、参与人与可见范围表达。新建项目默认仅创建者可见，可邀请成员并设置查看或编辑权限。</div>
           </div>
         </template>
 
@@ -519,7 +549,6 @@ async function bindFeishu() {
           <div class="card">
             <div class="card-row wrap">
               <div class="card-title">公开展示信息</div>
-              <span v-if="siteLoaded" class="connected"><span class="c-dot"></span>已读取线上配置</span>
             </div>
             <form class="site-form" @submit.prevent="saveSiteInformation">
               <label><span>网站名称</span><input v-model.trim="site.siteName" maxlength="64" required placeholder="例如 WAO Life OS" /></label>
@@ -534,7 +563,6 @@ async function bindFeishu() {
               <span v-if="site.description">· {{ site.description }}</span>
               <a v-if="site.icpNumber" :href="site.icpUrl || undefined" target="_blank" rel="noopener noreferrer">· {{ site.icpNumber }}</a>
             </div>
-            <div class="hint">保存后，备案号会自动展示在登录页、公开任务分享页和登录后的系统页脚；无需修改代码或重新发布前端。</div>
           </div>
         </template>
 
@@ -899,8 +927,8 @@ async function bindFeishu() {
   background: var(--wao-bg-hover-2);
 }
 .snav-item.on {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
   font-weight: 600;
 }
 .logout:hover {
@@ -1020,9 +1048,10 @@ async function bindFeishu() {
 }
 .org-tag {
   font-size: var(--wao-font-caption);
-  background: var(--wao-primary-soft-2);
-  color: var(--wao-primary-text);
-  border-radius: 999px;
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text-2);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
   padding: 3px 11px;
 }
 .card-row {
