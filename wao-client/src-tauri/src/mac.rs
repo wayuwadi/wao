@@ -3182,13 +3182,107 @@ fn build_tray_menu_entries(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    let relay_online =
+        orca_relay::is_relay_online() && auto_evolve.status != tray_hub::AutoEvolveTrayStatus::Offline;
     tray_hub::build_tray_menu_entries(
         orca_snapshot,
         &agy_quota,
         &auto_evolve,
         &update,
+        relay_online,
         now_epoch_secs,
     )
+}
+
+#[cfg(target_os = "macos")]
+fn perform_soft_reload_main_webview(app: &tauri::AppHandle) -> tray_hub::SoftReloadResult {
+    let guard = app.state::<tray_hub::SoftReloadGuard>();
+    if let Err(remaining) = guard.try_acquire() {
+        let secs = remaining.as_secs().max(1);
+        return tray_hub::SoftReloadResult {
+            reloaded: false,
+            message: format!("重载冷却中，请 {secs} 秒后再试"),
+        };
+    }
+    let Some(main) = app.get_webview_window("main") else {
+        return tray_hub::SoftReloadResult {
+            reloaded: false,
+            message: "主窗口未就绪，暂无法重载".to_owned(),
+        };
+    };
+    match main.reload() {
+        Ok(()) => tray_hub::SoftReloadResult {
+            reloaded: true,
+            message: "已温和重载界面，登录态与后台中继保持运行".to_owned(),
+        },
+        Err(_) => tray_hub::SoftReloadResult {
+            reloaded: false,
+            message: "主窗口重载失败，请稍后再试".to_owned(),
+        },
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn soft_reload_main_webview(app: tauri::AppHandle) -> tray_hub::SoftReloadResult {
+    perform_soft_reload_main_webview(&app)
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn soft_reload_main_webview(app: tauri::AppHandle) -> Value {
+    let Some(main) = app.get_webview_window("main") else {
+        return json!({ "reloaded": false, "message": "主窗口未就绪，暂无法重载" });
+    };
+    match main.reload() {
+        Ok(()) => json!({ "reloaded": true, "message": "已温和重载界面" }),
+        Err(_) => json!({ "reloaded": false, "message": "主窗口重载失败，请稍后再试" }),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn desktop_health_status(app: tauri::AppHandle) -> tray_hub::DesktopHealthStatus {
+    let auto_evolve = app
+        .try_state::<auto_evolve_relay::SharedAutoEvolveState>()
+        .map(|s| s.snapshot())
+        .unwrap_or_default();
+    let current_version = app.package_info().version.to_string();
+    let current_commit = option_env!("WAO_MAIN_COMMIT");
+    let orca_online = orca_relay::is_relay_online();
+    match app.path().home_dir() {
+        Ok(home) => tray_hub::build_desktop_health_status(
+            &home,
+            &current_version,
+            current_commit,
+            orca_online,
+            &auto_evolve,
+        ),
+        Err(_) => tray_hub::build_desktop_health_status_from_dir(
+            std::path::Path::new(""),
+            &current_version,
+            current_commit,
+            orca_online,
+            &auto_evolve,
+        ),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn desktop_health_status(app: tauri::AppHandle) -> Value {
+    let current_version = app.package_info().version.to_string();
+    json!({
+        "currentVersion": current_version,
+        "currentCommit": option_env!("WAO_MAIN_COMMIT"),
+        "updateState": "unknown",
+        "targetVersion": null,
+        "behind": 0,
+        "relayOnline": false,
+        "orcaRelayOnline": false,
+        "autoEvolveStatus": "idle",
+        "summary": format!("v{current_version} · 主干状态未知 · 中继离线")
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -3255,6 +3349,7 @@ pub fn run() {
         .manage(orca_picker::OrcaPickerState::default())
         .manage(agy_quota::SharedAgyQuotaState::default())
         .manage(auto_evolve_relay::SharedAutoEvolveState::default())
+        .manage(tray_hub::SoftReloadGuard::default())
         .manage(wetype_voice_sync::WeTypeVoiceSyncState::default());
     builder
         .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
@@ -3286,6 +3381,8 @@ pub fn run() {
             workspace,
             workspace_snapshot,
             desktop_idle_seconds,
+            soft_reload_main_webview,
+            desktop_health_status,
             screenshot::screenshot_preferences,
             quick_note::quick_note_control,
             quick_note::quick_note_open_notes,
@@ -3493,6 +3590,14 @@ pub fn run() {
                                 eprintln!("托盘老板键切换失败: {error}");
                             }
                         });
+                        return;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if event_id == "soft-reload-webview" {
+                        let res = perform_soft_reload_main_webview(app);
+                        if !res.reloaded {
+                            eprintln!("[soft-reload] skipped: {}", res.message);
+                        }
                         return;
                     }
                     #[cfg(target_os = "macos")]
