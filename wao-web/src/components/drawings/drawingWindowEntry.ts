@@ -65,8 +65,33 @@ export async function mountDrawingWindow(token: string, protect: (save: (upgrade
       window.dispatchEvent(new CustomEvent('wao-drawing-revisions', { detail: action.revisions }))
     }
   })
-  window.addEventListener('pagehide', bridge.close, { once: true })
+  let closed = false
+  let mountedApp: ReturnType<typeof createApp> | null = null
+  const onCloseActiveTab = (event: Event) => {
+    event.preventDefault()
+    if (!closing && !editor.value?.closeActiveDrawing?.()) void dock()
+  }
+  const cleanup = () => {
+    if (closed) return
+    closed = true
+    window.removeEventListener('wao-close-active-tab', onCloseActiveTab)
+    window.removeEventListener('wao-dock-drawings', dock)
+    window.removeEventListener('pagehide', cleanup)
+    try {
+      mountedApp?.unmount()
+    } catch {
+      // ignore unmount errors during pagehide
+    }
+    mountedApp = null
+    try {
+      bridge.close()
+    } catch {
+      // ignore bridge close errors during pagehide
+    }
+  }
+  window.addEventListener('pagehide', cleanup, { once: true })
   const context = await bridge.context()
+  if (closed) return
   http.defaults.adapter = bridge.adapter
   if (window.waoDesktop) window.waoDesktop.startScreenshot = bridge.capture
   Object.assign(window, { EXCALIDRAW_ASSET_PATH: import.meta.env.DEV
@@ -86,15 +111,14 @@ export async function mountDrawingWindow(token: string, protect: (save: (upgrade
   useSessionStore(pinia).accept({ accountId: context.accountId, member: context.member, identities: [], createdAt: '' })
   app.provide('wao-quick-drawing', quick)
   await router.replace({ path: '/', query: context.drawing ? { drawing: context.drawing } : {} })
+  if (closed) return
   app.use(router)
   document.title = 'WAO · 草图'
   document.getElementById('app')!.style.height = '100dvh'
   app.mount('#app')
+  mountedApp = app
   if (!editor.value) throw Error('无法挂载草图')
-  window.addEventListener('wao-close-active-tab', event => {
-    event.preventDefault()
-    if (!closing && !editor.value?.closeActiveDrawing?.()) void dock()
-  })
+  window.addEventListener('wao-close-active-tab', onCloseActiveTab)
   window.addEventListener('wao-dock-drawings', dock)
   protect(upgrade => save({ reportToast: !upgrade, bestEffort: upgrade === true }))
   bridge.signal('ready')
