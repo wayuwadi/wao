@@ -8,16 +8,26 @@ import cn.wayuwa.wao.common.UnauthorizedException;
 import cn.wayuwa.wao.mapper.MemberPreferenceMapper;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpHeaders;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class MemberPreferenceControllerTest {
 
@@ -44,11 +54,13 @@ class MemberPreferenceControllerTest {
         when(currentMember.id(request)).thenReturn("wg");
         when(mapper.find("wg", TIME_ANCHORS_KEY)).thenReturn(null, SAMPLE_V1);
 
-        ApiResponse<Map<String, String>> emptyResp = controller.get(TIME_ANCHORS_KEY, request);
+        ApiResponse<Map<String, String>> emptyResp = controller.get(TIME_ANCHORS_KEY, request).getBody();
+        assertThat(emptyResp).isNotNull();
         assertThat(emptyResp.code()).isEqualTo(0);
         assertThat(emptyResp.data()).containsEntry("value", "");
 
-        ApiResponse<Map<String, String>> savedResp = controller.get(TIME_ANCHORS_KEY, request);
+        ApiResponse<Map<String, String>> savedResp = controller.get(TIME_ANCHORS_KEY, request).getBody();
+        assertThat(savedResp).isNotNull();
         assertThat(savedResp.code()).isEqualTo(0);
         assertThat(savedResp.data()).containsEntry("value", SAMPLE_V1);
     }
@@ -114,5 +126,61 @@ class MemberPreferenceControllerTest {
         ))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("60000");
+    }
+
+    @Test
+    void getPreferenceSupportsEtag304InvalidationKeyAndAccountIsolation() throws Exception {
+        when(currentMember.accountId(any())).thenReturn("acc-1");
+        when(currentMember.idOr(any(), eq("wg"))).thenReturn("m1");
+        when(mapper.find("m1", "ui-density")).thenReturn("compact");
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
+
+        MvcResult first = mvc.perform(get("/api/preferences/ui-density"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists(HttpHeaders.ETAG))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.value").value("compact"))
+                .andReturn();
+        String etag = first.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(etag).isNotBlank().startsWith("\"").endsWith("\"");
+        assertThat(first.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("private").contains("no-cache");
+
+        MvcResult cached = mvc.perform(get("/api/preferences/ui-density").header(HttpHeaders.IF_NONE_MATCH, etag))
+                .andExpect(status().isNotModified())
+                .andExpect(header().string(HttpHeaders.ETAG, etag))
+                .andExpect(content().string(""))
+                .andReturn();
+        assertThat(cached.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("private").contains("no-cache");
+
+        // Value changed -> 200 with new ETag
+        when(mapper.find("m1", "ui-density")).thenReturn("comfortable");
+        MvcResult updated = mvc.perform(get("/api/preferences/ui-density").header(HttpHeaders.IF_NONE_MATCH, etag))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.value").value("comfortable"))
+                .andReturn();
+        String updatedEtag = updated.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(updatedEtag).isNotBlank().startsWith("\"").endsWith("\"").isNotEqualTo(etag);
+        assertThat(updated.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("private").contains("no-cache");
+
+        // Different preference key with identical value -> must not hit 304
+        when(mapper.find("m1", "other-pref")).thenReturn("comfortable");
+        MvcResult otherKey = mvc.perform(get("/api/preferences/other-pref").header(HttpHeaders.IF_NONE_MATCH, updatedEtag))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.value").value("comfortable"))
+                .andReturn();
+        String otherKeyEtag = otherKey.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(otherKeyEtag).isNotBlank().startsWith("\"").endsWith("\"").isNotEqualTo(updatedEtag);
+
+        // Switch account with identical key & value -> must not hit 304
+        when(currentMember.accountId(any())).thenReturn("acc-2");
+        when(currentMember.idOr(any(), eq("wg"))).thenReturn("m2");
+        when(mapper.find("m2", "ui-density")).thenReturn("comfortable");
+        MvcResult otherAccount = mvc.perform(get("/api/preferences/ui-density").header(HttpHeaders.IF_NONE_MATCH, updatedEtag))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.value").value("comfortable"))
+                .andReturn();
+        String otherAccountEtag = otherAccount.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(otherAccountEtag).isNotBlank().startsWith("\"").endsWith("\"").isNotEqualTo(updatedEtag);
+        assertThat(otherAccount.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("private").contains("no-cache");
     }
 }

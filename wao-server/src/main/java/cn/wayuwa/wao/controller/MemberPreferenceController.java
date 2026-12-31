@@ -1,5 +1,6 @@
 package cn.wayuwa.wao.controller;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import cn.wayuwa.wao.auth.CurrentMember;
@@ -7,7 +8,14 @@ import cn.wayuwa.wao.common.ApiResponse;
 import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.ConflictException;
 import cn.wayuwa.wao.mapper.MemberPreferenceMapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -19,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/preferences")
 public class MemberPreferenceController {
+    private static final ObjectMapper FALLBACK_JSON = new ObjectMapper().findAndRegisterModules();
 
     private static final String FALLBACK_OWNER = "wg";
     private static final int MAX_VALUE_LENGTH = 4000;
@@ -29,6 +38,8 @@ public class MemberPreferenceController {
     private cn.wayuwa.wao.service.NoteAiSettingsService noteSettings;
     private final MemberPreferenceMapper mapper;
     private final CurrentMember currentMember;
+    @Autowired(required = false)
+    private ObjectMapper json;
 
     public MemberPreferenceController(MemberPreferenceMapper mapper, CurrentMember currentMember) {
         this.mapper = mapper;
@@ -36,10 +47,13 @@ public class MemberPreferenceController {
     }
 
     @GetMapping("/{key}")
-    public ApiResponse<Map<String, String>> get(@PathVariable String key, HttpServletRequest http) {
-        String value = mapper.find(VERSIONED_KEYS.contains(key) || cn.wayuwa.wao.service.MaterialRecentService.KEY.equals(key) ? preferenceOwner(http)
-                : currentMember.idOr(http, FALLBACK_OWNER), key);
-        return ApiResponse.ok(Map.of("value", value == null ? "" : value));
+    public ResponseEntity<ApiResponse<Map<String, String>>> get(@PathVariable String key, HttpServletRequest http) {
+        String memberId = VERSIONED_KEYS.contains(key) || cn.wayuwa.wao.service.MaterialRecentService.KEY.equals(key)
+                ? preferenceOwner(http)
+                : currentMember.idOr(http, FALLBACK_OWNER);
+        String value = mapper.find(memberId, key);
+        Map<String, String> payload = Map.of("value", value == null ? "" : value);
+        return conditionalRead(http, "member-preference:" + actorScope(http, memberId) + ":" + key, payload);
     }
 
     @PutMapping("/{key}")
@@ -100,5 +114,40 @@ public class MemberPreferenceController {
         if (owner == null || owner.isBlank())
             throw new cn.wayuwa.wao.common.UnauthorizedException("请登录后读取或保存个人配置");
         return owner;
+    }
+
+    private String actorScope(HttpServletRequest request, String memberId) {
+        String accountId = request == null ? null : currentMember.accountId(request);
+        return (accountId == null ? "" : accountId) + ":" + (memberId == null ? "" : memberId);
+    }
+
+    private <T> ResponseEntity<ApiResponse<T>> conditionalRead(HttpServletRequest request, String scopeKey, T payload) {
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String etag = etagFor(scopeKey, payload);
+        String ifNoneMatch = request == null ? null : request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .cacheControl(cacheControl)
+                .eTag(etag)
+                .body(ApiResponse.ok(payload));
+    }
+
+    private String etagFor(String scopeKey, Object payload) {
+        ObjectMapper objectMapper = json != null ? json : FALLBACK_JSON;
+        try {
+            byte[] serialized = objectMapper.writeValueAsBytes(payload);
+            byte[] prefix = (scopeKey + ":").getBytes(StandardCharsets.UTF_8);
+            byte[] combined = new byte[prefix.length + serialized.length];
+            System.arraycopy(prefix, 0, combined, 0, prefix.length);
+            System.arraycopy(serialized, 0, combined, prefix.length, serialized.length);
+            return HttpMediaHeaders.strongEtagFromBytes(combined);
+        } catch (JsonProcessingException ex) {
+            return HttpMediaHeaders.strongEtagFromText(scopeKey + ":" + payload);
+        }
     }
 }
