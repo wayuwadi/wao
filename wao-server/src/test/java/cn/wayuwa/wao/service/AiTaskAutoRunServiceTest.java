@@ -28,8 +28,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.mockito.ArgumentCaptor;
 
 class AiTaskAutoRunServiceTest {
 
@@ -38,6 +40,7 @@ class AiTaskAutoRunServiceTest {
         var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
         TableInfoHelper.initTableInfo(assistant, AiTaskAutoRunStateEntity.class);
         TableInfoHelper.initTableInfo(assistant, AiTaskRunEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProjectEntity.class);
     }
 
     private final AiTaskAutoRunStateMapper stateMapper = mock(AiTaskAutoRunStateMapper.class);
@@ -70,7 +73,7 @@ class AiTaskAutoRunServiceTest {
         when(stateMapper.selectById("oldest-task")).thenReturn(state);
         when(runMapper.selectCount(any())).thenReturn(0L);
         when(taskMapper.selectOldestAutoRunCandidates(any(), anyList(), anyInt())).thenReturn(List.of());
-        when(projectMapper.selectById("p-wao")).thenReturn(project);
+        when(projectMapper.selectOne(any())).thenReturn(project);
         when(runs.getConfig("p-wao")).thenReturn(new AiProjectConfigDto(
                 "p-wao", true, "https://github.com/example/wao.git", "main", "wao", "codex", null, 2, 2));
     }
@@ -174,6 +177,42 @@ class AiTaskAutoRunServiceTest {
         service.save(true, 2, null, "p-wao", List.of("待办"), "fw-auto");
 
         verify(stateMapper).update(eq(null), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void projectLookupByIdUsesMinimalProjectionSkippingDetailJson() {
+        when(stateMapper.update(eq(null), any())).thenReturn(1);
+
+        AiTaskAutoRunPolicyDto overview = service.overview();
+        service.save(true, 2, 2, "p-wao", List.of("待办"), "fw-auto");
+
+        assertThat(overview.projectId()).isEqualTo("p-wao");
+        verify(projectMapper, never()).selectById(any());
+        ArgumentCaptor<LambdaQueryWrapper<ProjectEntity>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(projectMapper, org.mockito.Mockito.times(2)).selectOne(captor.capture());
+        assertThat(captor.getAllValues()).allSatisfy(wrapper -> {
+            String sqlSelect = wrapper.getSqlSelect();
+            assertThat(sqlSelect).contains("id", "name");
+            assertThat(sqlSelect).doesNotContain("detail_json");
+        });
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void defaultProjectLookupUsesMinimalProjectionSkippingDetailJson() {
+        state.setProjectId(null);
+        when(projectMapper.selectList(any())).thenReturn(List.of(project));
+
+        AiTaskAutoRunPolicyDto overview = service.overview();
+
+        assertThat(overview.projectId()).isEqualTo("p-wao");
+        assertThat(overview.message()).contains("Wa All in One");
+        ArgumentCaptor<LambdaQueryWrapper<ProjectEntity>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(projectMapper).selectList(captor.capture());
+        String sqlSelect = captor.getValue().getSqlSelect();
+        assertThat(sqlSelect).contains("id", "name");
+        assertThat(sqlSelect).doesNotContain("detail_json");
     }
 
     private static TaskEntity task(String id, String title) {

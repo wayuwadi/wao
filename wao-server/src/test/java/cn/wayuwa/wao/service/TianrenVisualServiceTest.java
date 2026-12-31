@@ -6,6 +6,9 @@ import static org.mockito.Mockito.*;
 import cn.wayuwa.wao.common.*;
 import cn.wayuwa.wao.domain.AiAssistantRunEntity;
 import cn.wayuwa.wao.mapper.*;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -15,14 +18,21 @@ import java.sql.Date;
 import java.time.LocalDate;
 import java.util.*;
 import javax.imageio.ImageIO;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.*;
 
 /** 用真实 SQL 和事务验证版本、私有图片与迟到结果；模型调用由精确替身隔离。 */
 class TianrenVisualServiceTest {
+    @BeforeAll static void initializeLambdaMetadata() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, AiAssistantRunEntity.class);
+    }
     JdbcTemplate db; TianrenVisualService service; TianrenSettingsService settings;
     AiAssistantRunMapper runs; AiAssistantConversationService conversations; LocalNoteAiService executor;
     ObjectMapper json=new ObjectMapper(); int serial;
@@ -49,7 +59,7 @@ class TianrenVisualServiceTest {
     AiAssistantRunEntity textRun(String id) {
         var run=new AiAssistantRunEntity();run.setId(id);run.setMemberId("m");run.setConversationId("conversation");run.setRequestedModel("gpt-6-astra");run.setUsagePurpose("TIANREN");run.setPromptText("固定事实和九章节");
         db.update("INSERT INTO ai_assistant_run VALUES(?,'provider_running','claim',NULL,NULL,'local')",id);
-        when(runs.selectById(id)).thenAnswer(a->{run.setStatus(db.queryForObject("SELECT status FROM ai_assistant_run WHERE id=?",String.class,id));run.setResponseText(db.queryForObject("SELECT response_text FROM ai_assistant_run WHERE id=?",String.class,id));return run;});
+        when(runs.selectOne(any())).thenAnswer(a->{run.setStatus(db.queryForObject("SELECT status FROM ai_assistant_run WHERE id=?",String.class,id));run.setResponseText(db.queryForObject("SELECT response_text FROM ai_assistant_run WHERE id=?",String.class,id));return run;});
         service.register(run,"权威卦象，无个人身份");return run;
     }
     String output() throws Exception {
@@ -168,5 +178,29 @@ class TianrenVisualServiceTest {
         assertThat(service.findSharedVisual(token)).isNull();
         db.update("UPDATE tianren_daily_reading SET share_token=NULL");
         assertThat(service.findSharedVisual(token)).isNull();
+    }
+
+    @Test @SuppressWarnings("unchecked") void runQueriesUseMinimalColumnProjections() throws Exception {
+        String token="0123456789abcdef0123456789abcdef";
+        db.update("UPDATE tianren_daily_reading SET share_token=?",token);
+        service.completeText(textRun("text"),"claim",output());
+        clearInvocations(runs);
+
+        var shared=service.findSharedVisual(token);
+        assertThat(shared).isNotNull();
+        assertThat(shared.summary()).contains("合成图意");
+        service.tick("local");
+
+        verify(runs,never()).selectById(any());
+        ArgumentCaptor<LambdaQueryWrapper<AiAssistantRunEntity>> captor=ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(runs,atLeast(4)).selectOne(captor.capture());
+        List<String> projections=captor.getAllValues().stream().map(LambdaQueryWrapper::getSqlSelect).toList();
+        assertThat(projections).allSatisfy(sql->{
+            assertThat(sql).isNotBlank();
+            assertThat(sql).doesNotContain("prompt_text","web_context","error_text");
+        });
+        assertThat(projections).anySatisfy(sql->assertThat(sql).contains("id","member_id","conversation_id","response_text"));
+        assertThat(projections).anySatisfy(sql->assertThat(sql).contains("id","status","response_text").doesNotContain("member_id"));
+        assertThat(projections).anySatisfy(sql->assertThat(sql).contains("id","conversation_id","response_text").doesNotContain("member_id","status"));
     }
 }
