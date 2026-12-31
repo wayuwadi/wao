@@ -364,8 +364,9 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     expect(botTrigger.getAttribute('aria-expanded')).toBe('false')
 
     const newChatBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((b) =>
-      b.textContent?.includes('新建独立对话'),
+      b.textContent?.includes('新对话'),
     )!
+    expect(newChatBtn.getAttribute('title')).toContain('新建独立对话')
     newChatBtn.click()
     await flushPromises()
 
@@ -495,7 +496,8 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     await flushPromises()
 
     expect(document.body.textContent).toContain('Bob 已将此内容转给 「Demo Dev」（执行中），仍可再次发送。')
-    expect(document.body.textContent).toContain('已选 2 条消息 · 1 个附件')
+    expect(document.body.textContent).toContain('已选 2 条消息')
+    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('附件 1/1')
     expect(document.body.textContent).toContain('[#21] Alice')
     expect(document.body.textContent).toContain('[#22] Bob')
   })
@@ -549,12 +551,35 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     expect(document.body.querySelectorAll('.orca-preview-item')).toHaveLength(3)
     expect(document.body.textContent).toContain(longToken)
     expect(document.body.textContent).toContain('暂不支持直接附带音视频文件')
+    // 展开/收起长预览切换
+    const expandBtn = document.body.querySelector<HTMLButtonElement>('.orca-preview-expand')!
+    expect(expandBtn.textContent?.trim()).toBe('展开')
+    expect(expandBtn.getAttribute('aria-expanded')).toBe('false')
+    expandBtn.click()
+    await flushPromises()
+    expect(expandBtn.textContent?.trim()).toBe('收起')
+    expect(expandBtn.getAttribute('aria-expanded')).toBe('true')
+    expect(document.body.querySelector('.orca-preview-list')?.classList.contains('is-expanded')).toBe(true)
+
+    // 附件横排芯片支持勾选/取消与不可选状态
+    expect(document.body.querySelectorAll('.orca-att-chip')).toHaveLength(2)
+    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('附件 1/2')
     const checkboxes = Array.from(document.body.querySelectorAll<HTMLInputElement>('.orca-att-check'))
     expect(checkboxes).toHaveLength(2)
     expect(checkboxes[0]!.disabled).toBe(false)
     expect(checkboxes[0]!.checked).toBe(true)
     expect(checkboxes[1]!.disabled).toBe(true)
     expect(checkboxes[1]!.checked).toBe(false)
+
+    checkboxes[0]!.checked = false
+    checkboxes[0]!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('附件 0/2')
+    expect(document.body.querySelectorAll('.orca-att-chip')[0]!.classList.contains('is-unchecked')).toBe(true)
+    checkboxes[0]!.checked = true
+    checkboxes[0]!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('附件 1/2')
 
     const copyBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
       b.textContent?.includes('复制内容'),
@@ -631,8 +656,20 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     })
     await flushPromises()
 
+    // 减噪标杆断言：顶栏无副标题与大图标框、主面无 antigravity/推荐胶囊/常驻简介、补充指令 rows=3、附件为芯片
+    const dialogEl = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialogEl.getAttribute('aria-label')).toBe('转到 Orca')
+    expect(dialogEl.querySelector('.title-icon')).toBeNull()
+    expect(dialogEl.querySelector('.dialog-title p')).toBeNull()
+    expect(dialogEl.querySelector('.orca-mode-tag')).toBeNull()
+    expect(dialogEl.querySelector('.orca-help')).toBeNull()
+    expect(dialogEl.textContent).not.toContain('antigravity')
+    expect(dialogEl.querySelector<HTMLTextAreaElement>('#orca-instruction')?.getAttribute('rows')).toBe('3')
+    expect(dialogEl.querySelectorAll('.orca-att-chip')).toHaveLength(1)
+
     const trigger = document.body.querySelector<HTMLButtonElement>('#orca-bot-select')!
     expect(trigger.dataset.value).toBe('bot-wd')
+    expect(trigger.querySelector('.orca-picker-pill')).toBeNull()
 
     trigger.click()
     await flushPromises()
@@ -643,14 +680,15 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     expect(options[0]!.querySelector('.orca-option-check')).not.toBeNull()
     expect(options[3]!.querySelector('.orca-option-desc')?.getAttribute('title')).toBe(longHrDesc)
     expect(options[4]!.querySelector('.orca-option-title')?.textContent).toBe('ELC 负责人')
-    expect(options[2]!.querySelector('.orca-option-badge')?.textContent?.trim()).toBe('codex')
+    expect(options[2]!.querySelector('.orca-option-title')?.textContent).toBe('Amer 轶轩分身')
+    expect(options[2]!.querySelector('.orca-option-desc')?.textContent).toContain('Amer 项目的唯一统筹者与总入口')
 
-    // 切换到最底部的 ELC 负责人，验证触发器文案、胶囊、选中态与勾选图标同步更新
+    // 切换到最底部的 ELC 负责人，验证触发器文案、零工程胶囊、选中态与勾选图标同步更新
     options[4]!.click()
     await flushPromises()
     expect(trigger.dataset.value).toBe('bot-elc')
     expect(trigger.querySelector('.orca-picker-name')?.textContent).toBe('ELC 负责人')
-    expect(trigger.querySelector('.orca-picker-pill')?.textContent?.trim()).toBe('antigravity')
+    expect(trigger.querySelector('.orca-picker-pill')).toBeNull()
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
 
     // 再次展开确认 ELC 负责人高亮并带勾选图标
