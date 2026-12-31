@@ -3,6 +3,7 @@ package cn.wayuwa.wao.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -10,6 +11,7 @@ import static org.mockito.Mockito.when;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import cn.wayuwa.wao.domain.DocEntity;
 import cn.wayuwa.wao.domain.KbEntity;
@@ -22,13 +24,27 @@ import cn.wayuwa.wao.mapper.KbMapper;
 import cn.wayuwa.wao.mapper.ProjectMapper;
 import cn.wayuwa.wao.mapper.TaskMapper;
 import cn.wayuwa.wao.service.AiAssistantAssetService.TaskMiningContext;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class AiAssistantAssetServiceTest {
+
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, DocEntity.class);
+        TableInfoHelper.initTableInfo(assistant, KbEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProjectEntity.class);
+        TableInfoHelper.initTableInfo(assistant, TaskEntity.class);
+    }
 
     private final SettingService settings = mock(SettingService.class);
     private final DocMapper docMapper = mock(DocMapper.class);
@@ -180,6 +196,112 @@ class AiAssistantAssetServiceTest {
                 .contains("/kb/kb-chat?doc=d-chat")
                 .contains("/kb/kb1?doc=d-kb");
         assertThat(context.openTaskTitles()).containsExactly("已有未完成任务");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<TaskEntity>> openTaskQuery =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(taskMapper).selectList(openTaskQuery.capture());
+        assertThat(openTaskQuery.getValue().getSqlSelect())
+                .isEqualTo("title")
+                .doesNotContain("detail_json", "description");
+    }
+
+    @Test
+    void projectsMinimalColumnsForKnowledgeProjectAndTaskQueries() {
+        KbEntity kb = new KbEntity();
+        kb.setId("kb1");
+        kb.setName("架构库");
+        when(kbMapper.selectList(any())).thenReturn(List.of(kb));
+        when(docMapper.selectList(any())).thenReturn(List.of(doc("doc1", "kb1", "性能优化",
+                "[{\"p\":\"列投影瘦身\"}]")));
+        ProjectEntity project = new ProjectEntity();
+        project.setId("p1");
+        project.setName("性能项目");
+        project.setGoal("减少大字段搬运");
+        when(projectMapper.selectList(any())).thenReturn(List.of(project));
+        TaskEntity task = new TaskEntity();
+        task.setId("t1");
+        task.setProjectId("p1");
+        task.setTitle("投影瘦身任务");
+        task.setDescription("排查 selectList");
+        when(taskMapper.selectList(any())).thenReturn(List.of(task));
+
+        String context = service.relevantAssets("投影瘦身", new AssistantSourceFilter(
+                List.of("knowledge", "project", "task"), List.of(), List.of(), null, null, List.of()));
+
+        assertThat(context).contains("列投影瘦身").contains("性能项目").contains("投影瘦身任务");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<KbEntity>> kbQuery = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(kbMapper).selectList(kbQuery.capture());
+        assertThat(kbQuery.getValue().getSqlSelect())
+                .contains("id", "name", "owner_id", "perm", "notes")
+                .doesNotContain("directory_json", "description");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<DocEntity>> docQuery = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(docMapper).selectList(docQuery.capture());
+        assertThat(docQuery.getValue().getSqlSelect())
+                .contains("id", "kb_id", "title", "author_id", "blocks_json", "updated_at")
+                .doesNotContain("content_json", "content_markdown", "links_json");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<ProjectEntity>> projectQuery =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(projectMapper).selectList(projectQuery.capture());
+        assertThat(projectQuery.getValue().getSqlSelect())
+                .contains("id", "name", "area", "status", "health", "progress", "goal",
+                        "start_date", "due_date", "detail_json")
+                .doesNotContain("owner_id", "visibility", "notify_enabled");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<TaskEntity>> taskQuery = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(taskMapper).selectList(taskQuery.capture());
+        assertThat(taskQuery.getValue().getSqlSelect())
+                .contains("id", "project_id", "title", "status", "owner_id", "description",
+                        "start_date", "due_date", "waiting", "pr", "detail_json", "completed_at")
+                .doesNotContain("parent_task_id", "sort_order", "created_by", "created_at", "updated_at");
+    }
+
+    @Test
+    void chunksProjectIdsOverFiveHundredWhenResolvingLinkedDocs() {
+        KbEntity kb = new KbEntity();
+        kb.setId("kb1");
+        kb.setName("文档库");
+        when(kbMapper.selectList(any())).thenReturn(List.of(kb));
+        when(docMapper.selectList(any())).thenReturn(List.of(
+                doc("doc-chunk-3", "kb1", "分块文档", "[{\"p\":\"来自第三块项目的关联文档\"}]"),
+                doc("doc-other", "kb1", "未关联文档", "[{\"p\":\"不应命中\"}]")));
+        TaskEntity linkedTask = new TaskEntity();
+        linkedTask.setDetailJson("{\"docs\":[\"doc-chunk-3\"]}");
+        when(taskMapper.selectList(any())).thenReturn(List.of(), List.of(), List.of(linkedTask));
+
+        List<String> projectIds = IntStream.range(0, 1001).mapToObj(i -> "p-" + i).toList();
+        String context = service.relevantAssets("关联文档", new AssistantSourceFilter(
+                List.of("knowledge"), List.of(), List.of(), null, null, projectIds));
+
+        assertThat(context).contains("来自第三块项目的关联文档").doesNotContain("不应命中");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<QueryWrapper<TaskEntity>> taskQueries = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(taskMapper, times(3)).selectList(taskQueries.capture());
+        assertThat(taskQueries.getAllValues())
+                .allSatisfy(query -> assertThat(query.getSqlSelect()).isEqualTo("detail_json"));
+    }
+
+    @Test
+    void skipsTaskLookupForLinkedDocsWhenProjectIdsAreEmpty() {
+        KbEntity kb = new KbEntity();
+        kb.setId("kb1");
+        kb.setName("文档库");
+        when(kbMapper.selectList(any())).thenReturn(List.of(kb));
+        when(docMapper.selectList(any())).thenReturn(List.of(
+                doc("doc1", "kb1", "普通文档", "[{\"p\":\"无需项目过滤\"}]")));
+
+        String context = service.relevantAssets("普通文档", new AssistantSourceFilter(
+                List.of("knowledge"), List.of(), List.of(), null, null, List.of(" ", "")));
+
+        assertThat(context).contains("无需项目过滤");
+        verify(taskMapper, never()).selectList(any());
     }
 
     private DocEntity doc(String id, String kbId, String title, String blocks) {
