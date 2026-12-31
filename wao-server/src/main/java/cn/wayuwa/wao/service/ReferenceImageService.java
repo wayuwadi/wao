@@ -73,6 +73,14 @@ public class ReferenceImageService {
         catch (NoSuchAlgorithmException ex) { throw new IllegalStateException("SHA-256 不可用", ex); }
     }
 
+    /** 仅查询当前成员拥有的原图内容哈希，用于 304 快速判定而不读取 BLOB。 */
+    public String rawHash(String memberId, String id) {
+        List<String> found = jdbc.query("SELECT content_hash FROM reference_image WHERE id=? AND member_id=?",
+                (rs, i) -> rs.getString(1), id, memberId);
+        if (found.isEmpty()) throw new NotFoundException("参考图不存在");
+        return found.get(0);
+    }
+
     /** 读取一张当前成员拥有的原图；其他成员的 ID 统一表现为不存在。 */
     public Content raw(String memberId, String id) {
         List<Content> found = jdbc.query("SELECT content_type,content FROM reference_image "

@@ -3,9 +3,16 @@ package cn.wayuwa.wao.controller;
 import cn.wayuwa.wao.auth.CurrentMember;
 import cn.wayuwa.wao.common.ApiResponse;
 import cn.wayuwa.wao.dto.DigitalMemberDtos.*;
+import cn.wayuwa.wao.service.DigitalImagePreview;
 import cn.wayuwa.wao.service.DigitalMemberService;
+import cn.wayuwa.wao.service.ImagePreviewCache;
+import cn.wayuwa.wao.service.ImageService;
+import cn.wayuwa.wao.service.ReferenceImageService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -16,7 +23,19 @@ import org.springframework.web.multipart.MultipartFile;
 public class DigitalMemberController {
     private final DigitalMemberService service;
     private final CurrentMember current;
-    public DigitalMemberController(DigitalMemberService service,CurrentMember current){this.service=service;this.current=current;}
+    private final ImagePreviewCache previewCache;
+
+    public DigitalMemberController(DigitalMemberService service, CurrentMember current) {
+        this(service, current, null);
+    }
+
+    @Autowired
+    public DigitalMemberController(DigitalMemberService service, CurrentMember current,
+            @Autowired(required = false) ImagePreviewCache previewCache) {
+        this.service = service;
+        this.current = current;
+        this.previewCache = previewCache;
+    }
     @GetMapping("/api/digital-members")
     public ApiResponse<Library> library(HttpServletRequest r){return ApiResponse.ok(service.library(current.id(r)));}
     @PostMapping("/api/digital-members")
@@ -28,7 +47,72 @@ public class DigitalMemberController {
     @PostMapping(value="/api/digital-members/{id}/assets",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<Asset> upload(@PathVariable String id,@RequestParam MultipartFile file,@RequestParam(defaultValue="reference") String role,HttpServletRequest r){return ApiResponse.ok(service.upload(current.id(r),id,file,role));}
     @GetMapping("/api/digital-assets/{id}/raw")
-    public ResponseEntity<byte[]> raw(@PathVariable String id,@RequestParam(defaultValue="false") boolean preview,HttpServletRequest r){var content=service.raw(current.id(r),id);if(preview)content=cn.wayuwa.wao.service.DigitalImagePreview.create(content);return ResponseEntity.ok().contentType(MediaType.parseMediaType(content.contentType())).cacheControl(CacheControl.noStore()).header("X-Content-Type-Options","nosniff").body(content.bytes());}
+    public ResponseEntity<byte[]> raw(@PathVariable String id,
+            @RequestParam(defaultValue = "false") boolean preview, HttpServletRequest r) {
+        String memberId = current.id(r);
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = r.getHeader(HttpHeaders.IF_NONE_MATCH);
+        DigitalMemberService.RawMeta meta = service.rawMeta(memberId, id);
+        String hash = meta == null ? null : meta.contentHash();
+        String etag = hash == null || hash.isBlank() ? null
+                : HttpMediaHeaders.quotedEtag((preview ? "da-prev-" : "da-raw-") + hash);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .build();
+        }
+        if (preview) {
+            ImagePreviewCache.Key cacheKey = (previewCache != null && hash != null && !hash.isBlank())
+                    ? ImagePreviewCache.Key.digitalAsset(id, hash) : null;
+            ImageService.Preview cached = cacheKey == null ? null : previewCache.get(cacheKey);
+            if (cached != null) {
+                String cachedEtag = cached.etag() != null ? cached.etag() : etag;
+                return ResponseEntity.ok()
+                        .contentType(MediaType.parseMediaType(cached.contentType()))
+                        .cacheControl(cacheControl)
+                        .eTag(cachedEtag)
+                        .header("X-Content-Type-Options", "nosniff")
+                        .body(cached.content());
+            }
+            ReferenceImageService.Content original = service.raw(memberId, id);
+            String resolvedEtag = etag != null ? etag
+                    : HttpMediaHeaders.strongEtagFromText("da-prev-" + HttpMediaHeaders.strongEtagFromBytes(original.bytes()));
+            if (etag == null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, resolvedEtag)) {
+                return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                        .cacheControl(cacheControl)
+                        .eTag(resolvedEtag)
+                        .header("X-Content-Type-Options", "nosniff")
+                        .build();
+            }
+            ReferenceImageService.Content scaled = DigitalImagePreview.create(original);
+            if (cacheKey != null) {
+                previewCache.put(cacheKey, new ImageService.Preview(scaled.contentType(), scaled.bytes(), resolvedEtag));
+            }
+            return ResponseEntity.ok()
+                    .contentType(MediaType.parseMediaType(scaled.contentType()))
+                    .cacheControl(cacheControl)
+                    .eTag(resolvedEtag)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .body(scaled.bytes());
+        }
+        ReferenceImageService.Content content = service.raw(memberId, id);
+        String resolvedEtag = etag != null ? etag : HttpMediaHeaders.strongEtagFromBytes(content.bytes());
+        if (etag == null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, resolvedEtag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(resolvedEtag)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(content.contentType()))
+                .cacheControl(cacheControl)
+                .eTag(resolvedEtag)
+                .header("X-Content-Type-Options", "nosniff")
+                .body(content.bytes());
+    }
     @DeleteMapping("/api/digital-assets/{id}")
     public ApiResponse<Void> delete(@PathVariable String id,HttpServletRequest r){service.deleteAsset(current.id(r),id);return ApiResponse.ok(null);}
     @PostMapping("/api/digital-members/{id}/looks")

@@ -39,6 +39,59 @@ import org.springframework.stereotype.Service;
 public class ProjectActivityService {
     @org.springframework.beans.factory.annotation.Autowired
     private KnowledgeAccessService knowledgeAccess;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.wayuwa.wao.mapper.KbMapper kbMapper;
+
+    /**
+     * 计算项目动态依赖的轻量水印（绝不读取 {@code task.detail_json} 或文档正文 LOB 列）。
+     *
+     * <p>纳入：成员名称表、可见项目下任务的标量元信息（含 updated_at / completed_at）、
+     * 文档表轻量聚合水印与知识库权限水印。
+     */
+    public String stampForProjects(Collection<String> projectIds) {
+        StringBuilder sb = new StringBuilder();
+        members.list().stream()
+                .sorted(Comparator.comparing(MemberDto::id, Comparator.nullsLast(Comparator.naturalOrder())))
+                .forEach(m -> sb.append("m:").append(m.id()).append('=').append(m.name()).append('\u001f'));
+        if (projectIds != null && !projectIds.isEmpty()) {
+            List<String> sortedIds = projectIds.stream().sorted().toList();
+            List<TaskEntity> tasks = taskMapper.selectList(
+                    new QueryWrapper<TaskEntity>()
+                            .select("id", "project_id", "title", "owner_id", "created_by", "completed_at", "updated_at")
+                            .in("project_id", sortedIds)
+                            .orderByAsc("id"));
+            for (TaskEntity t : tasks) {
+                sb.append("t:").append(t.getId()).append('|')
+                        .append(t.getProjectId()).append('|')
+                        .append(t.getTitle()).append('|')
+                        .append(t.getOwnerId()).append('|')
+                        .append(t.getCreatedBy()).append('|')
+                        .append(t.getCompletedAt()).append('|')
+                        .append(t.getUpdatedAt()).append('\u001f');
+            }
+            var docStamp = docMapper.selectAggregateStamp();
+            if (docStamp != null) {
+                sb.append("doc:").append(docStamp.totalCount()).append('|')
+                        .append(docStamp.activeCount()).append('|')
+                        .append(docStamp.revSum()).append('|')
+                        .append(docStamp.maxUpdatedAt()).append('|')
+                        .append(docStamp.maxCreatedAt()).append('|')
+                        .append(docStamp.maxDeletedAt()).append('|')
+                        .append(docStamp.maxArchivedAt()).append('\u001f');
+            }
+            if (kbMapper != null) {
+                kbMapper.selectList(new QueryWrapper<cn.wayuwa.wao.domain.KbEntity>()
+                                .select("id", "owner_id", "perm", "notes", "deleted_at")
+                                .orderByAsc("id"))
+                        .forEach(kb -> sb.append("kb:").append(kb.getId()).append('|')
+                                .append(kb.getOwnerId()).append('|')
+                                .append(kb.getPerm()).append('|')
+                                .append(kb.getNotes()).append('|')
+                                .append(kb.getDeletedAt()).append('\u001f'));
+            }
+        }
+        return sb.toString();
+    }
 
     /** 单个项目最多展示的动态条数，避免老项目把时间线拖成长卷。 */
     private static final int LIMIT = 50;

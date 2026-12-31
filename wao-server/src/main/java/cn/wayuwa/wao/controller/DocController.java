@@ -20,6 +20,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -55,14 +59,46 @@ public class DocController {
     }
 
     @GetMapping
-    public ApiResponse<List<DocDto>> list() {
-        return ApiResponse.ok(knowledge.listDocs());
+    public ResponseEntity<ApiResponse<List<DocDto>>> list(HttpServletRequest http) {
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = http == null ? null : http.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = knowledge.docsListEtag();
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        List<DocDto> docs = knowledge.listDocs();
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(docs));
     }
 
-    /** 目录不预取普通文档正文；小记保留全文供列表展示和内容搜索。 */
+    /** 目录不预取普通文档正文；小记默认保留全文，也支持可选 noteBodyMode 与 updatedAfter 增量裁剪。 */
     @GetMapping("/catalog")
-    public ApiResponse<List<DocDto>> catalog() {
-        return ApiResponse.ok(knowledge.listDocCatalog());
+    public ResponseEntity<ApiResponse<List<DocDto>>> catalog(
+            @RequestParam(required = false) String noteBodyMode,
+            @RequestParam(required = false) String updatedAfter,
+            HttpServletRequest http) {
+        String mode = KnowledgeService.normalizeNoteBodyMode(noteBodyMode);
+        LocalDateTime updatedAfterTime = HttpMediaHeaders.parseIsoLocalDateTime(updatedAfter, "updatedAfter");
+        String updatedAfterKey = updatedAfter == null ? "" : updatedAfter.trim();
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = http == null ? null : http.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = knowledge.docCatalogEtag(mode, updatedAfterTime, updatedAfterKey);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        List<DocDto> docs = "full".equals(mode) && updatedAfterTime == null
+                ? knowledge.listDocCatalog()
+                : knowledge.listDocCatalog(mode, updatedAfterTime);
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(docs));
     }
 
     /** 列出一个知识库中长期保留、但已退出日常文档树的归档文档。 */
@@ -73,8 +109,20 @@ public class DocController {
     }
 
     @GetMapping("/{id}")
-    public ApiResponse<DocDto> get(@PathVariable String id) {
-        return ApiResponse.ok(knowledge.getDoc(id));
+    public ResponseEntity<ApiResponse<DocDto>> get(@PathVariable String id, HttpServletRequest http) {
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = http == null ? null : http.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = knowledge.docEtag(id);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        DocDto doc = knowledge.getDoc(id);
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(doc));
     }
 
     @PostMapping

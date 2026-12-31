@@ -17,6 +17,13 @@ public class WorkItemNumberService {
         return !mapper.find(List.of(id + "/")).isEmpty();
     }
 
+    /** 读取编号分配表的轻量水印，供任务列表 ETag 使用。 */
+    public String stamp() {
+        WorkItemNumberMapper.Stamp stamp = mapper.stamp();
+        if (stamp == null) return "";
+        return stamp.cnt() + ":" + (stamp.maxSeq() == null ? 0L : stamp.maxSeq());
+    }
+
     private String subId(TaskDto task, Step sub, int index) {
         return sub.id() == null || sub.id().isBlank() ? task.id() + "#" + index : sub.id();
     }

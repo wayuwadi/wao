@@ -70,6 +70,54 @@ public class ProjectService {
     }
 
     /**
+     * 计算项目列表轻量强 ETag（跳过任务 {@code detail_json} LOB 读取与动态组装）。
+     *
+     * <p>纳入：memberId、全部可见项目的元信息与成员/分组字段、以及 {@link ProjectActivityService} 依赖的
+     * 成员、项目任务与关联文档水印。
+     */
+    public String listEtag(String memberId) {
+        List<ProjectEntity> visible = projectMapper.selectList(null).stream()
+                .filter(e -> visibleTo(e, memberId))
+                .sorted(java.util.Comparator.comparing(ProjectEntity::getId,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
+                .toList();
+        List<String> visibleIds = visible.stream().map(ProjectEntity::getId).toList();
+        String activityStamp = activities == null ? "" : java.util.Objects.toString(activities.stampForProjects(visibleIds), "");
+        try {
+            var md = java.security.MessageDigest.getInstance("SHA-256");
+            feed(md, "projects-v1");
+            feed(md, memberId);
+            for (ProjectEntity e : visible) {
+                feed(md, e.getId());
+                feed(md, e.getName());
+                feed(md, e.getArea());
+                feed(md, e.getStatus());
+                feed(md, e.getHealth());
+                feed(md, e.getProgress() == null ? "" : e.getProgress().toString());
+                feed(md, e.getOwnerId());
+                feed(md, e.getStartDate());
+                feed(md, e.getDueDate());
+                feed(md, e.getVisibility());
+                feed(md, e.getUpdatedLabel());
+                feed(md, e.getGoal());
+                feed(md, e.getNotifyEnabled() == null ? "" : e.getNotifyEnabled().toString());
+                feed(md, e.getDetailJson());
+            }
+            feed(md, activityStamp);
+            return "\"" + java.util.HexFormat.of().formatHex(md.digest()).substring(0, 32) + "\"";
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    private static void feed(java.security.MessageDigest md, String value) {
+        if (value != null && !value.isEmpty()) {
+            md.update(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        md.update((byte) 0x1f);
+    }
+
+    /**
      * 一次性读取当前成员可见的项目 id，供其它列表接口批量完成权限过滤。
      *
      * <p>这里只解析项目自身的负责人和成员字段，不加载项目动态活动；任务列表据此避免按任务逐条

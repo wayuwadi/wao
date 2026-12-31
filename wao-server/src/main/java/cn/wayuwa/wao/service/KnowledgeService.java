@@ -304,6 +304,60 @@ public class KnowledgeService {
                 .toList();
     }
 
+    /** 计算知识库列表轻量强 ETag（不读取任何文档正文 LOB 列）。 */
+    public String kbsEtag() {
+        String actor = effectiveActor();
+        List<KbEntity> kbs = kbMapper.selectList(aliveKbs().orderByAsc(KbEntity::getOrd)).stream()
+                .filter(kb -> access == null || access.visible(kb))
+                .toList();
+        List<KbFolderEntity> folders = folderMapper.selectList(aliveFolders().orderByAsc(KbFolderEntity::getOrd));
+        List<DocEntity> docs = visibleDocs(docMapper.selectList(new QueryWrapper<DocEntity>()
+                .select("id", "folder_id", "kb_id", "author_id", "ord")
+                .isNull("deleted_at")
+                .isNull("archived_at")
+                .orderByAsc("ord", "id")));
+        String prefOrder = (preferenceMapper != null && actor != null && !actor.isBlank())
+                ? preferenceMapper.find(actor, KB_ORDER_PREFERENCE_KEY) : null;
+        try {
+            var md = java.security.MessageDigest.getInstance("SHA-256");
+            feed(md, "kbs-v1");
+            feed(md, actor);
+            feed(md, prefOrder);
+            for (KbEntity kb : kbs) {
+                feed(md, "kb");
+                feed(md, kb.getId());
+                feed(md, kb.getName());
+                feed(md, kb.getIcon());
+                feed(md, kb.getColor());
+                feed(md, Objects.toString(kb.getAuto(), ""));
+                feed(md, kb.getDescription());
+                feed(md, kb.getGroupId());
+                feed(md, kb.getPerm());
+                feed(md, kb.getOwnerId());
+                feed(md, Objects.toString(kb.getOrd(), ""));
+                feed(md, Objects.toString(kb.getNotes(), ""));
+                feed(md, kb.getDirectoryJson());
+            }
+            for (KbFolderEntity f : folders) {
+                feed(md, "f");
+                feed(md, f.getId());
+                feed(md, f.getKbId());
+                feed(md, f.getName());
+                feed(md, Objects.toString(f.getOrd(), ""));
+            }
+            for (DocEntity d : docs) {
+                feed(md, "d");
+                feed(md, d.getId());
+                feed(md, d.getKbId());
+                feed(md, d.getFolderId());
+                feed(md, Objects.toString(d.getOrd(), ""));
+            }
+            return "\"" + java.util.HexFormat.of().formatHex(md.digest()).substring(0, 32) + "\"";
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
     /**
      * 确定性知识库排序合并规则（前后端一致）：
      * 1. 保留偏好序中当前仍存在且可见的 spaceId（自动去重、忽略已删除或无权限旧 ID）；
@@ -625,27 +679,294 @@ public class KnowledgeService {
      * 小记列表需要正文展示与全文筛选，因此单独批量读取小记，避免预取全库聊天归档正文。
      */
     public List<DocDto> listDocCatalog() {
-        return catalog(true);
+        return catalog(true, "full", null);
+    }
+
+    /**
+     * 读取轻量文档目录，支持可选小记正文裁剪模式（{@code full|markdown|excerpt}）与增量更新时间过滤。
+     */
+    public List<DocDto> listDocCatalog(String noteBodyMode, LocalDateTime updatedAfter) {
+        return catalog(true, normalizeNoteBodyMode(noteBodyMode), updatedAfter);
     }
 
     List<DocDto> catalog(boolean loadNotes) {
-        List<DocEntity> entries = docMapper.selectList(activeDocs().select(
+        return catalog(loadNotes, "full", null);
+    }
+
+    private List<DocDto> catalog(boolean loadNotes, String noteBodyMode, LocalDateTime updatedAfter) {
+        String mode = normalizeNoteBodyMode(noteBodyMode);
+        LambdaQueryWrapper<DocEntity> entryQuery = activeDocs().select(
                 DocEntity::getId, DocEntity::getKbId, DocEntity::getFolderId, DocEntity::getTitle,
                 DocEntity::getAuthorId, DocEntity::getAuto, DocEntity::getSystemGenerated, DocEntity::getCreatedLabel,
                 DocEntity::getUpdatedLabel, DocEntity::getCreatedAt, DocEntity::getUpdatedAt,
-                DocEntity::getRev, DocEntity::getTagsJson, DocEntity::getLinksJson, DocEntity::getPageType, DocEntity::getDrawingId));
+                DocEntity::getRev, DocEntity::getTagsJson, DocEntity::getLinksJson, DocEntity::getPageType, DocEntity::getDrawingId);
+        applyUpdatedAfter(entryQuery, updatedAfter);
+        List<DocEntity> entries = docMapper.selectList(entryQuery);
         List<String> noteKbIds = kbMapper.selectList(aliveKbs()).stream()
                 .filter(KnowledgeAccessService::isNotes).map(KbEntity::getId).toList();
         var noteQuery = activeDocs();
         if (access != null && !access.systemCall()) noteQuery.eq(DocEntity::getAuthorId, access.actor());
+        if (!"full".equals(mode)) {
+            noteQuery.select(
+                    DocEntity::getId, DocEntity::getKbId, DocEntity::getFolderId, DocEntity::getTitle,
+                    DocEntity::getAuthorId, DocEntity::getAuto, DocEntity::getSystemGenerated, DocEntity::getAutoPolishDisabled,
+                    DocEntity::getCreatedLabel, DocEntity::getUpdatedLabel, DocEntity::getCreatedAt, DocEntity::getUpdatedAt,
+                    DocEntity::getRev, DocEntity::getTagsJson, DocEntity::getLinksJson, DocEntity::getPageType,
+                    DocEntity::getDrawingId, DocEntity::getContentMarkdown, DocEntity::getContentVersion, DocEntity::getBlocksJson);
+        }
+        applyUpdatedAfter(noteQuery, updatedAfter);
         Map<String, DocEntity> notes = !loadNotes || noteKbIds.isEmpty() ? Map.of()
                 : docMapper.selectList(noteQuery.in(DocEntity::getKbId, noteKbIds)).stream()
                     .collect(Collectors.toMap(DocEntity::getId, doc -> doc));
         return visibleDocs(entries).stream().map(entry -> {
             DocEntity note = notes.get(entry.getId());
-            if (note != null) return toDtoWithBacklinks(note, List.of());
+            if (note != null) {
+                if ("full".equals(mode)) return toDtoWithBacklinks(note, List.of());
+                return toProjectedNoteDto(note, mode);
+            }
             return toCatalogDto(entry);
         }).toList();
+    }
+
+    /** 校验并规范化小记目录正文模式：默认 full，支持 full|markdown|excerpt。 */
+    public static String normalizeNoteBodyMode(String raw) {
+        if (raw == null || raw.isBlank()) return "full";
+        String normalized = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!Set.of("full", "markdown", "excerpt").contains(normalized)) {
+            throw new BadRequestException("不支持的 noteBodyMode：" + raw);
+        }
+        return normalized;
+    }
+
+    private static void applyUpdatedAfter(LambdaQueryWrapper<DocEntity> query, LocalDateTime updatedAfter) {
+        if (updatedAfter == null) return;
+        query.and(q -> q.gt(DocEntity::getUpdatedAt, updatedAfter)
+                .or(c -> c.isNull(DocEntity::getUpdatedAt).gt(DocEntity::getCreatedAt, updatedAfter)));
+    }
+
+    private DocDto toProjectedNoteDto(DocEntity note, String mode) {
+        List<DocLinkDto> links = withoutProjectLinks(readList(note.getLinksJson(), LINKS_TYPE));
+        List<String> tags = readList(note.getTagsJson(), new TypeReference<List<String>>() {});
+        int contentVer = note.getContentVersion() == null ? RICH_CONTENT_VERSION : note.getContentVersion();
+        List<DocBlockDto> blocks = List.of();
+        RichDocContentDto content;
+        if ("excerpt".equals(mode)) {
+            content = new RichDocContentDto(contentVer, null, excerptOf(note, 200));
+        } else {
+            if (note.getContentMarkdown() != null && !note.getContentMarkdown().isBlank()) {
+                content = new RichDocContentDto(contentVer, null, note.getContentMarkdown());
+            } else {
+                blocks = readList(note.getBlocksJson(), BLOCKS_TYPE);
+                content = null;
+            }
+        }
+        return new DocDto(note.getId(), note.getTitle(), note.getAuthorId(),
+                stamp(note.getCreatedAt(), note.getCreatedLabel()), stamp(note.getUpdatedAt(), note.getUpdatedLabel()),
+                note.getAuto(), links, blocks, content, List.of(), note.getKbId(), note.getFolderId(), rev(note),
+                tags, false, Boolean.TRUE.equals(note.getSystemGenerated()),
+                note.getPageType() == null ? "document" : note.getPageType(), note.getDrawingId(),
+                Boolean.TRUE.equals(note.getAutoPolishDisabled()));
+    }
+
+    private String excerptOf(DocEntity e, int maxChars) {
+        if (e.getContentMarkdown() != null && !e.getContentMarkdown().isBlank()) {
+            String plain = markdownPlainText(e.getContentMarkdown()).trim();
+            if (!plain.isEmpty()) {
+                return plain.length() > maxChars ? plain.substring(0, maxChars) + "…" : plain;
+            }
+        }
+        List<DocBlockDto> blocks = readList(e.getBlocksJson(), BLOCKS_TYPE);
+        StringBuilder sb = new StringBuilder();
+        for (DocBlockDto b : blocks) {
+            String text = firstText(b);
+            if (text == null || text.isBlank()) continue;
+            if (!sb.isEmpty()) sb.append('\n');
+            sb.append(text.trim());
+            if (sb.length() > maxChars) break;
+        }
+        String merged = sb.toString();
+        if (!merged.isEmpty()) {
+            return merged.length() > maxChars ? merged.substring(0, maxChars) + "…" : merged;
+        }
+        return e.getTitle() == null ? "" : e.getTitle();
+    }
+
+    /** 计算文档目录轻量强 ETag（纳入 memberId、可见 kbIds、kb/kb_folder 变动、doc 聚合、doc_link 与查询参数）。 */
+    public String docCatalogEtag(String noteBodyMode, LocalDateTime updatedAfter, String updatedAfterKey) {
+        String mode = normalizeNoteBodyMode(noteBodyMode);
+        return docsCollectionEtag("doc-catalog-v1", mode, updatedAfter, updatedAfterKey);
+    }
+
+    /** 计算文档全量列表轻量强 ETag。 */
+    public String docsListEtag() {
+        return docsCollectionEtag("docs-v1", "", null, "");
+    }
+
+    private String docsCollectionEtag(String prefix, String mode, LocalDateTime updatedAfter, String updatedAfterKey) {
+        String actor = effectiveActor();
+        List<KbEntity> kbs = kbMapper.selectList(new QueryWrapper<KbEntity>()
+                .select("id", "owner_id", "perm", "notes", "ord", "deleted_at")
+                .orderByAsc("id"));
+        List<KbEntity> visibleKbs = kbs.stream()
+                .filter(kb -> kb.getDeletedAt() == null && (access == null || access.visible(kb)))
+                .toList();
+        List<KbFolderEntity> folders = folderMapper.selectList(new QueryWrapper<KbFolderEntity>()
+                .select("id", "kb_id", "name", "ord", "deleted_at")
+                .orderByAsc("id"));
+        DocMapper.DocAggregateStamp agg = docMapper.selectAggregateStamp();
+        LambdaQueryWrapper<DocEntity> activeQuery = activeDocs().select(
+                DocEntity::getId, DocEntity::getKbId, DocEntity::getFolderId, DocEntity::getTitle,
+                DocEntity::getAuthorId, DocEntity::getOrd, DocEntity::getRev, DocEntity::getUpdatedAt,
+                DocEntity::getPageType, DocEntity::getDrawingId, DocEntity::getAutoPolishDisabled)
+                .orderByAsc(DocEntity::getId);
+        applyUpdatedAfter(activeQuery, updatedAfter);
+        List<DocEntity> activeRows = visibleDocs(docMapper.selectList(activeQuery));
+        List<DocMapper.DocLinkPair> links = docMapper.selectAllDocLinks();
+        try {
+            var md = java.security.MessageDigest.getInstance("SHA-256");
+            feed(md, prefix);
+            feed(md, actor);
+            feed(md, mode);
+            feed(md, updatedAfterKey);
+            feed(md, updatedAfter == null ? "" : updatedAfter.toString());
+            for (KbEntity kb : visibleKbs) {
+                feed(md, "kb");
+                feed(md, kb.getId());
+                feed(md, kb.getOwnerId());
+                feed(md, kb.getPerm());
+                feed(md, Objects.toString(kb.getNotes(), ""));
+                feed(md, Objects.toString(kb.getOrd(), ""));
+            }
+            for (KbFolderEntity f : folders) {
+                feed(md, "f");
+                feed(md, f.getId());
+                feed(md, f.getKbId());
+                feed(md, f.getName());
+                feed(md, Objects.toString(f.getOrd(), ""));
+                feed(md, Objects.toString(f.getDeletedAt(), ""));
+            }
+            if (agg != null) {
+                feed(md, "agg");
+                feed(md, Long.toString(agg.totalCount()));
+                feed(md, Long.toString(agg.activeCount()));
+                feed(md, Long.toString(agg.revSum()));
+                feed(md, Objects.toString(agg.maxUpdatedAt(), ""));
+                feed(md, Objects.toString(agg.maxCreatedAt(), ""));
+                feed(md, Objects.toString(agg.maxDeletedAt(), ""));
+                feed(md, Objects.toString(agg.maxArchivedAt(), ""));
+            }
+            for (DocEntity d : activeRows) {
+                feed(md, "d");
+                feed(md, d.getId());
+                feed(md, d.getKbId());
+                feed(md, d.getFolderId());
+                feed(md, d.getTitle());
+                feed(md, d.getAuthorId());
+                feed(md, Objects.toString(d.getOrd(), ""));
+                feed(md, Integer.toString(rev(d)));
+                feed(md, Objects.toString(d.getUpdatedAt(), ""));
+                feed(md, d.getPageType());
+                feed(md, d.getDrawingId());
+                feed(md, Objects.toString(d.getAutoPolishDisabled(), ""));
+            }
+            if (links != null) {
+                for (DocMapper.DocLinkPair pair : links) {
+                    feed(md, "l");
+                    feed(md, pair.sourceDocId());
+                    feed(md, pair.targetDocId());
+                }
+            }
+            return "\"" + java.util.HexFormat.of().formatHex(md.digest()).substring(0, 32) + "\"";
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    /** 计算单篇文档轻量强 ETag（先校验权限，绝不读取正文 LOB 列，且纳入反链来源变动）。 */
+    public String docEtag(String id) {
+        DocEntity e = docMapper.selectOne(aliveDocs()
+                .eq(DocEntity::getId, id)
+                .select(DocEntity::getId, DocEntity::getKbId, DocEntity::getFolderId, DocEntity::getTitle,
+                        DocEntity::getAuthorId, DocEntity::getAuto, DocEntity::getSystemGenerated,
+                        DocEntity::getAutoPolishDisabled, DocEntity::getCreatedLabel, DocEntity::getUpdatedLabel,
+                        DocEntity::getCreatedAt, DocEntity::getUpdatedAt, DocEntity::getRev, DocEntity::getOrd,
+                        DocEntity::getArchivedAt, DocEntity::getPageType, DocEntity::getDrawingId));
+        if (e == null) {
+            throw new NotFoundException("文档不存在：" + id);
+        }
+        if (access != null) {
+            access.requireDocument(e);
+        }
+        KbEntity kb = kbMapper.selectById(e.getKbId());
+        KbFolderEntity folder = e.getFolderId() == null ? null : folderMapper.selectById(e.getFolderId());
+        List<DocMapper.BacklinkStampRow> rawBacklinks = docMapper.selectBacklinkSourceStamps(id);
+        var visible = (access == null || access.systemCall()) ? null : access.documentFilter();
+        List<String> outgoing = docMapper.selectOutgoingDocLinkTargets(id);
+        try {
+            var md = java.security.MessageDigest.getInstance("SHA-256");
+            feed(md, "doc-v1");
+            feed(md, effectiveActor());
+            feed(md, e.getId());
+            feed(md, e.getKbId());
+            feed(md, e.getFolderId());
+            feed(md, e.getTitle());
+            feed(md, e.getAuthorId());
+            feed(md, Objects.toString(e.getAuto(), ""));
+            feed(md, Objects.toString(e.getSystemGenerated(), ""));
+            feed(md, Objects.toString(e.getAutoPolishDisabled(), ""));
+            feed(md, e.getCreatedLabel());
+            feed(md, e.getUpdatedLabel());
+            feed(md, Objects.toString(e.getCreatedAt(), ""));
+            feed(md, Objects.toString(e.getUpdatedAt(), ""));
+            feed(md, Integer.toString(rev(e)));
+            feed(md, Objects.toString(e.getOrd(), ""));
+            feed(md, Objects.toString(e.getArchivedAt(), ""));
+            feed(md, e.getPageType());
+            feed(md, e.getDrawingId());
+            if (kb != null) {
+                feed(md, "kb");
+                feed(md, kb.getOwnerId());
+                feed(md, kb.getPerm());
+                feed(md, Objects.toString(kb.getNotes(), ""));
+                feed(md, Objects.toString(kb.getDeletedAt(), ""));
+            }
+            if (folder != null) {
+                feed(md, "f");
+                feed(md, folder.getName());
+                feed(md, Objects.toString(folder.getOrd(), ""));
+                feed(md, Objects.toString(folder.getDeletedAt(), ""));
+            }
+            if (outgoing != null) {
+                for (String target : outgoing) {
+                    feed(md, "out");
+                    feed(md, target);
+                }
+            }
+            if (rawBacklinks != null) {
+                for (DocMapper.BacklinkStampRow src : rawBacklinks) {
+                    if (visible != null && !visible.test(src.kbId(), src.authorId())) continue;
+                    feed(md, "bl");
+                    feed(md, src.id());
+                    feed(md, src.title());
+                    feed(md, Objects.toString(src.rev(), ""));
+                    feed(md, Objects.toString(src.updatedAt(), ""));
+                }
+            }
+            return "\"" + java.util.HexFormat.of().formatHex(md.digest()).substring(0, 32) + "\"";
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    private String effectiveActor() {
+        return access == null || access.systemCall() ? "" : Objects.toString(access.actor(), "");
+    }
+
+    private static void feed(java.security.MessageDigest md, String value) {
+        if (value != null && !value.isEmpty()) {
+            md.update(value.getBytes(StandardCharsets.UTF_8));
+        }
+        md.update((byte) 0x1f);
     }
 
     /** 归档目录只读元数据；打开单篇时仍通过详情接口校验权限并读取完整正文与反向链接。 */
@@ -684,17 +1005,49 @@ public class KnowledgeService {
                 linksById.get(doc.getId()), blocksById.get(doc.getId()))).toList();
     }
 
-    /** 列出指定知识库的归档文档，归档内容长期保留且可继续打开。 */
+    /** 列出指定知识库的归档文档，归档内容长期保留且可继续打开；反链经 doc_link 定向查询，不扫描全表正文。 */
     public List<DocDto> listArchivedDocs(String kbId) {
         requireKb(kbId);
-        List<DocEntity> archived = docMapper.selectList(aliveDocs()
+        List<DocEntity> archived = visibleDocs(docMapper.selectList(aliveDocs()
                 .eq(DocEntity::getKbId, kbId)
                 .isNotNull(DocEntity::getArchivedAt)
-                .orderByDesc(DocEntity::getArchivedAt));
-        List<DocEntity> retained = visibleDocs(docMapper.selectList(aliveDocs()));
-        Map<String, List<BacklinkDto>> backlinks = backlinkIndex(retained);
-        return visibleDocs(archived).stream().map(doc -> toDtoWithBacklinks(doc,
+                .orderByDesc(DocEntity::getArchivedAt)));
+        if (archived.isEmpty()) {
+            return List.of();
+        }
+        Map<String, List<BacklinkDto>> backlinks = backlinksForTargets(
+                archived.stream().map(DocEntity::getId).toList());
+        return archived.stream().map(doc -> toDtoWithBacklinks(doc,
                 backlinks.getOrDefault(doc.getId(), List.of()))).toList();
+    }
+
+    private Map<String, List<BacklinkDto>> backlinksForTargets(List<String> targetIds) {
+        if (targetIds == null || targetIds.isEmpty()) {
+            return Map.of();
+        }
+        var visible = (access == null || access.systemCall()) ? null : access.documentFilter();
+        Map<String, List<BacklinkDto>> result = new LinkedHashMap<>();
+        Map<String, Set<String>> seenPerTarget = new LinkedHashMap<>();
+        for (int offset = 0; offset < targetIds.size(); offset += 500) {
+            List<String> batch = targetIds.subList(offset, Math.min(offset + 500, targetIds.size()));
+            List<DocMapper.BacklinkSourceRow> rows = docMapper.selectBacklinkSourcesForTargets(batch);
+            if (rows == null || rows.isEmpty()) continue;
+            for (DocMapper.BacklinkSourceRow row : rows) {
+                if (row == null || row.targetDocId() == null || row.id() == null) continue;
+                if (visible != null && !visible.test(row.kbId(), row.authorId())) continue;
+                if (!seenPerTarget.computeIfAbsent(row.targetDocId(), ignored -> new HashSet<>()).add(row.id())) {
+                    continue;
+                }
+                DocEntity snippetEntity = new DocEntity();
+                snippetEntity.setId(row.id());
+                snippetEntity.setTitle(row.title());
+                snippetEntity.setBlocksJson(row.blocksJson());
+                snippetEntity.setContentMarkdown(row.contentMarkdown());
+                result.computeIfAbsent(row.targetDocId(), ignored -> new ArrayList<>())
+                        .add(new BacklinkDto("doc", row.id(), snippetOf(snippetEntity)));
+            }
+        }
+        return result;
     }
 
     /** 仅查询未删除文档的当前版本，供高频心跳判断是否需要读取正文。 */

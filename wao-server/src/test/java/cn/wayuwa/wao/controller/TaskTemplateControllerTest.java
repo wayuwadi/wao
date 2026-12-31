@@ -31,7 +31,8 @@ class TaskTemplateControllerTest {
         var content = new TaskTemplateRequest("名称", "任务", "说明", List.of());
         when(templates.list("m1")).thenReturn(List.of(new TaskTemplateService.Template("id", content)));
         mvc.perform(get("/api/task-templates"))
-                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "private, no-store"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-cache, private"))
+                .andExpect(header().exists("ETag"))
                 .andExpect(jsonPath("$.data[0].content.title").value("任务"));
         verify(templates).list("m1");
     }

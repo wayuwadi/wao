@@ -72,5 +72,10 @@ public final class ImagePreviewCache {
             return new Key("chat:" + roomId + ":" + seq + ":" + idx, null, mediaType, byteSize,
                     null, null, null, null, null);
         }
+
+        public static Key digitalAsset(String assetId, String contentHash) {
+            return new Key("digital:" + assetId, contentHash, null, null,
+                    null, null, null, null, null);
+        }
     }
 }

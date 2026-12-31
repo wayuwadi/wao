@@ -15,6 +15,10 @@ import cn.wayuwa.wao.dto.ReorderKbsRequest;
 import cn.wayuwa.wao.service.KnowledgeService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -39,8 +43,20 @@ public class KbController {
     }
 
     @GetMapping
-    public ApiResponse<List<KbDto>> list() {
-        return ApiResponse.ok(knowledge.listKbs());
+    public ResponseEntity<ApiResponse<List<KbDto>>> list(HttpServletRequest http) {
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = http == null ? null : http.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = knowledge.kbsEtag();
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        List<KbDto> kbs = knowledge.listKbs();
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(kbs));
     }
 
     /** 保存当前登录成员的知识库左侧列表显示顺序（按成员独立持久化）。 */

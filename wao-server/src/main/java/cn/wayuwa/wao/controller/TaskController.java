@@ -1,5 +1,6 @@
 package cn.wayuwa.wao.controller;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 import cn.wayuwa.wao.common.ApiResponse;
@@ -13,6 +14,10 @@ import cn.wayuwa.wao.dto.TaskSourceMessageDto;
 import cn.wayuwa.wao.service.ConversationConversionService;
 import cn.wayuwa.wao.service.TaskService;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -21,6 +26,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -43,8 +49,31 @@ public class TaskController {
     }
 
     @GetMapping
-    public ApiResponse<List<TaskDto>> list(HttpServletRequest http) {
-        return ApiResponse.ok(taskService.list(currentMember.idOr(http, "wg")));
+    public ResponseEntity<ApiResponse<List<TaskDto>>> list(
+            @RequestParam(required = false) String updatedAfter,
+            @RequestParam(defaultValue = "true") boolean includeCompleted,
+            HttpServletRequest http) {
+        String memberId = currentMember.idOr(http, "wg");
+        LocalDateTime updatedAfterTime = HttpMediaHeaders.parseIsoLocalDateTime(updatedAfter, "updatedAfter");
+        String updatedAfterKey = updatedAfter == null ? "" : updatedAfter.trim();
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = http.getHeader(HttpHeaders.IF_NONE_MATCH);
+        if (ifNoneMatch != null && !ifNoneMatch.isBlank()) {
+            String preEtag = taskService.listEtag(memberId, includeCompleted, updatedAfterTime, updatedAfterKey);
+            if (preEtag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, preEtag)) {
+                return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                        .cacheControl(cacheControl)
+                        .eTag(preEtag)
+                        .build();
+            }
+        }
+        List<TaskDto> tasks = includeCompleted && updatedAfterTime == null
+                ? taskService.list(memberId)
+                : taskService.list(memberId, includeCompleted, updatedAfterTime);
+        String etag = taskService.listEtag(memberId, includeCompleted, updatedAfterTime, updatedAfterKey);
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(tasks));
     }
 
     @GetMapping("/{id}")

@@ -8,6 +8,8 @@ import cn.wayuwa.wao.dto.ReferenceImageDto;
 import cn.wayuwa.wao.service.ReferenceImageService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -43,9 +45,32 @@ public class ReferenceImageController {
 
     @GetMapping("/{id}/raw")
     public ResponseEntity<byte[]> raw(@PathVariable String id, HttpServletRequest request) {
-        var content = images.raw(currentMember.id(request), id);
-        return ResponseEntity.ok().contentType(MediaType.parseMediaType(content.contentType()))
-                .cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")
+        String memberId = currentMember.id(request);
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String hash = images.rawHash(memberId, id);
+        String etag = hash == null || hash.isBlank() ? null : HttpMediaHeaders.quotedEtag("ref-" + hash);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .build();
+        }
+        var content = images.raw(memberId, id);
+        String resolvedEtag = etag != null ? etag : HttpMediaHeaders.strongEtagFromBytes(content.bytes());
+        if (etag == null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, resolvedEtag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(resolvedEtag)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(content.contentType()))
+                .cacheControl(cacheControl)
+                .eTag(resolvedEtag)
+                .header("X-Content-Type-Options", "nosniff")
                 .body(content.bytes());
     }
 }

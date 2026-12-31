@@ -260,11 +260,13 @@ class KnowledgeServiceTest {
         DocEntity archived = doc("d-old", "k1", "f1");
         archived.setArchivedAt(LocalDateTime.of(2026, 9, 3, 10, 0));
         when(kbMapper.selectById("k1")).thenReturn(knowledgeBase);
-        when(docMapper.selectList(any())).thenReturn(List.of(archived), List.of(archived));
+        when(docMapper.selectList(any())).thenReturn(List.of(archived));
+        when(docMapper.selectBacklinkSourcesForTargets(List.of("d-old"))).thenReturn(List.of());
 
         assertThat(service.listArchivedDocs("k1")).extracting(DocDto::id).containsExactly("d-old");
         verify(kbMapper).selectById("k1");
-        verify(docMapper, times(2)).selectList(any());
+        verify(docMapper, times(1)).selectList(any());
+        verify(docMapper).selectBacklinkSourcesForTargets(List.of("d-old"));
     }
 
     @Test
