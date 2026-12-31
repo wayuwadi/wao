@@ -1334,8 +1334,155 @@ pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) 
     Ok(true)
 }
 
+pub(super) fn is_legacy_asset_path(path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    match parts.as_slice() {
+        ["", "api", "images", id, "raw"] => valid_media_id(id),
+        ["", "api", "files", id, "download"] => valid_media_id(id),
+        _ => false,
+    }
+}
+
+fn ensure_asset_refs_backfilled(db: &Connection) -> bool {
+    let done = db
+        .query_row("SELECT v FROM settings WHERE id='asset_refs_v1'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+        .ok()
+        .flatten();
+    if done.as_deref() == Some("1") {
+        return true;
+    }
+    let has_table = db
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='asset_refs'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .is_some();
+    if !has_table {
+        return false;
+    }
+    let is_ro: i64 = db
+        .query_row("PRAGMA query_only", [], |r| r.get(0))
+        .unwrap_or(0);
+    if is_ro != 0 {
+        return false;
+    }
+    let backfill = (|| -> Result<()> {
+        db.execute_batch("BEGIN IMMEDIATE;")?;
+        let res = (|| -> Result<()> {
+            let mut stmt = db.prepare(
+                "SELECT id, payload FROM records WHERE instr(payload, '\"files\":[{') > 0",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut insert = db.prepare(
+                "INSERT OR REPLACE INTO asset_refs (path, record_id, hash) VALUES (?,?,?)",
+            )?;
+            while let Some(row) = rows.next()? {
+                let record_id: String = row.get(0)?;
+                let raw: String = row.get(1)?;
+                let Ok(item) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                if item["deleted"] == true {
+                    continue;
+                }
+                if let Some(files) = item["files"].as_array() {
+                    for f in files {
+                        if let (Some(p), Some(h)) = (f["path"].as_str(), f["hash"].as_str()) {
+                            if !p.is_empty() && !h.is_empty() {
+                                insert.execute(params![p, &record_id, h])?;
+                            }
+                        }
+                    }
+                }
+            }
+            drop(insert);
+            drop(rows);
+            drop(stmt);
+            db.execute(
+                "INSERT OR REPLACE INTO settings VALUES ('asset_refs_v1', '1')",
+                [],
+            )?;
+            Ok(())
+        })();
+        if res.is_ok() {
+            db.execute_batch("COMMIT;")?;
+        } else {
+            let _ = db.execute_batch("ROLLBACK;");
+        }
+        res
+    })();
+    backfill.is_ok()
+}
+
+fn build_asset_reply(db: &Connection, id: &str) -> Result<Reply> {
+    let bytes: Vec<u8> = db.query_row("SELECT data FROM assets WHERE hash=?", [id], |r| r.get(0))?;
+    if hash(&bytes) != id {
+        return Err("附件校验失败".into());
+    }
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(&[255, 216, 255]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else {
+        "application/octet-stream"
+    };
+    Ok(Response::builder()
+        .header("Content-Type", mime)
+        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(bytes)?)
+}
+
 // Resolve cached attachments only via a currently readable record, never by bare hash.
+// Fast-exits when the `assets` table is empty and uses the indexed `asset_refs` table
+// to avoid full-table SQLCipher decryption scans of multi-GB `records` tables.
 fn cached_asset(db: &Connection, path: &str) -> Result<Option<Reply>> {
+    if !is_legacy_asset_path(path) {
+        return Ok(None);
+    }
+    let has_any_asset = db
+        .query_row("SELECT 1 FROM assets LIMIT 1", [], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if !has_any_asset {
+        return Ok(None);
+    }
+    if ensure_asset_refs_backfilled(db) {
+        let mut stmt = db.prepare(
+            "SELECT r.payload, a.hash FROM asset_refs a \
+             JOIN records r ON r.id = a.record_id \
+             WHERE a.path = ? AND (r.deadline = 0 OR r.deadline > ?)",
+        )?;
+        let mut rows = stmt.query(params![path, now()])?;
+        while let Some(row) = rows.next()? {
+            let item: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            if item["deleted"] == true {
+                continue;
+            }
+            let expected_hash: String = row.get(1)?;
+            let matched = item["files"]
+                .as_array()
+                .and_then(|files| files.iter().find(|f| f["path"] == path))
+                .and_then(|f| f["hash"].as_str())
+                .filter(|h| *h == expected_hash);
+            if let Some(id) = matched {
+                return Ok(Some(build_asset_reply(db, id)?));
+            }
+        }
+        return Ok(None);
+    }
     let mut stmt = db.prepare(
         "SELECT payload FROM records WHERE (deadline=0 OR deadline>?) AND instr(payload,?)>0",
     )?;
@@ -1352,30 +1499,7 @@ fn cached_asset(db: &Connection, path: &str) -> Result<Option<Reply>> {
         else {
             continue;
         };
-        let bytes: Vec<u8> =
-            db.query_row("SELECT data FROM assets WHERE hash=?", [id], |r| r.get(0))?;
-        if hash(&bytes) != id {
-            return Err("附件校验失败".into());
-        }
-        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            "image/png"
-        } else if bytes.starts_with(&[255, 216, 255]) {
-            "image/jpeg"
-        } else if bytes.starts_with(b"GIF8") {
-            "image/gif"
-        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-            "image/webp"
-        } else {
-            "application/octet-stream"
-        };
-        return Ok(Some(
-            Response::builder()
-                .header("Content-Type", mime)
-                .header("Content-Security-Policy", "default-src 'none'; sandbox")
-                .header("Cache-Control", "no-store")
-                .header("X-Content-Type-Options", "nosniff")
-                .body(bytes)?,
-        ));
+        return Ok(Some(build_asset_reply(db, id)?));
     }
     Ok(None)
 }
@@ -1476,8 +1600,7 @@ fn forward_request(
             Duration::from_millis(1500),
         );
     }
-    let is_legacy_asset_get = method_is_get
-        && (dest.path().starts_with("/api/images/") || dest.path().starts_with("/api/files/"));
+    let is_legacy_asset_get = method_is_get && is_legacy_asset_path(dest.path());
     let media_hit = if media_cache_key.is_some() || is_legacy_asset_get {
         let guard = state.lock_vault().map_err(|_| "工作区锁定")?;
         // Re-verify quick-note window ownership under the vault lock before reading offline bytes.
@@ -1621,8 +1744,7 @@ fn forward_request(
     remote = remote
         .header("X-WAO-Client-Version", app.package_info().version.to_string())
         .header("X-WAO-Client-Platform", client_platform());
-    let asset = method_is_get
-        && (asset_path.starts_with("/api/images/") || asset_path.starts_with("/api/files/"));
+    let asset = method_is_get && is_legacy_asset_path(&asset_path);
     if asset_path.starts_with("/api/materials/files") || asset_path.starts_with("/api/files/") {
         remote = remote.timeout(Duration::from_secs(300));
     } else if (method_is_get || method_is_head) && chat_file_path(&asset_path) {
@@ -2878,5 +3000,79 @@ mod chat_file_tests {
             peak.load(Ordering::Acquire),
             max_workers
         );
+    }
+
+    #[test]
+    fn legacy_asset_path_matches_only_exact_raw_and_download() {
+        assert!(super::is_legacy_asset_path("/api/images/abc123/raw"));
+        assert!(super::is_legacy_asset_path("/api/files/file_01-a/download"));
+        assert!(!super::is_legacy_asset_path("/api/images/abc123/preview"));
+        assert!(!super::is_legacy_asset_path("/api/images/abc123/raw?w=100"));
+        assert!(!super::is_legacy_asset_path("/api/images/../raw"));
+        assert!(!super::is_legacy_asset_path("/api/files/abc123/meta"));
+        assert!(!super::is_legacy_asset_path("/api/images"));
+    }
+
+    #[test]
+    fn cached_asset_fast_exits_when_empty_and_backfills_asset_refs_once() {
+        use rusqlite::{params, Connection};
+        use serde_json::json;
+
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE records(id TEXT PRIMARY KEY, payload TEXT NOT NULL, deadline INTEGER NOT NULL);
+             CREATE TABLE settings(id TEXT PRIMARY KEY, v TEXT NOT NULL);
+             CREATE TABLE assets(hash TEXT PRIMARY KEY, data BLOB NOT NULL);
+             CREATE TABLE asset_refs(path TEXT NOT NULL, record_id TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(path, record_id));",
+        )
+        .unwrap();
+
+        let png = b"\x89PNG\r\n\x1a\nfake-image".to_vec();
+        let digest = super::hash(&png);
+        let path = "/api/images/img1/raw";
+        let payload = json!({
+            "key": "rec1",
+            "deleted": false,
+            "files": [{ "name": "a.png", "hash": digest, "path": path }]
+        })
+        .to_string();
+        db.execute(
+            "INSERT INTO records VALUES (?,?,0)",
+            params!["rec1", payload],
+        )
+        .unwrap();
+
+        // Empty assets table fast-exits without backfilling or scanning records.
+        assert!(super::cached_asset(&db, path).unwrap().is_none());
+        let flag_before: Option<String> = db
+            .query_row("SELECT v FROM settings WHERE id='asset_refs_v1'", [], |r| {
+                r.get(0)
+            })
+            .ok();
+        assert!(flag_before.is_none());
+
+        // Once assets exist, backfill populates asset_refs and sets marker once.
+        db.execute("INSERT INTO assets VALUES (?,?)", params![&digest, &png])
+            .unwrap();
+        let hit = super::cached_asset(&db, path).unwrap().expect("should hit");
+        assert_eq!(
+            hit.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(hit.body(), &png);
+        let flag_after: String = db
+            .query_row("SELECT v FROM settings WHERE id='asset_refs_v1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(flag_after, "1");
+        let ref_count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM asset_refs WHERE path=? AND record_id='rec1'",
+                [path],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ref_count, 1);
     }
 }

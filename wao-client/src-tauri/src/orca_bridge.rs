@@ -272,12 +272,14 @@ pub(crate) fn run_orca_command(
                 return Err(RunError::Timeout);
             }
             Ok(None) => {
-                let delay_ms = if poll_step < 5 {
+                let delay_ms = if poll_step < 4 {
                     5
-                } else if poll_step < 15 {
-                    10
+                } else if poll_step < 10 {
+                    15
+                } else if poll_step < 20 {
+                    40
                 } else {
-                    20
+                    80
                 };
                 poll_step = poll_step.saturating_add(1);
                 thread::sleep(Duration::from_millis(delay_ms));

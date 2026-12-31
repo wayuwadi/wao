@@ -2,11 +2,13 @@
 import { describe, expect, it, vi } from "vitest";
 import axios from "../../../wao-web/node_modules/axios/index.js";
 import { createLocalStore } from "./localStore";
+import { references } from "./attachments";
 import {
   acknowledge,
   cascadeAliasesInRows,
   clone,
   create,
+  dehydrateCleanRow,
   EMPTY_DRAWIO_SCENE,
   outgoing,
   reconcile,
@@ -1903,5 +1905,191 @@ describe("transport localFirst", () => {
     expect(previewDoc!.bodyLoaded).toBe(false);
     expect(previewDoc!.content).toBeUndefined();
     expect(network).not.toHaveBeenCalled();
+  });
+
+  it("瘦身草图/归档目录列表、按需水合延迟正文/写前水合、searchDocs 叠加脏改与在线 GET 单飞去重", async () => {
+    const { host } = makeHost(true);
+    const fullDoc: Row = {
+      key: "doc-key-1",
+      deadline: 0,
+      files: [{ name: "a.png", hash: "h1", path: "/api/images/img1/raw" }],
+      value: {
+        id: "doc-def-1",
+        kind: "doc",
+        title: "延迟文档",
+        body: "完整正文 /api/images/inline2/raw",
+        parent: "kb-1",
+        folder: "f1",
+        shared: false,
+        version: "2:false:f1",
+        rich: { version: 1, document: { type: "doc", content: [] }, markdown: "完整正文 /api/images/inline2/raw" },
+      },
+      base: {
+        id: "doc-def-1",
+        kind: "doc",
+        title: "延迟文档",
+        body: "完整正文 /api/images/inline2/raw",
+        parent: "kb-1",
+        folder: "f1",
+        shared: false,
+        version: "2:false:f1",
+        rich: { version: 1, document: null, markdown: "完整正文 /api/images/inline2/raw" },
+      },
+      web: {
+        id: "doc-def-1",
+        rev: 2,
+        archived: false,
+        content: { version: 1, document: null, markdown: "完整正文 /api/images/inline2/raw" },
+        blocks: [{ p: "完整正文" }],
+      },
+    };
+    const fullDrawing: Row = {
+      key: "drw-key-1",
+      deadline: 0,
+      files: [],
+      value: {
+        id: "drw-def-1",
+        kind: "drawing",
+        title: "延迟画板",
+        body: EMPTY_DRAWIO_SCENE,
+        engine: "drawio",
+        shared: false,
+        version: "3:false:",
+      },
+      base: {
+        id: "drw-def-1",
+        kind: "drawing",
+        title: "延迟画板",
+        body: EMPTY_DRAWIO_SCENE,
+        engine: "drawio",
+        shared: false,
+        version: "3:false:",
+      },
+      web: { id: "drw-def-1", engine: "drawio", revision: 3, sceneJson: EMPTY_DRAWIO_SCENE },
+    };
+    const archivedDoc: Row = {
+      key: "doc-arch-1",
+      deadline: 0,
+      files: [],
+      value: {
+        id: "doc-arch",
+        kind: "doc",
+        title: "归档文档",
+        body: "不应出现在 catalog",
+        parent: "kb-1",
+        folder: "f1",
+        shared: false,
+        version: "1:false:f1",
+        rich: { version: 1, document: { type: "doc", content: [] }, markdown: "不应出现在 catalog" },
+      },
+      web: { id: "doc-arch", rev: 1, archived: true },
+    };
+    const dirtyNote: Row = {
+      key: "note-dirty",
+      deadline: 0,
+      dirty: true,
+      files: [],
+      value: {
+        id: "note-local",
+        kind: "note",
+        title: "脏改小记",
+        body: "最新本地修改",
+        shared: false,
+      },
+      web: { id: "note-local", rev: 1 },
+    };
+
+    const slimDoc = dehydrateCleanRow(fullDoc);
+    const slimDrawing = dehydrateCleanRow(fullDrawing);
+    expect(slimDoc.bodyDeferred).toBe(true);
+    expect(slimDrawing.bodyDeferred).toBe(true);
+    expect(references(slimDoc)).toEqual(["/api/images/inline2/raw"]);
+
+    const disk = new Map<string, Row>([
+      [fullDoc.key, clone(fullDoc)],
+      [fullDrawing.key, clone(fullDrawing)],
+    ]);
+    const replaceSpy = vi.fn((hydrated: Row) => {
+      const idx = host.rows.findIndex((r) => r.key === hydrated.key);
+      if (idx >= 0) host.rows[idx] = hydrated;
+    });
+    host.rows.push(slimDoc, slimDrawing, archivedDoc, dirtyNote);
+    host.hydrateRow = vi.fn(async (key: string) => (disk.has(key) ? clone(disk.get(key)!) : null));
+    host.replaceHydratedRow = replaceSpy;
+    host.readSearchDocs = vi.fn(async () => [
+      { id: "doc-def-1", title: "延迟文档", content: { version: 1, document: null, markdown: "全文索引" }, bodyLoaded: true, detailLoaded: false },
+      { id: "doc-arch", title: "归档文档", content: { version: 1, document: null, markdown: "旧归档" }, bodyLoaded: true, detailLoaded: false },
+    ]);
+
+    let onlineCalls = 0;
+    const network = vi.fn(async (config: any) => {
+      onlineCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return {
+        data: { code: 0, message: "success", data: { call: onlineCalls, url: config.url } },
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config,
+      };
+    });
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    // 1. /api/drawings 列表剔除 sceneJson
+    const drawingsList = await http.get("/api/drawings");
+    expect(drawingsList.data.data[0].id).toBe("drw-def-1");
+    expect(drawingsList.data.data[0].sceneJson).toBeUndefined();
+    expect(drawingsList.data.data[0].engine).toBe("drawio");
+
+    // 2. /api/docs/:id 与 /api/drawings/:id 按需水合，不污染 host.rows
+    const singleDoc = await http.get("/api/docs/doc-def-1");
+    expect(singleDoc.data.data.bodyLoaded).toBe(true);
+    expect(singleDoc.data.data.content.markdown).toBe("完整正文 /api/images/inline2/raw");
+    expect(host.rows.find((r) => r.key === "doc-key-1")?.bodyDeferred).toBe(true);
+
+    const singleDrw = await http.get("/api/drawings/drw-def-1");
+    expect(singleDrw.data.data.sceneJson).toBe(EMPTY_DRAWIO_SCENE);
+    expect(host.rows.find((r) => r.key === "drw-key-1")?.bodyDeferred).toBe(true);
+
+    // 3. 离线回退 /api/docs/archived?kbId=kb-1&catalog=true 剥离 content/blocks
+    host.offline = true;
+    const archRes = await http.get("/api/docs/archived?kbId=kb-1&catalog=true");
+    host.offline = false;
+    expect(archRes.data.data).toHaveLength(1);
+    expect(archRes.data.data[0].bodyLoaded).toBe(false);
+    expect(archRes.data.data[0].content).toBeUndefined();
+
+    // 4. /api/docs 全局搜索调用 readSearchDocs 并叠加本地脏改、剔除已归档
+    const searchRes = await http.get("/api/docs");
+    const ids = searchRes.data.data.map((d: any) => d.id);
+    expect(ids).toContain("doc-def-1");
+    expect(ids).toContain("note-local");
+    expect(ids).not.toContain("doc-arch");
+    expect(searchRes.data.data.find((d: any) => d.id === "note-local").content.markdown).toBe("最新本地修改");
+
+    // 5. 写前水合：PATCH 文档 / PUT 画板 / 复制画板不会丢失正文/画布
+    await http.patch("/api/docs/doc-def-1", { title: "延迟文档-已改", expectedRev: 2 });
+    expect(replaceSpy).toHaveBeenCalled();
+    expect(host.rows.find((r) => r.key === "doc-key-1")?.value.body).toBe("完整正文 /api/images/inline2/raw");
+
+    await http.put("/api/drawings/drw-def-1", { title: "延迟画板-改名", revision: 3 });
+    expect(host.rows.find((r) => r.key === "drw-key-1")?.value.body).toBe(EMPTY_DRAWIO_SCENE);
+
+    // 6. 并发在线 GET 单飞去重且克隆返回体；bypass header 与 AbortSignal 绕过去重
+    const [r1, r2] = await Promise.all([
+      http.get("/api/conversations"),
+      http.get("/api/conversations"),
+    ]);
+    expect(onlineCalls).toBe(1);
+    r1.data.data.mutated = true;
+    expect(r2.data.data.mutated).toBeUndefined();
+
+    const controller = new AbortController();
+    await Promise.all([
+      http.get("/api/conversations", { headers: { "X-WAO-Bypass-Local-Cache": "1" } }),
+      http.get("/api/conversations", { signal: controller.signal }),
+    ]);
+    expect(onlineCalls).toBe(3);
   });
 });

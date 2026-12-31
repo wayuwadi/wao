@@ -20,7 +20,8 @@ pub(super) const MAX_JSON_FILE_BYTES: u64 = 5 * 1024 * 1024;
 pub(super) const EVENT_CANDIDATE: &str = "wetype-voice-candidate";
 
 const DEFAULT_TITLE: &str = "未命名录音";
-const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const WATCH_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(3000);
+const WATCH_ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const WATCH_DEBOUNCE_DURATION: Duration = Duration::from_millis(1000);
 const STATE_DIR_NAME: &str = "wetype-voice-sync";
 
@@ -645,33 +646,43 @@ impl WeTypeVoiceSyncState {
         }
     }
 
-    fn poll_tick(&self, now: Instant) -> Vec<VoiceCandidateEvent> {
+    fn poll_tick(&self, now: Instant) -> (Vec<VoiceCandidateEvent>, bool) {
         let Ok(mut guard) = self.runtime.lock() else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let WatcherRuntime {
             active,
             voice_id_paths,
         } = &mut *guard;
         let Some(watch) = active.as_mut() else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
-        watch.poll_once(now, WATCH_DEBOUNCE_DURATION, MAX_JSON_FILE_BYTES, voice_id_paths)
+        let events = watch.poll_once(now, WATCH_DEBOUNCE_DURATION, MAX_JSON_FILE_BYTES, voice_id_paths);
+        let has_pending_debounce = !watch.debouncing.is_empty();
+        (events, has_pending_debounce)
     }
 }
 
 pub(super) fn start_watcher(app: AppHandle) {
     let _ = thread::Builder::new()
         .name("wao-wetype-voice-watch".into())
-        .spawn(move || loop {
-            thread::sleep(WATCH_POLL_INTERVAL);
-            let events = app
-                .state::<WeTypeVoiceSyncState>()
-                .poll_tick(Instant::now());
-            if !events.is_empty() {
-                if let Some(main) = app.get_webview_window("main") {
-                    for event in events {
-                        let _ = main.emit(EVENT_CANDIDATE, event);
+        .spawn(move || {
+            let mut sleep_interval = WATCH_IDLE_POLL_INTERVAL;
+            loop {
+                thread::sleep(sleep_interval);
+                let (events, has_pending_debounce) = app
+                    .state::<WeTypeVoiceSyncState>()
+                    .poll_tick(Instant::now());
+                sleep_interval = if has_pending_debounce {
+                    WATCH_ACTIVE_POLL_INTERVAL
+                } else {
+                    WATCH_IDLE_POLL_INTERVAL
+                };
+                if !events.is_empty() {
+                    if let Some(main) = app.get_webview_window("main") {
+                        for event in events {
+                            let _ = main.emit(EVENT_CANDIDATE, event);
+                        }
                     }
                 }
             }

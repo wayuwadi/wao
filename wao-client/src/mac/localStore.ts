@@ -308,6 +308,19 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
     return entry === undefined ? undefined : deepCopy(entry.payload as T);
   }
 
+  function getUpdatedAt(key: string): number | undefined {
+    return cache.get(key)?.updatedAt;
+  }
+
+  function sameCachedPayload(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    try {
+      return JSON.stringify(a) === JSON.stringify(b);
+    } catch {
+      return false;
+    }
+  }
+
   async function set(key: string, payload: unknown, updatedAt = seconds()) {
     const copy = deepCopy(payload);
     cache.set(key, { payload: copy, updatedAt });
@@ -324,6 +337,29 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
       return { key: entry.key, payload: copy, updatedAt };
     });
     await bridge.putCache(batch);
+  }
+
+  async function setManyIfChanged(
+    entries: Array<{ key: string; payload: unknown; updatedAt?: number }>,
+  ): Promise<number> {
+    if (!entries.length) return 0;
+    const now = seconds();
+    const changed: Array<{ key: string; payload: unknown; updatedAt: number }> = [];
+    for (const entry of entries) {
+      const updatedAt = entry.updatedAt ?? now;
+      const existing = cache.get(entry.key);
+      if (existing && sameCachedPayload(existing.payload, entry.payload)) {
+        existing.updatedAt = updatedAt;
+        continue;
+      }
+      const copy = deepCopy(entry.payload);
+      cache.set(entry.key, { payload: copy, updatedAt });
+      changed.push({ key: entry.key, payload: copy, updatedAt });
+    }
+    if (changed.length) {
+      await bridge.putCache(changed);
+    }
+    return changed.length;
   }
 
   async function remove(keys: string[]) {
@@ -1323,8 +1359,10 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
     reset,
     has,
     get,
+    getUpdatedAt,
     set,
     setMany,
+    setManyIfChanged,
     remove,
     enqueue,
     removeOutbox,

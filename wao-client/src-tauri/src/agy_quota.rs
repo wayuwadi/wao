@@ -22,9 +22,17 @@ const MAX_BUCKETS_PER_GROUP: usize = 6;
 const MAX_EPOCH_SECONDS: i64 = 253_402_300_799;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 const REPORT_TIMEOUT: Duration = Duration::from_secs(15);
-const POLL_INTERVAL: Duration = Duration::from_secs(15);
+const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const SYNC_INTERVAL: Duration = Duration::from_secs(300);
-const RETRY_INTERVAL: Duration = Duration::from_secs(60);
+const RETRY_BACKOFF_SECS: &[u64] = &[60, 180, 600];
+
+pub(crate) fn retry_backoff_for_failures(consecutive_failures: u32) -> Duration {
+    if consecutive_failures == 0 {
+        return Duration::ZERO;
+    }
+    let idx = (consecutive_failures as usize - 1).min(RETRY_BACKOFF_SECS.len() - 1);
+    Duration::from_secs(RETRY_BACKOFF_SECS[idx])
+}
 
 const ALLOWED_ENV: &[&str] = &[
     "HOME",
@@ -626,8 +634,10 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
         let mut last_cookies: Option<Arc<reqwest::cookie::Jar>> = None;
         let mut last_success: Option<Instant> = None;
         let mut last_attempt: Option<Instant> = None;
+        let mut local_failures: u32 = 0;
         let mut last_remote_success: Option<Instant> = None;
         let mut last_remote_attempt: Option<Instant> = None;
+        let mut remote_failures: u32 = 0;
         let mut forbidden_for_session = false;
 
         loop {
@@ -640,8 +650,10 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
                     last_cookies = Some(session.cookies.clone());
                     last_success = None;
                     last_attempt = None;
+                    local_failures = 0;
                     last_remote_success = None;
                     last_remote_attempt = None;
+                    remote_failures = 0;
                     forbidden_for_session = false;
                 }
 
@@ -650,8 +662,9 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
                 if !skip {
                     let due_success = last_success
                         .is_none_or(|prev| prev.elapsed() >= SYNC_INTERVAL);
+                    let local_retry_wait = retry_backoff_for_failures(local_failures);
                     let due_retry = last_attempt
-                        .is_none_or(|prev| prev.elapsed() >= RETRY_INTERVAL);
+                        .is_none_or(|prev| prev.elapsed() >= local_retry_wait);
                     if due_success && due_retry {
                         last_attempt = Some(Instant::now());
                         if resolve_executable(&home).is_some() {
@@ -659,6 +672,8 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
                                 Ok(data) => {
                                     last_success = Some(Instant::now());
                                     last_remote_success = last_success;
+                                    local_failures = 0;
+                                    remote_failures = 0;
                                     if let Some(groups) = data.get("groups").and_then(Value::as_array) {
                                         if let Some(snap) = extract_tray_snapshot_from_groups(
                                             groups,
@@ -673,8 +688,12 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
                                 Err(ReportError::Forbidden) => {
                                     forbidden_for_session = true;
                                 }
-                                Err(ReportError::Unauthorized | ReportError::Failed(_)) => {}
+                                Err(ReportError::Unauthorized | ReportError::Failed(_)) => {
+                                    local_failures = local_failures.saturating_add(1);
+                                }
                             }
+                        } else {
+                            local_failures = local_failures.saturating_add(1);
                         }
                     }
                 }
@@ -682,18 +701,22 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
                 if !updated_from_local {
                     let due_remote_success = last_remote_success
                         .is_none_or(|prev| prev.elapsed() >= SYNC_INTERVAL);
+                    let remote_retry_wait = retry_backoff_for_failures(remote_failures);
                     let due_remote_retry = last_remote_attempt
-                        .is_none_or(|prev| prev.elapsed() >= RETRY_INTERVAL);
+                        .is_none_or(|prev| prev.elapsed() >= remote_retry_wait);
                     if due_remote_success && due_remote_retry {
                         last_remote_attempt = Some(Instant::now());
                         if let Ok(accounts) = fetch_remote_accounts(&session.client) {
                             last_remote_success = Some(Instant::now());
+                            remote_failures = 0;
                             let snap = extract_tray_snapshot_from_accounts(
                                 &accounts,
                                 current_epoch_secs(),
                             )
                             .unwrap_or_default();
                             update_tray_snapshot(&app, snap);
+                        } else {
+                            remote_failures = remote_failures.saturating_add(1);
                         }
                     }
                 }
@@ -701,8 +724,10 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
                 last_cookies = None;
                 last_success = None;
                 last_attempt = None;
+                local_failures = 0;
                 last_remote_success = None;
                 last_remote_attempt = None;
+                remote_failures = 0;
                 forbidden_for_session = false;
                 mark_tray_snapshot_offline(&app);
             }
@@ -881,5 +906,14 @@ mod tests {
         assert!(offline_snap.offline);
         assert_eq!(offline_snap.weekly_remaining_percent, Some(88));
         assert_eq!(offline_snap.five_hour_remaining_percent, Some(79));
+    }
+
+    #[test]
+    fn retry_backoff_progresses_exponentially_and_caps() {
+        assert_eq!(retry_backoff_for_failures(0), Duration::ZERO);
+        assert_eq!(retry_backoff_for_failures(1), Duration::from_secs(60));
+        assert_eq!(retry_backoff_for_failures(2), Duration::from_secs(180));
+        assert_eq!(retry_backoff_for_failures(3), Duration::from_secs(600));
+        assert_eq!(retry_backoff_for_failures(8), Duration::from_secs(600));
     }
 }
