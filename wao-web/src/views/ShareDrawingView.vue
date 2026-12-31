@@ -9,6 +9,9 @@ import {
   parseDrawioEnvelope,
   svgToSafeDataUri,
 } from '@/utils/drawioScene'
+import { copyToClipboard } from '@/utils/clipboard'
+import { toast } from '@/composables/toast'
+import WaoLogo from '@/components/WaoLogo.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import DrawingOverview from '@/components/drawings/DrawingOverview.vue'
 
@@ -17,15 +20,18 @@ const SharedDrawingCanvas = defineAsyncComponent(loadCanvas)
 const props = defineProps<{ standalone?: boolean }>()
 const route = props.standalone ? undefined : useRoute()
 const fragment = ref(location.hash)
-function changeHash() { fragment.value = location.hash }
+function changeHash() {
+  fragment.value = location.hash
+}
 const token = computed(() => (route?.hash ?? fragment.value).slice(1))
 const partial = ref(false)
 let original: AbortController | undefined
 const metadata = shallowRef<SharedDrawing>()
 const scene = shallowRef<NonNullable<SharedDrawing['scene']>>()
-const isDrawioScene = computed(() =>
-  metadata.value?.engine === 'drawio' ||
-  isDrawioSceneJson(scene.value as Record<string, unknown> | undefined),
+const isDrawioScene = computed(
+  () =>
+    metadata.value?.engine === 'drawio' ||
+    isDrawioSceneJson(scene.value as Record<string, unknown> | undefined),
 )
 const excalidrawScene = computed(() =>
   !isDrawioScene.value ? (scene.value as ExcalidrawInitialDataState | undefined) : undefined,
@@ -83,16 +89,22 @@ function onDrawioPointerMove(event: PointerEvent) {
 function onDrawioPointerUp(event: PointerEvent) {
   if (!drawioDragging.value) return
   drawioDragging.value = false
-  try { (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+  try {
+    ;(event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId)
+  } catch {
+    /* ignore */
+  }
 }
 const unavailable = ref(false)
 const failed = ref(false)
+const copied = ref(false)
 const page = ref<HTMLElement>()
 const fullscreen = ref(false)
 const canFullscreen = computed(() => !!page.value && document.fullscreenEnabled)
 let request: AbortController | undefined
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
+let copyTimer: ReturnType<typeof setTimeout> | undefined
 
 function stop() {
   clearTimeout(pollTimer)
@@ -206,6 +218,18 @@ function fullscreenChanged() {
   fullscreen.value = document.fullscreenElement === page.value
 }
 
+async function copyShareLink() {
+  const ok = await copyToClipboard(window.location.href)
+  if (ok) {
+    copied.value = true
+    clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      copied.value = false
+    }, 2000)
+  }
+  toast(ok ? '画板链接已复制' : '复制失败，请手动复制', 'ri-link')
+}
+
 onMounted(() => {
   openLink()
   document.addEventListener('visibilitychange', visibilityChanged)
@@ -216,6 +240,7 @@ onMounted(() => {
 watch(token, openLink)
 onBeforeUnmount(() => {
   stop()
+  clearTimeout(copyTimer)
   document.removeEventListener('visibilitychange', visibilityChanged)
   document.removeEventListener('fullscreenchange', fullscreenChanged)
   window.removeEventListener('hashchange', changeHash)
@@ -224,94 +249,186 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main ref="page" class="share-drawing-page">
-    <header v-if="metadata" class="share-drawing-header">
+  <main ref="page" class="share-drawing-page" :class="{ 'is-fullscreen': fullscreen }">
+    <header class="share-drawing-header">
       <div class="share-drawing-title">
-        <h1>{{ metadata.title }}</h1>
-        <p>只读 · 更新于 {{ new Date(metadata.updatedAt).toLocaleString() }}{{ partial ? ' · 正在加载原图' : '' }}</p>
+        <WaoLogo wordmark />
+        <span class="share-type-badge">画板分享</span>
+        <template v-if="metadata">
+          <h1 class="share-drawing-heading">{{ metadata.title }}</h1>
+          <span class="share-meta-tag">
+            只读 · 更新于 {{ new Date(metadata.updatedAt).toLocaleString() }}{{ partial ? ' · 正在加载原图' : '' }}
+          </span>
+        </template>
       </div>
-      <div class="share-drawing-actions">
+      <div v-if="metadata" class="share-drawing-actions">
         <div v-if="isDrawioScene && drawioPreviewUrl" class="share-zoom-bar" role="group" aria-label="缩放预览">
-          <button type="button" class="share-zoom-btn" aria-label="缩小" :disabled="drawioZoom <= 0.5" @click="stepDrawioZoom(-0.25)">
+          <button
+            type="button"
+            class="share-zoom-btn"
+            aria-label="缩小"
+            :disabled="drawioZoom <= 0.5"
+            @click="stepDrawioZoom(-0.25)"
+          >
             <i class="ri-subtract-line" aria-hidden="true" />
           </button>
           <button type="button" class="share-zoom-reset" title="恢复 100%" @click="resetDrawioView">
             {{ Math.round(drawioZoom * 100) }}%
           </button>
-          <button type="button" class="share-zoom-btn" aria-label="放大" :disabled="drawioZoom >= 5" @click="stepDrawioZoom(0.25)">
+          <button
+            type="button"
+            class="share-zoom-btn"
+            aria-label="放大"
+            :disabled="drawioZoom >= 5"
+            @click="stepDrawioZoom(0.25)"
+          >
             <i class="ri-add-line" aria-hidden="true" />
           </button>
         </div>
-        <WaoButton v-if="scene && canFullscreen" variant="ghost" @click="toggleFullscreen">
+        <WaoButton size="small" @click="copyShareLink">
+          <i :class="copied ? 'ri-check-line' : 'ri-link'" aria-hidden="true" />
+          {{ copied ? '已复制' : '复制链接' }}
+        </WaoButton>
+        <WaoButton v-if="scene && canFullscreen" variant="primary" size="small" @click="toggleFullscreen">
           {{ fullscreen ? '退出全屏' : '全屏' }}
         </WaoButton>
       </div>
     </header>
+
     <div v-if="failed" class="share-drawing-notice" role="status">
-      {{ scene ? '暂时无法同步，正在显示上次加载的版本。' : '暂时无法加载草图。' }}
-      <WaoButton variant="ghost" @click="refresh">重试</WaoButton>
+      <span>{{ scene ? '暂时无法同步，正在显示上次加载的版本。' : '暂时无法加载草图。' }}</span>
+      <WaoButton size="small" @click="refresh">重试</WaoButton>
     </div>
-    <div v-if="scene && isDrawioScene" class="share-drawing-body">
-      <div
-        v-if="drawioPreviewUrl"
-        class="share-drawio-stage"
-        :class="{ dragging: drawioDragging }"
-        aria-label="Draw.io 只读预览"
-        @wheel="onDrawioWheel"
-        @dblclick="onDrawioDoubleClick"
-        @pointerdown="onDrawioPointerDown"
-        @pointermove="onDrawioPointerMove"
-        @pointerup="onDrawioPointerUp"
-        @pointercancel="onDrawioPointerUp"
-      >
-        <div
-          class="share-drawio-viewport"
-          :style="{ transform: `translate(${drawioPan.x}px, ${drawioPan.y}px) scale(${drawioZoom})` }"
-        >
-          <img
-            class="share-drawio-img"
-            :src="drawioPreviewUrl"
-            :alt="metadata?.title || 'Draw.io 画板预览'"
-            draggable="false"
-          />
+
+    <section class="share-drawing-workspace">
+      <div class="share-drawing-card">
+        <div v-if="scene && isDrawioScene" class="share-drawing-body">
+          <div
+            v-if="drawioPreviewUrl"
+            class="share-drawio-stage"
+            :class="{ dragging: drawioDragging }"
+            aria-label="Draw.io 只读预览"
+            @wheel="onDrawioWheel"
+            @dblclick="onDrawioDoubleClick"
+            @pointerdown="onDrawioPointerDown"
+            @pointermove="onDrawioPointerMove"
+            @pointerup="onDrawioPointerUp"
+            @pointercancel="onDrawioPointerUp"
+          >
+            <div
+              class="share-drawio-viewport"
+              :style="{ transform: `translate(${drawioPan.x}px, ${drawioPan.y}px) scale(${drawioZoom})` }"
+            >
+              <img
+                class="share-drawio-img"
+                :src="drawioPreviewUrl"
+                :alt="metadata?.title || 'Draw.io 画板预览'"
+                draggable="false"
+              />
+            </div>
+          </div>
+          <div v-else class="share-drawing-state" role="status">
+            <p class="state-desc">该 Draw.io 画板暂无可展示的预览图。</p>
+          </div>
+        </div>
+
+        <div v-else-if="excalidrawScene" class="share-drawing-body">
+          <Suspense>
+            <SharedDrawingCanvas :scene="excalidrawScene" />
+            <template #fallback><DrawingOverview :scene="excalidrawScene" /></template>
+          </Suspense>
+        </div>
+
+        <div v-else-if="unavailable" class="share-drawing-state" role="status">
+          <i class="ri-link-unlink-m state-icon" aria-hidden="true" />
+          <h1 class="state-title">草图链接已失效</h1>
+          <p class="state-desc">请联系分享者获取新的链接。</p>
+          <a class="share-secondary-link" href="/">返回 WAO</a>
+        </div>
+
+        <div v-else-if="!failed" class="share-drawing-state" role="status">
+          <p class="state-desc">正在读取草图…</p>
         </div>
       </div>
-      <div v-else class="share-drawing-state" role="status">
-        <p>该 Draw.io 画板暂无可展示的预览图。</p>
-      </div>
-    </div>
-    <div v-else-if="excalidrawScene" class="share-drawing-body">
-      <Suspense>
-        <SharedDrawingCanvas :scene="excalidrawScene" />
-        <template #fallback><DrawingOverview :scene="excalidrawScene" /></template>
-      </Suspense>
-    </div>
-    <div v-else-if="unavailable" class="share-drawing-state" role="status">
-      <h1>草图链接已失效</h1>
-      <p>请联系分享者获取新的链接。</p>
-    </div>
-    <p v-else-if="!failed" class="share-drawing-state" role="status">正在读取草图…</p>
+    </section>
   </main>
 </template>
 
 <style scoped>
 .share-drawing-page {
+  box-sizing: border-box;
+  width: 100%;
   display: flex;
   flex-direction: column;
   height: 100dvh;
-  background: var(--wao-bg-page);
+  overflow-x: clip;
+  background: var(--wao-bg-sub);
   color: var(--wao-text);
 }
-.share-drawing-header, .share-drawing-notice {
+.share-drawing-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--wao-space-1);
-  padding: var(--wao-space-1) var(--wao-space-2);
+  gap: var(--wao-space-2);
+  padding: var(--wao-space-1) var(--wao-space-3);
+  background: var(--wao-bg-card);
   border-bottom: 1px solid var(--wao-line);
+  flex-wrap: wrap;
 }
-.share-drawing-title { min-width: 0; }
-.share-drawing-actions { display: inline-flex; align-items: center; gap: var(--wao-space-1); flex-shrink: 0; }
+.share-drawing-title {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  min-width: 0;
+  flex: 1 1 280px;
+  flex-wrap: wrap;
+}
+.share-drawing-title :deep(.wao-logo-symbol) {
+  width: 24px;
+  height: 24px;
+}
+.share-drawing-title :deep(.wao-logo-name) {
+  font-size: var(--wao-font-body);
+}
+.share-type-badge,
+.share-meta-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.share-drawing-heading {
+  margin: 0;
+  font-size: var(--wao-font-card-title);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--wao-text);
+  overflow-wrap: anywhere;
+}
+.share-drawing-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.share-drawing-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-2);
+  padding: var(--wao-space-1) var(--wao-space-3);
+  background: var(--wao-bg-card);
+  border-bottom: 1px solid var(--wao-line);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+}
 .share-zoom-bar {
   display: inline-flex;
   align-items: center;
@@ -323,34 +440,78 @@ onBeforeUnmount(() => {
 }
 .share-zoom-btn,
 .share-zoom-reset {
-  height: 28px;
+  height: 24px;
   border: 0;
-  border-radius: var(--wao-radius-control);
+  border-radius: var(--wao-radius-control-inner);
   background: transparent;
   color: var(--wao-text-2);
-  font: inherit;
+  font-family: inherit;
   font-size: var(--wao-font-caption);
   cursor: pointer;
 }
-.share-zoom-btn { display: inline-grid; place-items: center; width: 28px; padding: 0; }
-.share-zoom-reset { min-width: 48px; padding: 0 6px; font-variant-numeric: tabular-nums; }
+.share-zoom-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  padding: 0;
+}
+.share-zoom-reset {
+  min-width: 44px;
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
 .share-zoom-btn:hover:not(:disabled),
-.share-zoom-reset:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
-.share-zoom-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-h1 { margin: 0; font-size: var(--wao-font-title); line-height: 1.4; overflow-wrap: anywhere; }
-p { margin: 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
-.share-drawing-body { flex: 1; min-height: 0; min-width: 0; display: flex; }
+.share-zoom-reset:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.share-zoom-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.share-drawing-workspace {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  padding: var(--wao-space-2);
+  display: flex;
+}
+.share-drawing-page.is-fullscreen .share-drawing-workspace {
+  padding: 0;
+}
+.share-drawing-card {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  overflow: hidden;
+}
+.share-drawing-page.is-fullscreen .share-drawing-card {
+  border: 0;
+  border-radius: 0;
+}
+.share-drawing-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+}
 .share-drawio-stage {
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   padding: var(--wao-space-2);
-  background: var(--wao-bg-sub);
+  background: var(--wao-bg-card);
   cursor: grab;
   user-select: none;
 }
-.share-drawio-stage.dragging { cursor: grabbing; }
+.share-drawio-stage.dragging {
+  cursor: grabbing;
+}
 .share-drawio-viewport {
   width: 100%;
   height: 100%;
@@ -359,13 +520,72 @@ p { margin: 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
   transform-origin: center center;
   transition: transform 0.08s ease-out;
 }
-.share-drawio-stage.dragging .share-drawio-viewport { transition: none; }
+.share-drawio-stage.dragging .share-drawio-viewport {
+  transition: none;
+}
 .share-drawio-img {
   display: block;
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
 }
-.share-drawing-state { margin: auto; padding: var(--wao-space-2); text-align: center; }
-@media (pointer: coarse) { .share-drawing-page button { min-height: 44px; } }
+.share-drawing-state {
+  margin: auto;
+  padding: var(--wao-space-4) var(--wao-space-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wao-space-1);
+  text-align: center;
+}
+.state-icon {
+  font-size: var(--wao-font-stat);
+  color: var(--wao-danger-strong);
+}
+.state-title {
+  margin: 0;
+  font-size: var(--wao-font-card-title);
+  font-weight: 600;
+  color: var(--wao-text);
+  line-height: 1.4;
+}
+.state-desc {
+  margin: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+  line-height: 1.6;
+}
+.share-secondary-link {
+  margin-top: var(--wao-space-1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-size: var(--wao-font-caption);
+  text-decoration: none;
+}
+.share-secondary-link:hover,
+.share-secondary-link:focus-visible {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+@media (max-width: 640px) {
+  .share-drawing-header {
+    padding: var(--wao-space-1) var(--wao-space-2);
+  }
+  .share-drawing-workspace {
+    padding: var(--wao-space-1);
+  }
+}
+@media (pointer: coarse) {
+  .share-drawing-page button {
+    min-height: 44px;
+  }
+}
 </style>
