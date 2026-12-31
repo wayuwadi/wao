@@ -111,10 +111,7 @@ useSaveBeforeRefresh(async () => {
 
 <template>
   <div class="settings-heading">
-    <div>
-      <h1>网页宠物设置</h1>
-      <p>按当前成员跨设备保存。点击宠物打开聊天，拖动宠物调整位置。</p>
-    </div>
+    <h1>网页宠物设置</h1>
     <button
       class="primary"
       type="button"
@@ -133,10 +130,10 @@ useSaveBeforeRefresh(async () => {
     <p v-if="draftRestored && dirty" class="state-card" role="status">已恢复未保存的宠物设置，请确认后保存。</p>
     <div v-if="draftError" class="state-card error" role="alert">{{ draftError }}<button v-if="draftReadable || !dirty" type="button" @click="draftReadable ? persistDraft() : load(true)">重试草稿</button></div>
     <section class="settings-card">
-      <header><div><h2>宠物提醒</h2><p>任务动态仅提示一次，8 秒后收起；聊天未读提示保留到查看。悬停不展开操作按钮。</p></div></header>
+      <header><h2>宠物提醒</h2></header>
       <div class="switch-list">
-        <label><input v-model="draft.showTaskNotices" type="checkbox" /><span><b>展示真实任务气泡</b><small>关闭后保留宠物和聊天消息提示。</small></span></label>
-        <label><input v-model="draft.idleAnimation" type="checkbox" /><span><b>空闲基础动作</b><small>关闭后宠物保持静止；系统“减少动态效果”始终优先。</small></span></label>
+        <label><input v-model="draft.showTaskNotices" type="checkbox" /><span><b>展示真实任务气泡</b><small>关闭后仍保留宠物与聊天提示。</small></span></label>
+        <label><input v-model="draft.idleAnimation" type="checkbox" /><span><b>空闲基础动作</b><small>关闭后保持静止，遵循系统减少动态设置。</small></span></label>
       </div>
     </section>
 
@@ -148,28 +145,22 @@ useSaveBeforeRefresh(async () => {
 </template>
 
 <style scoped>
-.settings-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
-.settings-heading h1 { margin: 0; font-size: var(--wao-font-section); }
-.settings-heading p, .settings-card p { margin: 5px 0 0; color: var(--wao-text-weak); font-size: var(--wao-font-caption); line-height: 1.55; }
-.primary { min-height: 34px; padding: 0 13px; border: 0; border-radius: 8px; background: var(--wao-primary); color: #fff; cursor: pointer; white-space: nowrap; }
+.settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.settings-heading h1 { margin: 0; font-size: var(--wao-font-section); color: var(--wao-text); }
+.primary { min-height: 34px; padding: 0 13px; border: 0; border-radius: var(--wao-radius-control); background: var(--wao-primary); color: var(--wao-on-primary); cursor: pointer; white-space: nowrap; }
 .primary:disabled { opacity: .55; cursor: default; }
 .pet-settings { display: grid; gap: 14px; margin-top: 14px; }
-.settings-card { padding: 16px; border: 1px solid var(--wao-line); border-radius: 12px; background: var(--wao-bg-card); }
-.settings-card h2 { margin: 0; font-size: var(--wao-font-body); }
-.trigger-grid, .duration-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 15px; }
-.trigger-grid label, .duration-grid label { display: grid; gap: 6px; color: var(--wao-text-3); font-size: var(--wao-font-help); }
-select, input[type='number'] { width: 100%; height: 36px; box-sizing: border-box; padding: 0 9px; border: 1px solid var(--wao-line-control); border-radius: 8px; background: var(--wao-bg-card); color: var(--wao-text); }
-.duration-grid label > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 7px; }
-.duration-grid em { font-style: normal; }
-.switch-list { display: grid; gap: 9px; margin-top: 15px; }
-.switch-list label { display: flex; align-items: flex-start; gap: 9px; padding: 10px; border: 1px solid var(--wao-divider); border-radius: 9px; cursor: pointer; }
-.switch-list input { margin-top: 2px; }
+.settings-card { padding: 16px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); }
+.settings-card h2 { margin: 0; font-size: var(--wao-font-body); color: var(--wao-text); }
+.switch-list { display: grid; margin-top: 10px; }
+.switch-list label { display: flex; align-items: flex-start; gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--wao-divider); cursor: pointer; }
+.switch-list label:last-child { border-bottom: 0; padding-bottom: 0; }
+.switch-list input { margin-top: 2px; accent-color: var(--wao-text-2); }
 .switch-list span, .switch-list b, .switch-list small { display: block; }
 .switch-list b { color: var(--wao-text); font-size: var(--wao-font-caption); }
 .switch-list small { margin-top: 3px; color: var(--wao-text-3); font-size: var(--wao-font-help); line-height: 1.45; }
-.state-card { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 12px; border-radius: 9px; background: var(--wao-bg-sub); color: var(--wao-text-3); font-size: var(--wao-font-caption); }
+.state-card { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 12px; border-radius: var(--wao-radius-control); background: var(--wao-bg-sub); color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .state-card span { flex: 1; }.state-card button { border: 0; background: none; color: inherit; cursor: pointer; }
 .state-card.error { background: var(--wao-danger-bg); color: var(--wao-danger-strong); }
-.spin { display: inline-block; animation: spin .9s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
-@media (max-width: 760px) { .settings-heading { flex-direction: column; }.primary { width: 100%; }.trigger-grid, .duration-grid { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .settings-heading { flex-direction: column; align-items: stretch; }.primary { width: 100%; } }
 </style>

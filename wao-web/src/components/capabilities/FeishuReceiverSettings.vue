@@ -232,13 +232,22 @@ async function save() {
 async function copyUrl() {
   toast((await copyToClipboard(eventUrl)) ? '事件接收地址已复制' : '复制失败，请手动选择地址')
 }
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  const active = document.activeElement
+  if (active instanceof HTMLElement && active.closest('.receiver-settings')) {
+    active.blur()
+  }
+}
 onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload)
+  window.addEventListener('keydown', onWindowKeydown)
   void load()
 })
 onBeforeUnmount(() => {
   disposed = true
   window.removeEventListener('beforeunload', beforeUnload)
+  window.removeEventListener('keydown', onWindowKeydown)
 })
 useSaveBeforeRefresh(async () => {
   if (dirty.value && !(await save())) throw new Error(error.value || '接收配置尚未保存')
@@ -249,7 +258,6 @@ defineExpose({ confirmLeave })
 <template>
   <section class="receiver-settings" aria-label="接收应用与群配置">
     <h3>接收应用与群</h3>
-    <p class="muted">应用和目标群用于 @ 快捷记录。</p>
     <p v-if="loading" aria-busy="true"></p>
     <div v-else-if="!loaded" role="alert">
       <p class="error">{{ error }}</p>
@@ -308,13 +316,12 @@ defineExpose({ confirmLeave })
           </select></label
         >
         <div class="info">
-          <strong>事件接收地址</strong><code>{{ eventUrl }}</code
-          ><button class="text-button" type="button" @click="copyUrl">复制地址</button>
-          <p>
-            在飞书开放平台给该应用订阅目标群消息事件 im.message.receive_v1，并配置事件认证；仅订阅 @
-            当前应用机器人不能覆盖两个群自定义机器人。
-          </p>
-          <p>仅通过事件接收，不定时读取群消息或表情。有密钥配置不代表已经收到真实事件。</p>
+          <div class="info-head">
+            <strong>事件接收地址</strong>
+            <button class="ghost copy-btn" type="button" @click="copyUrl">复制地址</button>
+          </div>
+          <code>{{ eventUrl }}</code>
+          <p class="info-hint">在飞书开放平台订阅 im.message.receive_v1 事件并配置下方认证密钥。</p>
         </div>
         <label
           ><span>事件 Verification Token</span
@@ -332,9 +339,6 @@ defineExpose({ confirmLeave })
             autocomplete="new-password"
             :placeholder="quick?.hasEncryptKey ? '已配置，留空保留' : '未配置'"
         /></label>
-        <p class="muted">
-          仅保存认证过的真实群消息。作者依靠飞书账号绑定，不使用这里的群昵称映射。
-        </p>
         <div v-if="error" class="error" role="alert">
           <p>{{ error }}</p>
           <button v-if="error.includes('已有更新')" type="button" class="ghost" @click="load">
@@ -403,7 +407,7 @@ select {
   gap: 9px;
 }
 .check-row input {
-  accent-color: var(--wao-primary);
+  accent-color: var(--wao-text-2);
 }
 button {
   font: inherit;
@@ -418,40 +422,53 @@ button:disabled {
   border: 1px solid var(--wao-line);
   min-height: 36px;
   padding: 7px 12px;
-  border-radius: 9px;
-  background: none;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
   color: var(--wao-text-2);
 }
 .primary {
   background: var(--wao-primary);
-  color: white;
+  color: var(--wao-on-primary);
   border-color: transparent;
 }
-.text-button {
-  background: none;
-  border: 0;
-  padding: 4px 0;
-  color: var(--wao-primary-text);
+.copy-btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: var(--wao-font-caption);
 }
 .group {
   display: grid;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--wao-font-caption);
 }
 .group .ghost {
   justify-self: start;
 }
 .info {
-  border-radius: 10px;
-  background: var(--wao-primary-soft);
-  padding: 14px;
-  font-size: 12px;
-  line-height: 1.65;
+  display: grid;
+  gap: 6px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line);
+  padding: 12px 14px;
+  font-size: var(--wao-font-caption);
+  line-height: 1.55;
+}
+.info-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 .info code {
   display: block;
   overflow-wrap: anywhere;
-  font-size: 11px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text);
+}
+.info-hint {
+  margin: 0;
+  color: var(--wao-text-3);
 }
 .error {
   font-size: 12px;

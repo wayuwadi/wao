@@ -478,6 +478,18 @@ function onVisibilityChange() {
   if (document.hidden && (desktopRecordingId.value || desktopPauseActive)) void cancelDesktopRecord(true)
 }
 
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (recordingId.value || pauseActive) {
+    event.preventDefault()
+    void cancelRecord(true)
+  }
+  if (desktopRecordingId.value || desktopPauseActive) {
+    event.preventDefault()
+    void cancelDesktopRecord(true)
+  }
+}
+
 onMounted(() => {
   refresh()
   refreshDesktopShortcuts()
@@ -486,6 +498,7 @@ onMounted(() => {
   window.addEventListener('storage', onExternalChange)
   window.addEventListener('blur', onWindowInterrupt)
   window.addEventListener('pagehide', onWindowInterrupt)
+  window.addEventListener('keydown', onWindowKeydown)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
@@ -495,6 +508,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('storage', onExternalChange)
   window.removeEventListener('blur', onWindowInterrupt)
   window.removeEventListener('pagehide', onWindowInterrupt)
+  window.removeEventListener('keydown', onWindowKeydown)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   if (recordingId.value || pauseActive) void cancelRecord(true)
   if (desktopRecordingId.value || desktopPauseActive) void cancelDesktopRecord(true)
@@ -506,13 +520,8 @@ onBeforeUnmount(() => {
     <div class="panel-head">
       <div class="panel-head-text">
         <strong class="panel-title">全局快捷打开与悬浮模式</strong>
-        <p class="panel-desc">
-          <template v-if="nativeBridge">
-            点击快捷键按钮录制新组合键，保存后立即生效，无需重启。录制期间自动暂停已有全局热键。
-          </template>
-          <template v-else>
-            以下配置保存在本机；跨应用全局热键在 WAO Mac 桌面版中自动注册生效，悬浮打开偏好同样同步适用。
-          </template>
+        <p v-if="!nativeBridge" class="panel-desc">
+          跨应用全局热键在 WAO Mac 桌面版中生效。
         </p>
       </div>
       <WaoButton
@@ -621,9 +630,6 @@ onBeforeUnmount(() => {
       <div class="panel-head">
         <div class="panel-head-text">
           <strong class="panel-title">桌面端自定义快捷键</strong>
-          <p class="panel-desc">
-            自定义首页、阅读书房与聊天跳最新快捷键；「全局」跨应用生效，「仅聊天窗口内」绝不占用其他应用热键。
-          </p>
         </div>
         <WaoButton
           variant="ghost"
@@ -779,7 +785,7 @@ onBeforeUnmount(() => {
   height: 34px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   flex-shrink: 0;
   font-size: var(--wao-font-section);
 }
@@ -810,9 +816,9 @@ onBeforeUnmount(() => {
   border: 1px solid var(--wao-line);
 }
 .mode-badge.floating {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  border-color: var(--wao-primary-line);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  border-color: var(--wao-line-strong);
 }
 .scope-badge {
   display: inline-flex;
@@ -826,9 +832,9 @@ onBeforeUnmount(() => {
   color: var(--wao-text-2);
 }
 .scope-badge.global {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  border-color: var(--wao-primary-line);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  border-color: var(--wao-line-strong);
 }
 .scope-badge.chat-window {
   background: var(--wao-bg-sub);
@@ -869,11 +875,11 @@ onBeforeUnmount(() => {
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 .record-btn:hover:not(:disabled) {
-  border-color: var(--wao-primary);
+  border-color: var(--wao-line-strong);
   background: var(--wao-bg-card);
 }
 .record-btn:focus-visible {
-  outline: 2px solid var(--wao-primary);
+  outline: 2px solid var(--wao-text-2);
   outline-offset: 2px;
 }
 .record-btn.empty {
@@ -881,9 +887,9 @@ onBeforeUnmount(() => {
   font-weight: var(--wao-weight-body);
 }
 .record-btn.recording {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  border-color: var(--wao-text);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
 }
 .record-btn:disabled {
   opacity: 0.55;
@@ -936,14 +942,14 @@ onBeforeUnmount(() => {
   transition: transform 0.15s;
 }
 .switch-control input:checked + .switch-track {
-  background: var(--wao-primary);
+  background: var(--wao-text-2);
 }
 .switch-control input:checked + .switch-track::after {
   transform: translateX(15px);
-  background: var(--wao-on-primary);
+  background: var(--wao-bg-card);
 }
 .switch-control input:focus-visible + .switch-track {
-  outline: 2px solid var(--wao-primary);
+  outline: 2px solid var(--wao-text-2);
   outline-offset: 3px;
 }
 .switch-control input:disabled {
