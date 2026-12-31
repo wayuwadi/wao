@@ -40,17 +40,23 @@ public class FeishuBotActivityService {
 
     /** 读取一个机器人的引用与最近结果；历史成员目标明确标为保留配置。 */
     public FeishuBotActivityDto activity(String id) {
-        FeishuWebhookConfigEntity bot = bots.selectById(id);
+        FeishuWebhookConfigEntity bot = id == null ? null : bots.selectOne(new QueryWrapper<FeishuWebhookConfigEntity>()
+                .select("id", "default_marker", "capture_kind")
+                .eq("id", id)
+                .last("LIMIT 1"));
         if (bot == null) throw new NotFoundException("飞书机器人配置不存在");
         List<Usage> usages = usages(bot);
         List<Send> recentSends = sends.selectList(new QueryWrapper<FeishuBotSendEntity>()
+                .select("kind", "status", "occurred_at", "error_code")
                 .eq("webhook_id", id).orderByDesc("occurred_at").last("LIMIT 20")).stream()
                 .map(row -> new Send(row.getKind(), row.getStatus(), row.getOccurredAt(), row.getErrorCode())).toList();
         List<Capture> recentCaptures = new ArrayList<>(captures.selectList(new QueryWrapper<FeishuQuickCollectEventEntity>()
+                .select("message_id", "capture_kind", "status", "target_id", "updated_at", "error_message")
                 .eq("webhook_id", id).orderByDesc("updated_at").last("LIMIT 20")).stream()
                 .map(row -> new Capture(row.getMessageId(), row.getCaptureKind(), row.getStatus(),
                         row.getTargetId(), row.getUpdatedAt(), safeCaptureError(row.getErrorMessage()))).toList());
         inbox.selectList(new QueryWrapper<cn.wayuwa.wao.domain.FeishuBotInboxEntity>()
+                .select("message_id", "capture_kind", "status", "updated_at", "error_code")
                 .eq("webhook_id", id).in("status", List.of("PENDING", "PROCESSING", "FAILED"))
                 .orderByDesc("updated_at").last("LIMIT 20")).forEach(row -> {
                     boolean newer = recentCaptures.stream().noneMatch(capture -> row.getMessageId().equals(capture.messageId())
@@ -71,7 +77,9 @@ public class FeishuBotActivityService {
                 appId, chatId, settings.get(SettingService.CHAT_SYNC_CHAT_NAME, ""),
                 "https://wao.wayuwa.cn/api/feishu/events", 0, "EVENT");
         FeishuWebhookConfigEntity replacement = "SYSTEM".equals(bot.getDefaultMarker())
-                ? bots.selectList(new QueryWrapper<FeishuWebhookConfigEntity>().ne("id", id)
+                ? bots.selectList(new QueryWrapper<FeishuWebhookConfigEntity>()
+                        .select("id", "name")
+                        .ne("id", id)
                         .orderByDesc("updated_at").orderByAsc("id").last("LIMIT 1")).stream().findFirst().orElse(null)
                 : null;
         return new FeishuBotActivityDto(usages, recentSends, recentCaptures.stream().limit(20).toList(), receiver, usages.isEmpty(),

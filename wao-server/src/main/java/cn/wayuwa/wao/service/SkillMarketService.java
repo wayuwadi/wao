@@ -136,7 +136,7 @@ public class SkillMarketService {
         try {
             SkillPackageInspector.Inspection packageInfo = inspector.inspectZip(archive == null ? null : archive.getBytes());
             String slug = aiSlug(packageInfo.name(), packageInfo.sha256());
-            SkillEntity existing = skills.findOwnedBySlug(requiredMember(memberId), slug);
+            SkillEntity existing = skills.findOwnedBySlug(memberId, slug);
             String version = existing == null ? "0.1.0" : nextPatchVersion(existing.getId());
             SkillRequests.Draft request = new SkillRequests.Draft(existing == null ? null : existing.getId(), slug,
                     limitText(packageInfo.name(), 100), limitText(packageInfo.description(), 500),
@@ -294,7 +294,10 @@ public class SkillMarketService {
     @Transactional
     public void favorite(String memberId, String skillId, boolean enabled) {
         memberId = requiredMember(memberId);
-        SkillEntity skill = skills.selectById(skillId);
+        SkillEntity skill = skillId == null ? null : skills.selectOne(new LambdaQueryWrapper<SkillEntity>()
+                .select(SkillEntity::getId, SkillEntity::getStatus)
+                .eq(SkillEntity::getId, skillId)
+                .last("LIMIT 1"));
         if (skill == null || !"PUBLISHED".equals(skill.getStatus())) throw new NotFoundException("Skill 不存在或已下架");
         int changed = enabled ? favorites.add(skillId, memberId) : favorites.remove(skillId, memberId);
         if (changed > 0) skills.changeFavorites(skillId, enabled ? 1 : -1);
@@ -428,8 +431,28 @@ public class SkillMarketService {
         SkillVersionEntity value=versions.findMeta(id); if(value==null||!skill.getId().equals(value.getSkillId()))throw new NotFoundException("Skill 版本不存在"); return value;
     }
     private SkillVersionEntity pending(String id) { SkillVersionEntity value=versions.findMeta(id); if(value==null)throw new NotFoundException("Skill 版本不存在"); if(!"PENDING_REVIEW".equals(value.getState()))throw new BadRequestException("该版本不在待审状态"); return value; }
-    private String requiredMember(String memberId) { if(memberId==null||members.selectById(memberId)==null)throw new UnauthorizedException("请先登录 WAO"); return memberId; }
-    private void requireAdmin(String memberId) { MemberEntity member=members.selectById(requiredMember(memberId)); if(!Set.of("管理员","超级管理员").contains(member.getRole()))throw new UnauthorizedException("只有管理员可以审核 Skill"); }
+    private String requiredMember(String memberId) {
+        if (memberId == null || members.selectOne(new LambdaQueryWrapper<MemberEntity>()
+                .select(MemberEntity::getId)
+                .eq(MemberEntity::getId, memberId)
+                .last("LIMIT 1")) == null) {
+            throw new UnauthorizedException("请先登录 WAO");
+        }
+        return memberId;
+    }
+
+    private void requireAdmin(String memberId) {
+        MemberEntity member = memberId == null ? null : members.selectOne(new LambdaQueryWrapper<MemberEntity>()
+                .select(MemberEntity::getId, MemberEntity::getRole)
+                .eq(MemberEntity::getId, memberId)
+                .last("LIMIT 1"));
+        if (member == null) {
+            throw new UnauthorizedException("请先登录 WAO");
+        }
+        if (!Set.of("管理员", "超级管理员").contains(member.getRole())) {
+            throw new UnauthorizedException("只有管理员可以审核 Skill");
+        }
+    }
 
     private SkillDtos.MySkill mySkill(SkillEntity skill, String memberId) {
         List<SkillVersionEntity> all = versions.listMeta(skill.getId());

@@ -4,11 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
 import cn.wayuwa.wao.common.BadRequestException;
+import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.common.UnauthorizedException;
 import cn.wayuwa.wao.domain.MemberEntity;
 import cn.wayuwa.wao.domain.ProjectEntity;
@@ -23,9 +25,15 @@ import cn.wayuwa.wao.mapper.ProjectSkillBindingMapper;
 import cn.wayuwa.wao.mapper.SkillMapper;
 import cn.wayuwa.wao.mapper.SkillVersionMapper;
 import cn.wayuwa.wao.mapper.WaoApplicationSkillBindingMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class AiSkillCapabilityServiceTest {
     private final ProjectSkillBindingMapper bindings=mock(ProjectSkillBindingMapper.class);
@@ -36,7 +44,16 @@ class AiSkillCapabilityServiceTest {
     private final SkillVersionMapper versions=mock(SkillVersionMapper.class);
     private final AiSkillCapabilityService service=new AiSkillCapabilityService(bindings,projects,applicationBindings,members,skills,versions,new ObjectMapper());
 
-    @BeforeEach void projectExists(){ProjectEntity project=new ProjectEntity();project.setId("p1");when(projects.selectById("p1")).thenReturn(project);when(bindings.selectList(any())).thenReturn(List.of());when(applicationBindings.selectList(any())).thenReturn(List.of());}
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, ProjectEntity.class);
+        TableInfoHelper.initTableInfo(assistant, MemberEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProjectSkillBindingEntity.class);
+        TableInfoHelper.initTableInfo(assistant, WaoApplicationSkillBindingEntity.class);
+    }
+
+    @BeforeEach void projectExists(){ProjectEntity project=new ProjectEntity();project.setId("p1");when(projects.selectOne(any())).thenReturn(project);when(bindings.selectList(any())).thenReturn(List.of());when(applicationBindings.selectList(any())).thenReturn(List.of());}
 
     @Test void savesOnlyCurrentPublishedVersionAndSnapshotsIt() {
         SkillEntity skill=skill("skill-1","sv-1","PUBLISHED"); SkillVersionEntity version=version("sv-1","skill-1","PUBLISHED");
@@ -74,7 +91,7 @@ class AiSkillCapabilityServiceTest {
     }
 
     @Test void administratorSavesWaoDefaultsAsFixedPublishedVersions() {
-        MemberEntity admin=new MemberEntity();admin.setId("admin");admin.setRole("管理员");when(members.selectById("admin")).thenReturn(admin);
+        MemberEntity admin=new MemberEntity();admin.setId("admin");admin.setRole("管理员");when(members.selectOne(any())).thenReturn(admin);
         SkillEntity skill=skill("skill-1","sv-1","PUBLISHED");SkillVersionEntity version=version("sv-1","skill-1","PUBLISHED");
         when(skills.selectById("skill-1")).thenReturn(skill);when(versions.findMeta("sv-1")).thenReturn(version);
 
@@ -85,10 +102,59 @@ class AiSkillCapabilityServiceTest {
     }
 
     @Test void regularMemberCannotChangeWaoDefaults() {
-        MemberEntity member=new MemberEntity();member.setId("member-1");member.setRole("成员");when(members.selectById("member-1")).thenReturn(member);
+        MemberEntity member=new MemberEntity();member.setId("member-1");member.setRole("成员");when(members.selectOne(any())).thenReturn(member);
 
         assertThatThrownBy(()->service.saveWaoApplicationSkills(List.of(),"member-1"))
-                .isInstanceOf(UnauthorizedException.class).hasMessageContaining("只有管理员");
+                .isInstanceOf(UnauthorizedException.class).hasMessage("只有管理员可以设置 WAO 默认 Skill");
+    }
+
+    @Test void projectAndBindingQueriesUseMinimalColumnProjections() {
+        service.projectSkills("p1");
+        service.saveProjectSkills("p1", List.of(), "member-1");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<ProjectEntity>> projectCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(projects, org.mockito.Mockito.times(2)).selectOne(projectCaptor.capture());
+        verify(projects, never()).selectById(any());
+        for (LambdaQueryWrapper<ProjectEntity> wrapper : projectCaptor.getAllValues()) {
+            assertThat(wrapper.getSqlSelect()).isEqualTo("id");
+            assertThat(wrapper.getSqlSelect()).doesNotContain("detail_json");
+        }
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<ProjectSkillBindingEntity>> bindingCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(bindings, org.mockito.Mockito.times(2)).selectList(bindingCaptor.capture());
+        assertThat(bindingCaptor.getAllValues().get(0).getSqlSelect()).isEqualTo("skill_id,skill_version_id");
+        assertThat(bindingCaptor.getAllValues().get(1).getSqlSelect()).isEqualTo("skill_version_id");
+    }
+
+    @Test void waoDefaultQueriesAndAdminCheckUseMinimalColumnProjections() {
+        MemberEntity admin = new MemberEntity();
+        admin.setId("admin");
+        admin.setRole("超级管理员");
+        when(members.selectOne(any())).thenReturn(admin);
+
+        service.waoApplicationSkills();
+        service.saveWaoApplicationSkills(List.of(), "admin");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<MemberEntity>> memberCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(members).selectOne(memberCaptor.capture());
+        verify(members, never()).selectById(any());
+        assertThat(memberCaptor.getValue().getSqlSelect()).isEqualTo("id,role");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<WaoApplicationSkillBindingEntity>> appBindingCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(applicationBindings, org.mockito.Mockito.times(2)).selectList(appBindingCaptor.capture());
+        assertThat(appBindingCaptor.getAllValues().get(0).getSqlSelect()).isEqualTo("skill_id,skill_version_id");
+        assertThat(appBindingCaptor.getAllValues().get(1).getSqlSelect()).isEqualTo("skill_version_id");
+    }
+
+    @Test void missingProjectThrowsExactNotFoundMessage() {
+        when(projects.selectOne(any())).thenReturn(null);
+        assertThatThrownBy(() -> service.projectSkills("missing-p"))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessage("项目不存在：missing-p");
     }
 
     @Test void projectVersionOverridesWaoDefaultForTheSameSkill() {
