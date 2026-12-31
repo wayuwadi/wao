@@ -131,6 +131,14 @@ function switchPeriod(next: RecapPeriod) {
   recap.setPeriod(next)
 }
 
+function onModalKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    event.preventDefault()
+    void handleSaveAsNote()
+  }
+}
+
 function makeNonce(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `recap-${crypto.randomUUID()}`
@@ -277,14 +285,13 @@ async function handleSendToSelfChat() {
   <SettingsDialogShell
     v-if="recap.modalOpen.value"
     title="个人复盘"
-    description="汇总今日或本周的待办、沉淀、阅读、录音与自进化成果，一键落库成稿"
     icon="ri-quill-pen-line"
     width="740px"
     height="min(820px, calc(100dvh - 36px))"
     data-testid="personal-recap-modal"
     @close="recap.closeModal()"
   >
-    <div class="recap-shell">
+    <div class="recap-shell" @keydown="onModalKeydown">
       <!-- 顶部固定周期切换与时间区间（不随正文滚出视口） -->
       <div class="recap-toolbar" data-testid="recap-toolbar">
         <div class="recap-segment" role="tablist" aria-label="复盘周期">
@@ -319,14 +326,15 @@ async function handleSendToSelfChat() {
           <button
             type="button"
             class="recap-icon-btn"
+            :class="{ 'is-loading': recap.loading.value }"
             :disabled="recap.loading.value"
             :aria-busy="recap.loading.value"
-            aria-label="刷新复盘数据"
-            title="刷新复盘数据"
+            :aria-label="recap.loading.value ? '正在同步复盘数据' : '刷新复盘数据'"
+            :title="recap.loading.value ? '正在同步复盘数据' : '刷新复盘数据'"
             data-testid="recap-refresh-btn"
             @click="recap.refresh(true)"
           >
-            <i class="ri-refresh-line" :class="{ 'is-spinning': recap.loading.value }" aria-hidden="true"></i>
+            <i :class="recap.loading.value ? 'ri-time-line' : 'ri-refresh-line'" aria-hidden="true"></i>
           </button>
         </div>
       </div>
@@ -701,14 +709,14 @@ async function handleSendToSelfChat() {
   padding: 3px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
-  border: 1px solid var(--wao-divider);
+  border: 1px solid var(--wao-line);
   gap: 2px;
 }
 
 .recap-seg-btn {
   min-height: 30px;
   padding: 4px 16px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
   background: transparent;
   color: var(--wao-text-2);
@@ -716,7 +724,7 @@ async function handleSendToSelfChat() {
   font-size: var(--wao-font-help);
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .recap-seg-btn:hover:not(.is-active) {
@@ -725,8 +733,9 @@ async function handleSendToSelfChat() {
 }
 
 .recap-seg-btn.is-active {
-  background: var(--wao-primary);
-  color: var(--wao-on-primary);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  border-color: var(--wao-line-control);
   font-weight: 600;
 }
 
@@ -751,7 +760,7 @@ async function handleSendToSelfChat() {
   padding: 0 10px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-sub);
-  border: 1px solid var(--wao-divider);
+  border: 1px solid var(--wao-line);
   color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   white-space: nowrap;
@@ -774,29 +783,13 @@ async function handleSendToSelfChat() {
 
 .recap-icon-btn:hover:not(:disabled) {
   background: var(--wao-bg-hover);
-  color: var(--wao-primary-text);
-  border-color: var(--wao-primary-line);
+  color: var(--wao-text);
+  border-color: var(--wao-line-strong);
 }
 
 .recap-icon-btn:disabled {
   opacity: 0.6;
   cursor: wait;
-}
-
-.recap-icon-btn .is-spinning {
-  animation: recapSpin 0.9s linear infinite;
-}
-
-@keyframes recapSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .recap-icon-btn .is-spinning {
-    animation: none;
-  }
 }
 
 .recap-kpi-bar {
@@ -805,8 +798,8 @@ async function handleSendToSelfChat() {
   gap: 4px;
   padding: 14px 16px;
   border-radius: var(--wao-radius-card);
-  background: var(--wao-primary-tint);
-  border: 1px solid var(--wao-primary-line);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line);
 }
 
 .recap-kpi-summary {
@@ -878,7 +871,7 @@ async function handleSendToSelfChat() {
   padding: 14px 16px;
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-sub);
-  border: 1px solid var(--wao-divider);
+  border: 1px solid var(--wao-line);
   min-width: 0;
 }
 
@@ -1046,15 +1039,16 @@ async function handleSendToSelfChat() {
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   font: inherit;
   font-size: var(--wao-font-caption);
   cursor: pointer;
 }
 
 .recap-expand-btn:hover {
-  background: var(--wao-primary-soft);
-  border-color: var(--wao-primary-line);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+  border-color: var(--wao-line-strong);
 }
 
 .recap-weread-meta {
@@ -1107,7 +1101,7 @@ async function handleSendToSelfChat() {
   padding: 40px 20px;
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-sub);
-  border: 1px dashed var(--wao-line-control);
+  border: 1px solid var(--wao-line);
 }
 
 .recap-empty-icon {
@@ -1116,8 +1110,9 @@ async function handleSendToSelfChat() {
   border-radius: var(--wao-radius-card);
   display: grid;
   place-items: center;
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-line);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-title);
 }
 
@@ -1152,9 +1147,9 @@ async function handleSendToSelfChat() {
 }
 
 .recap-footer.is-empty .recap-footer-secondary :deep(.wao-button) {
-  background: var(--wao-bg-sub);
-  border-color: var(--wao-divider);
-  color: var(--wao-text-3);
+  background: var(--wao-bg-card);
+  border-color: var(--wao-line-control);
+  color: var(--wao-text-2);
 }
 
 .recap-footer.is-empty .recap-footer-secondary :deep(.wao-button:hover:not(:disabled)),
