@@ -99,12 +99,27 @@ const controlCodes = [
   'KeyE',
 ]
 function keyDown(event: KeyboardEvent) {
-  if (event.target !== host.value || !controlCodes.includes(event.code)) return
+  if (event.target !== host.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    host.value?.blur()
+    sceneBlur()
+    return
+  }
+  if (!controlCodes.includes(event.code)) return
   event.preventDefault()
   if (loadState.value !== 'ready') return
   keys.add(event.code)
   if (!event.repeat && event.code === 'Space') jump(state)
   if (!event.repeat && event.code === 'KeyE') wave()
+}
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.isComposing) return
+  if (focused.value || document.activeElement === host.value) {
+    event.preventDefault()
+    host.value?.blur()
+    sceneBlur()
+  }
 }
 function keyUp(event: KeyboardEvent) {
   keys.delete(event.code)
@@ -226,6 +241,7 @@ watch(() => session.userId, (member) => {
 onMounted(() => {
   restorePosition()
   void enter()
+  window.addEventListener('keydown', onWindowKeydown)
   window.addEventListener('keyup', keyUp)
   window.addEventListener('blur', stop)
   document.addEventListener('visibilitychange', visibility)
@@ -236,6 +252,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(frame)
   controller?.abort()
   scene?.dispose()
+  window.removeEventListener('keydown', onWindowKeydown)
   window.removeEventListener('keyup', keyUp)
   window.removeEventListener('blur', stop)
   document.removeEventListener('visibilitychange', visibility)
@@ -245,11 +262,8 @@ onBeforeUnmount(() => {
 <template>
   <main class="pet-world-page">
     <header class="world-heading">
-      <div>
-        <span class="eyebrow">张三丰的小世界 · 单人原型</span>
-        <h1>松风庭院 <span>山间有清风，心中有天地。</span></h1>
-      </div>
-      <button class="return-button" @click="reset">
+      <h1>松风庭院</h1>
+      <button class="return-button" type="button" @click="reset">
         <i class="ri-compass-3-line" /> 回到太极台
       </button>
     </header>
@@ -350,75 +364,65 @@ onBeforeUnmount(() => {
     <footer class="world-footer">
       <p>
         <kbd>W A S D</kbd> / 方向键行走 <span>·</span> <kbd>Shift</kbd> 加速 <span>·</span>
-        <kbd>空格</kbd> 跳跃 <span>·</span> <kbd>E</kbd> 招手 <span>·</span> 拖动旋转 · 滚轮缩放
+        <kbd>空格</kbd> 跳跃 <span>·</span> <kbd>E</kbd> 招手 <span>·</span> <kbd>Esc</kbd> 退出聚焦
+        <span>·</span> 拖动旋转 · 滚轮缩放
       </p>
       <span :class="{ 'save-error': saveState === 'error' }" role="status"
         >{{ readFailed ? '原存档读取失败，本次位置暂不保存' : saveLabel }}<button v-if="saveState === 'error'" @click="retryStorage">{{ readFailed ? '重试读取存档' : '重试保存' }}</button></span
       >
     </footer>
-    <p class="world-note">
-      第一处落脚点。未来可以从这里延伸出自己的山川、村落与故事；当前位置仅保存在本浏览器。
-    </p>
   </main>
 </template>
 
 <style scoped>
 .pet-world-page {
-  padding: 24px 28px 18px;
+  padding: 20px 28px 18px;
   max-width: none;
   margin: 0 auto;
-  color: var(--wao-text, #253a32);
+  color: var(--wao-text);
 }
 .world-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 18px;
-}
-.eyebrow {
-  font-size: 11px;
-  letter-spacing: 2px;
-  color: var(--wao-text-secondary, #758175);
+  margin-bottom: 14px;
 }
 h1 {
-  font-size: 27px;
-  letter-spacing: 3px;
-  margin: 6px 0 0;
+  font-size: var(--wao-font-title);
+  letter-spacing: 2px;
+  margin: 0;
   font-family: serif;
-}
-h1 span {
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 400;
-  letter-spacing: 1px;
-  margin-left: 18px;
-  color: var(--wao-text-secondary, #758175);
+  color: var(--wao-text);
 }
 button {
   cursor: pointer;
   font: inherit;
 }
 .return-button {
-  border: 1px solid #c6d0bf;
-  background: #f7f8ef;
-  color: #415547;
-  border-radius: 9px;
-  padding: 9px 14px;
-  font-size: 12px;
+  border: 1px solid transparent;
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  border-radius: var(--wao-radius-control);
+  padding: 8px 14px;
+  font-size: var(--wao-font-help);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   white-space: nowrap;
 }
 .return-button:hover {
-  background: #e9eddf;
+  background: var(--wao-primary-hover);
 }
 .world-shell {
   position: relative;
-  height: clamp(440px, 67vh, 850px);
+  height: clamp(440px, 70vh, 850px);
   overflow: hidden;
-  border-radius: 18px;
-  background: #dce5dc;
-  border: 1px solid #c9d0bf;
-  box-shadow: 0 10px 35px #263b3110;
+  border-radius: var(--wao-radius-modal);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line);
+  box-shadow: var(--wao-shadow-card-hover);
 }
 .world-canvas {
   width: 100%;
@@ -431,8 +435,8 @@ button {
   cursor: grabbing;
 }
 .world-canvas:focus-visible {
-  outline: 3px solid #658575;
-  outline-offset: -3px;
+  outline: 2px solid var(--wao-primary);
+  outline-offset: -2px;
 }
 .world-canvas :deep(canvas) {
   display: block;
@@ -446,8 +450,8 @@ button {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: #e7ebdf;
-  color: #4d6254;
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
   text-align: center;
   padding: 24px;
 }
@@ -455,12 +459,14 @@ button {
   font-size: 34px;
 }
 .world-overlay h2 {
-  font-size: 21px;
+  font-size: var(--wao-font-title);
   font-family: serif;
   letter-spacing: 2px;
+  color: var(--wao-text);
 }
 .world-overlay p {
-  font-size: 13px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
 }
 .loading-icon {
   animation: spin 1.2s linear infinite;
@@ -474,25 +480,25 @@ button {
   position: absolute;
   top: 20px;
   left: 20px;
-  border: 1px solid #fff9;
-  border-radius: 8px;
-  background: #faf9eddc;
-  color: #354b3b;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
   padding: 8px 12px;
-  font-size: 13px;
+  font-size: var(--wao-font-help);
   pointer-events: none;
-  box-shadow: 0 3px 12px #263b310d;
+  box-shadow: var(--wao-shadow-card-hover);
 }
 .world-location small {
-  margin-left: 12px;
-  color: #788374;
-  font-size: 10px;
+  margin-left: 10px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
 }
 .live-dot {
   display: inline-block;
   width: 6px;
   height: 6px;
-  background: #769875;
+  background: var(--wao-success);
   border-radius: 50%;
   margin-right: 6px;
 }
@@ -501,23 +507,23 @@ button {
   top: 20px;
   right: 20px;
   width: 142px;
-  border: 1px solid #fff9;
-  border-radius: 12px;
-  background: #faf9eddd;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
   padding: 9px;
   pointer-events: none;
-  box-shadow: 0 5px 15px #263b3115;
+  box-shadow: var(--wao-shadow-card-hover);
 }
 .map-title {
   display: flex;
   justify-content: space-between;
-  font-size: 10px;
-  color: #536249;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
   margin-bottom: 6px;
 }
 .map-title > span {
-  font-size: 9px;
-  color: #7f886d;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
 }
 .map-ground {
   position: relative;
@@ -589,20 +595,21 @@ button {
   left: 50%;
   bottom: 120px;
   transform: translateX(-50%);
-  background: #f9f8eadf;
-  border: 1px solid #fff8;
-  border-radius: 12px;
+  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
   padding: 10px 18px;
-  color: #475c4b;
-  font-size: 13px;
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
   text-align: center;
   pointer-events: none;
   white-space: nowrap;
+  box-shadow: var(--wao-shadow-card-hover);
 }
 .focus-hint span {
   display: block;
-  font-size: 10px;
-  color: #839079;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
   margin-top: 3px;
 }
 .world-bottom {
@@ -640,16 +647,21 @@ button {
 }
 .direction-pad button,
 .action-pad button {
-  border: 1px solid #fff9;
-  background: #f9f8eae8;
-  color: #425a48;
-  border-radius: 8px;
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  border-radius: var(--wao-radius-control);
   touch-action: none;
   user-select: none;
 }
+.direction-pad button:hover,
+.action-pad button:hover {
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+}
 .direction-pad button:active,
 .action-pad button:active {
-  background: #c6d7be;
+  background: var(--wao-bg-hover);
 }
 .action-pad {
   display: flex;
@@ -658,15 +670,16 @@ button {
 }
 .action-pad button {
   padding: 9px 12px;
-  font-size: 12px;
+  font-size: var(--wao-font-caption);
 }
 .landmark-copy {
-  color: #3f5648;
-  background: #f9f8eabf;
+  color: var(--wao-text);
+  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-line);
   padding: 6px 13px;
-  border-radius: 20px;
+  border-radius: var(--wao-radius-pill);
   font-family: serif;
-  font-size: 13px;
+  font-size: var(--wao-font-help);
   letter-spacing: 1px;
   margin: 0 0 5px;
   text-align: center;
@@ -675,8 +688,8 @@ button {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  font-size: 11px;
-  color: var(--wao-text-secondary, #788576);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
   align-items: center;
   margin-top: 10px;
 }
@@ -692,22 +705,17 @@ button {
 }
 .world-footer kbd {
   font-family: inherit;
-  font-size: 10px;
+  font-size: var(--wao-font-caption);
 }
 .world-footer button {
   background: none;
   border: 0;
-  color: #956332;
+  color: var(--wao-primary-text);
   text-decoration: underline;
   margin-left: 5px;
 }
 .save-error {
-  color: #a56e35;
-}
-.world-note {
-  font-size: 11px;
-  color: var(--wao-text-secondary, #788576);
-  margin-top: 10px;
+  color: var(--wao-danger);
 }
 @media (max-width: 800px) {
   .pet-world-page {
@@ -718,23 +726,16 @@ button {
     margin-bottom: 12px;
   }
   h1 {
-    font-size: 23px;
-  }
-  h1 span {
-    display: none;
-  }
-  .eyebrow {
-    font-size: 9px;
-    letter-spacing: 1px;
+    font-size: var(--wao-font-title);
   }
   .return-button {
-    font-size: 10px;
+    font-size: var(--wao-font-caption);
     padding: 8px 10px;
   }
   .world-shell {
     height: 65dvh;
     min-height: 410px;
-    border-radius: 12px;
+    border-radius: var(--wao-radius-card);
   }
   .mini-map {
     top: 12px;
@@ -746,12 +747,12 @@ button {
     height: 83px;
   }
   .map-title {
-    font-size: 8px;
+    font-size: var(--wao-font-caption);
   }
   .world-location {
     top: 12px;
     left: 12px;
-    font-size: 11px;
+    font-size: var(--wao-font-caption);
     padding: 7px 9px;
   }
   .world-location small {
@@ -770,14 +771,10 @@ button {
   }
   .world-footer p {
     max-width: 75%;
-    font-size: 10px;
+    font-size: var(--wao-font-caption);
   }
   .world-footer p span {
     margin: 0 2px;
-  }
-  .world-note {
-    font-size: 10px;
-    line-height: 1.6;
   }
 }
 @media (prefers-reduced-motion: reduce) {

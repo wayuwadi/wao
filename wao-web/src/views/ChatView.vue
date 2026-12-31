@@ -812,6 +812,29 @@ watch(
   },
   { flush: 'sync' },
 )
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.isComposing) return
+  if (imageMenu.value) {
+    imageMenu.value = null
+    return
+  }
+  if (emojiOpen.value) {
+    emojiOpen.value = false
+    return
+  }
+  if (reactionMenuId.value) {
+    reactionMenuId.value = ''
+    return
+  }
+  if (editingId.value && !editSaving.value) {
+    editingId.value = ''
+    return
+  }
+  if (replyingTo.value) {
+    replyingTo.value = null
+  }
+}
+
 onMounted(() => {
   if (typeof ResizeObserver !== 'undefined' && stream.value) {
     streamResize = new ResizeObserver(() => {
@@ -819,12 +842,14 @@ onMounted(() => {
     })
     streamResize.observe(stream.value)
   }
+  window.addEventListener('keydown', onWindowKeydown)
   mounted = true
   void initializeAccount()
 })
 
 onBeforeUnmount(() => {
   disposed = true
+  window.removeEventListener('keydown', onWindowKeydown)
   streamResize?.disconnect()
   messagePolling.stop()
 })
@@ -850,13 +875,9 @@ onBeforeUnmount(() => {
   </Teleport>
   <main class="chat-page" :class="{ floating }">
     <header class="chat-header">
-      <div>
-        <p class="eyebrow">公共空间</p>
-        <h1>
-          聊天 <span v-if="unreadCount">{{ unreadCount }} 条未读</span>
-        </h1>
-        <p>和团队聊一聊，任务、图片和想法都能在这里分享。</p>
-      </div>
+      <h1>
+        聊天 <span v-if="unreadCount">{{ unreadCount }} 条未读</span>
+      </h1>
       <div class="header-actions">
         <button class="review-trigger" type="button" @click="reviewOpen = true">
           <i class="ri-chat-history-line"></i><span>复盘</span>
@@ -1061,7 +1082,7 @@ onBeforeUnmount(() => {
             <span v-else-if="sendAttempt"
               >待确认：{{ sendAttempt.content.slice(0, 80) }}。确认后可发送新内容。</span
             >
-            <span v-else>{{ draft ? '草稿已保存在本机' : 'Enter 发送 · Shift+Enter 换行' }}</span>
+            <span v-else>Enter 发送 · Shift+Enter 换行</span>
             <span :class="{ over: contentLength > 2000 }">{{ contentLength }}/2000</span>
           </div>
           <div class="composer-actions">
@@ -1142,32 +1163,25 @@ onBeforeUnmount(() => {
 }
 .chat-header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 20px;
 }
 .chat-header h1 {
-  margin: 2px 0 4px;
-  font-size: 25px;
+  margin: 0;
+  font-size: var(--wao-font-title);
   color: var(--wao-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 .chat-header h1 span {
   font-size: var(--wao-font-caption);
-  color: #fff;
-  background: var(--wao-primary);
-  padding: 3px 7px;
-  border-radius: 999px;
-  vertical-align: middle;
-}
-.chat-header p {
-  margin: 0;
-  color: var(--wao-text-weak);
-  font-size: var(--wao-font-caption);
-}
-.eyebrow {
-  color: var(--wao-primary-text) !important;
-  font-weight: 700;
-  letter-spacing: 0.12em;
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+  padding: 3px 8px;
+  border-radius: var(--wao-radius-pill);
+  font-weight: 500;
 }
 .header-actions {
   display: flex;
@@ -1178,13 +1192,17 @@ onBeforeUnmount(() => {
   height: 36px;
   padding: 0 13px;
   border: 1px solid var(--wao-line-control);
-  border-radius: 10px;
-  background: var(--wao-primary);
-  color: #fff;
+  border-radius: var(--wao-radius-nav);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   cursor: pointer;
+}
+.review-trigger:hover {
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
 }
 .minimize-trigger {
   width: 36px;
@@ -1432,6 +1450,7 @@ onBeforeUnmount(() => {
 .reaction-list button {
   border: 1px solid var(--wao-line);
   background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
   border-radius: 999px;
   padding: 2px 7px;
   font-size: var(--wao-font-body);
@@ -1440,6 +1459,7 @@ onBeforeUnmount(() => {
 .reaction-list button.reacted {
   border-color: var(--wao-primary);
   background: color-mix(in srgb, var(--wao-primary) 10%, var(--wao-bg-card));
+  color: var(--wao-primary-text);
 }
 .delivery {
   margin: 5px 3px 0;
@@ -1537,10 +1557,17 @@ onBeforeUnmount(() => {
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
 }
+.emoji-button:hover:not(:disabled) {
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+}
 .send-button {
   border: 0;
   background: var(--wao-primary);
-  color: #fff;
+  color: var(--wao-on-primary);
+}
+.send-button:hover:not(:disabled) {
+  background: var(--wao-primary-hover);
 }
 .send-button:disabled {
   opacity: 0.45;
@@ -1555,16 +1582,9 @@ onBeforeUnmount(() => {
 .floating .chat-header {
   align-items: center;
 }
-.floating .chat-header > div:first-child {
-  min-width: 0;
-  flex: 1;
-}
 .floating .chat-header h1 {
   margin: 0;
   font-size: var(--wao-font-title);
-}
-.floating .chat-header p {
-  display: none;
 }
 .floating .header-actions {
   flex: 0 1 auto;
@@ -1600,10 +1620,7 @@ onBeforeUnmount(() => {
     padding: 10px 8px 8px;
   }
   .chat-header {
-    align-items: flex-start;
-  }
-  .chat-header p:not(.eyebrow) {
-    display: none;
+    align-items: center;
   }
   .review-trigger span {
     display: none;
