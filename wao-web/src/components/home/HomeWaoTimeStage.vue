@@ -81,7 +81,18 @@ function seedDust(width: number, height: number) {
   }))
 }
 
+function releaseCanvasBackingStore() {
+  const canvas = canvasRef.value
+  if (canvas) {
+    canvas.width = 0
+    canvas.height = 0
+  }
+  canvasWidth = 0
+  canvasHeight = 0
+}
+
 function resizeCanvas() {
+  if (!props.active || reducedMotion.value || stagePaused.value) return
   const stage = stageRef.value
   const canvas = canvasRef.value
   if (!stage || !canvas) return
@@ -91,7 +102,7 @@ function resizeCanvas() {
   if (!width || !height) return
   canvasWidth = width
   canvasHeight = height
-  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
   canvas.width = Math.floor(width * dpr)
   canvas.height = Math.floor(height * dpr)
   const ctx = canvas.getContext?.('2d')
@@ -105,14 +116,6 @@ function stopLoop() {
     rafId = 0
   }
   lastFrameAt = 0
-}
-
-function clearCanvas() {
-  const canvas = canvasRef.value
-  const ctx = canvas?.getContext?.('2d')
-  if (ctx && canvas) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height)
-  }
 }
 
 function renderFrame(timestamp = 0) {
@@ -189,8 +192,8 @@ function syncLoop() {
     if (!props.active) {
       ripples.length = 0
       sparks.length = 0
-      clearCanvas()
     }
+    releaseCanvasBackingStore()
   }
 }
 
@@ -270,7 +273,9 @@ onMounted(() => {
   window.addEventListener('blur', onWindowBlur)
   window.addEventListener('focus', onWindowFocus)
   if (typeof ResizeObserver !== 'undefined' && stageRef.value) {
-    resizeObserver = new ResizeObserver(() => resizeCanvas())
+    resizeObserver = new ResizeObserver(() => {
+      if (props.active && !reducedMotion.value && !stagePaused.value) resizeCanvas()
+    })
     resizeObserver.observe(stageRef.value)
   }
   syncLoop()
@@ -278,6 +283,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopLoop()
+  releaseCanvasBackingStore()
   motionMedia?.removeEventListener?.('change', onMediaChange)
   fineMedia?.removeEventListener?.('change', onMediaChange)
   document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -430,7 +436,6 @@ defineExpose({ burst, moveCursor, leaveCursor })
   box-shadow: var(--wao-time-halo-shadow);
   opacity: 0;
   transition: opacity 0.25s ease;
-  will-change: transform;
 }
 .wao-time-cursor-halo.visible {
   opacity: 1;

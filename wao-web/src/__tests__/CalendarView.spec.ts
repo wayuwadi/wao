@@ -1577,7 +1577,12 @@ describe('日历成员隔离、清单与时间轴', () => {
 
       // 模拟常见 14/15 寸笔记本窗口：cal-card 高度 750px -> 可用 750 - 58 - 74 - 2 = 616px -> floor(616 / 17) = 36px/h
       // 总高 17 * 36 = 612px <= 616px，消除纵向滚动条
+      const flushFrame = () => new Promise<void>((resolve) => {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve())
+        else setTimeout(resolve, 20)
+      })
       fireResize(750)
+      await flushFrame()
       await flushPromises()
       expect((w.get('.time-axis').element as HTMLElement).style.height).toBe('612px')
       expect((w.get('.time-day').element as HTMLElement).style.height).toBe('612px')
@@ -1585,6 +1590,7 @@ describe('日历成员隔离、清单与时间轴', () => {
 
       // 模拟极矮窗口：cal-card 高度 420px -> 保底 28px/h -> 总高 17 * 28 = 476px
       fireResize(420)
+      await flushFrame()
       await flushPromises()
       expect((w.get('.time-axis').element as HTMLElement).style.height).toBe('476px')
       expect((w.get('.time-day').element as HTMLElement).style.height).toBe('476px')

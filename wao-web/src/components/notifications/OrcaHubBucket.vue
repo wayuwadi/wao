@@ -507,7 +507,6 @@ function handleOpenAutoEvolve() {
   border-radius: inherit;
   background: var(--wao-orca-working-dot);
   pointer-events: none;
-  will-change: transform, opacity;
   animation: orcaWorkingPulse 2s ease-in-out infinite;
 }
 
@@ -836,7 +835,6 @@ function handleOpenAutoEvolve() {
   border-radius: inherit;
   background: var(--wao-orca-working-dot);
   pointer-events: none;
-  will-change: transform, opacity;
   animation: orcaWorkingPulse 2s ease-in-out infinite;
 }
 

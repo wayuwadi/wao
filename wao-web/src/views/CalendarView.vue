@@ -913,6 +913,9 @@ const hasManualTimelineScroll = ref(false)
 const allDayExpanded = ref(false)
 let monthObserver:ResizeObserver|undefined
 let nowTimer:ReturnType<typeof setInterval>
+let hourPxRaf = 0
+let hourPxQueued = false
+let lastCalCardHeight = -1
 
 function recalcHourPx(cardOverride?: HTMLElement | null, explicitHeight?: number) {
   if (viewMode.value !== 'week' && viewMode.value !== 'day') return
@@ -954,13 +957,28 @@ onMounted(()=>{
     }
     if(viewMode.value==='week' || viewMode.value==='day') {
       const card = entry.target as HTMLElement
-      recalcHourPx(card, entry.contentRect.height || card.clientHeight)
+      const nextHeight = entry.contentRect.height || card.clientHeight
+      if (Math.abs(nextHeight - lastCalCardHeight) < 1) return
+      lastCalCardHeight = nextHeight
+      if (hourPxQueued) return
+      const run = () => {
+        hourPxQueued = false
+        hourPxRaf = 0
+        recalcHourPx(card, lastCalCardHeight)
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        hourPxQueued = true
+        const id = requestAnimationFrame(run)
+        if (hourPxQueued) hourPxRaf = id
+      } else {
+        run()
+      }
     }
   })
   const card=calendarRoot.value?.querySelector('.cal-card')
   if(card)monthObserver.observe(card)
 })
-onBeforeUnmount(()=>{monthObserver?.disconnect();clearInterval(nowTimer)})
+onBeforeUnmount(()=>{hourPxQueued=false;if(hourPxRaf)cancelAnimationFrame(hourPxRaf);monthObserver?.disconnect();clearInterval(nowTimer)})
 function openDay(day:string){ selectedDate.value=day;viewMode.value='day' }
 function pastEvent(event:CalEvt) {
   if(event.taskId && !event.completed && event.deadline)return false

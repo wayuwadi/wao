@@ -741,13 +741,25 @@ export const useDirectMedia = defineStore('directMedia', () => {
   function applyState(roomId: string, state: DirectMediaState, fromEvent = false) {
     const previous = roomStates.value[roomId]
     const resolvedTransportMode = state.transportMode ?? previous?.transportMode ?? 'p2p'
+    const nextIceServers = state.iceServers.length ? state.iceServers : previous?.iceServers ?? []
     const normalized: DirectMediaState = {
       roomId,
       participants: state.participants,
-      iceServers: state.iceServers.length ? state.iceServers : previous?.iceServers ?? [],
+      iceServers: nextIceServers,
       transportMode: resolvedTransportMode,
       callId: state.callId ?? null,
       startedAt: state.startedAt ?? null,
+    }
+    if (
+      !fromEvent &&
+      previous &&
+      previous.transportMode === normalized.transportMode &&
+      previous.callId === normalized.callId &&
+      previous.startedAt === normalized.startedAt &&
+      JSON.stringify(previous.participants) === JSON.stringify(normalized.participants) &&
+      JSON.stringify(previous.iceServers) === JSON.stringify(normalized.iceServers)
+    ) {
+      return
     }
     roomStates.value = {
       ...roomStates.value,
@@ -1354,16 +1366,39 @@ export const useDirectMedia = defineStore('directMedia', () => {
     heartbeat = undefined
   }
 
+  let pollWindowBlurred = false
+  function refreshPolledRooms() {
+    const rooms = new Set([...surfaces.value, activeRoomId.value].filter(Boolean))
+    for (const roomId of rooms) void refreshRoomState(roomId)
+  }
+  function onPollBlur() {
+    pollWindowBlurred = true
+  }
+  function onPollFocus() {
+    pollWindowBlurred = false
+    if ((typeof document === 'undefined' || !document.hidden) && surfaces.value.length > 0) {
+      refreshPolledRooms()
+    }
+  }
   function syncPolling() {
     const needed = isNativeChatProtocol() && (surfaces.value.length > 0 || engaged.value)
     if (needed && poller === undefined) {
+      if (typeof window !== 'undefined') {
+        window.addEventListener('blur', onPollBlur)
+        window.addEventListener('focus', onPollFocus)
+      }
       poller = setInterval(() => {
-        const rooms = new Set([...surfaces.value, activeRoomId.value].filter(Boolean))
-        for (const roomId of rooms) void refreshRoomState(roomId)
+        if (!engaged.value && ((typeof document !== 'undefined' && document.hidden) || pollWindowBlurred)) return
+        refreshPolledRooms()
       }, DIRECT_MEDIA_POLL_MS)
     } else if (!needed && poller !== undefined) {
       clearInterval(poller)
       poller = undefined
+      pollWindowBlurred = false
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('blur', onPollBlur)
+        window.removeEventListener('focus', onPollFocus)
+      }
     }
   }
 
@@ -2547,8 +2582,15 @@ export const useDirectMedia = defineStore('directMedia', () => {
       pipSyncEpoch.value += 1
       void closeNativeFloatingPip(pipSyncEpoch.value)
     }
-    if (poller !== undefined) clearInterval(poller)
+    if (poller !== undefined) {
+      clearInterval(poller)
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('blur', onPollBlur)
+        window.removeEventListener('focus', onPollFocus)
+      }
+    }
     poller = undefined
+    pollWindowBlurred = false
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('beforeunload', onBeforeUnload)

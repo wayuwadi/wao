@@ -500,7 +500,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   border-radius: inherit;
   background: var(--wao-ritual-dot);
   pointer-events: none;
-  will-change: transform, opacity;
   animation: sideRitualBreathe 2.6s ease-in-out infinite;
 }
 @keyframes sideRitualBreathe {
@@ -535,6 +534,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 0 8px;
+  contain: layout style;
 }
 .items {
   flex: none;

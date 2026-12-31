@@ -33,7 +33,7 @@ onBeforeUnmount(() => {
 })
 const pages = shallowReactive(new Map<string, RouteLocationNormalizedLoaded>())
 const retained = new Set<string>()
-const MAX_RETAINED_INACTIVE_TABS = 2
+const MAX_RETAINED_INACTIVE_TABS = 1
 const errors = shallowReactive(new Map<string, string>())
 const active = computed(() => tabFromRoute(route)?.key || route.path)
 function snapshot(location: RouteLocationNormalizedLoaded) {

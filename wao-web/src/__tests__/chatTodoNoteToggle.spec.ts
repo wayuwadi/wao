@@ -186,6 +186,8 @@ describe('聊天消息快捷「转待办 / 转小记」二次点击取消（Togg
 
     wrapper = await mountThread()
     const row1 = wrapper.get('article[data-seq="1"]')
+    await row1.trigger('pointerenter')
+    await flushPromises()
 
     // 1. 首次点击：创建待办 -> 展示徽标、激活按钮态、Tooltip 切为取消待办 (A)、轻提示「任务已添加到我的收集箱」
     const todoBtn = () => row1.get('.im-hover-tools button[aria-label="转待办"], .im-hover-tools button[aria-label="取消待办"]')
@@ -259,6 +261,8 @@ describe('聊天消息快捷「转待办 / 转小记」二次点击取消（Togg
 
     wrapper = await mountThread()
     const row2 = wrapper.get('article[data-seq="2"]')
+    await row2.trigger('pointerenter')
+    await flushPromises()
     const noteBtn = () => row2.get('.im-hover-tools button[aria-label="转小记"], .im-hover-tools button[aria-label="取消小记"]')
 
     // 1. 首次点击：创建小记
@@ -375,6 +379,8 @@ describe('聊天消息快捷「转待办 / 转小记」二次点击取消（Togg
 
     const row1 = wrapper.get('article[data-seq="1"]')
     expect(row1.find('.im-conv-chip.is-todo').exists()).toBe(true)
+    await row1.trigger('pointerenter')
+    await flushPromises()
 
     await row1.get('.im-hover-tools button[aria-label="取消待办"]').trigger('click')
     await flushPromises()
@@ -502,6 +508,8 @@ describe('聊天消息快捷「转待办 / 转小记」二次点击取消（Togg
     ])
 
     const row1 = wrapper.get('article[data-seq="1"]')
+    await row1.trigger('pointerenter')
+    await flushPromises()
     const btn = row1.get('.im-hover-tools button[aria-label="转待办"]')
     expect(btn.attributes('aria-pressed')).toBe('false')
     expect(btn.classes()).not.toContain('is-converted-todo')

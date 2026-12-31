@@ -291,7 +291,6 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-caption);
   white-space: nowrap;
   cursor: pointer;
-  backdrop-filter: blur(12px);
   transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, color 0.2s ease;
 }
 .wao-time-trigger:hover,

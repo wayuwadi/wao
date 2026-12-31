@@ -78,7 +78,7 @@ async function load() {
   }
 }
 
-const poller = createVisibilityPoller(load, () => 60_000)
+const poller = createVisibilityPoller(load, () => 60_000, document, () => false, () => null)
 watch(owner, identity => {
   request++
   close()
@@ -179,7 +179,6 @@ onBeforeUnmount(() => { request++; poller.stop() })
   box-shadow: var(--wao-home-pill-shadow);
   color: var(--wao-text);
   white-space: nowrap;
-  backdrop-filter: blur(12px);
   transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
 .integrated .tianren-link:hover,

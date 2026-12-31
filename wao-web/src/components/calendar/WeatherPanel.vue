@@ -66,8 +66,11 @@ function locate() {
     locating.value = false; locationError.value = '定位未成功，可允许浏览器定位后重试，或直接搜索城市'
   }, { enableHighAccuracy: false, timeout: 10_000, maximumAge: 300_000 })
 }
-onMounted(() => { weather.checkFreshness(); if (weather.stale) void weather.refresh(); timer = setInterval(() => { if (!document.hidden) weather.checkFreshness() }, 60_000) })
-onUnmounted(() => { active = false; sequence++; if (timer) clearInterval(timer) })
+let weatherWindowBlurred = false
+const onWeatherBlur = () => { weatherWindowBlurred = true }
+const onWeatherFocus = () => { weatherWindowBlurred = false; if (!document.hidden) weather.checkFreshness() }
+onMounted(() => { weather.checkFreshness(); if (weather.stale) void weather.refresh(); window.addEventListener('blur', onWeatherBlur); window.addEventListener('focus', onWeatherFocus); timer = setInterval(() => { if (!document.hidden && !weatherWindowBlurred) weather.checkFreshness() }, 60_000) })
+onUnmounted(() => { active = false; sequence++; window.removeEventListener('blur', onWeatherBlur); window.removeEventListener('focus', onWeatherFocus); if (timer) clearInterval(timer) })
 </script>
 
 <template>
@@ -173,7 +176,7 @@ header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header strong{fle
 .weather-toolbar header strong { font-weight: 500; }
 .weather-glance.weather-toolbar.weather-compact{border:0!important;padding:0!important;gap:0;justify-content:flex-end;max-width:100%}
 .weather-glance-line{display:flex;align-items:center;gap:4px;min-height:var(--wao-home-pill-height);min-width:0;white-space:nowrap;font-size:var(--wao-font-caption);color:var(--wao-text-2)}
-.weather-glance-trigger{display:inline-flex;align-items:center;gap:6px;min-height:var(--wao-home-pill-height);min-width:0;padding:5px 12px;border:1px solid var(--wao-home-pill-border);border-radius:var(--wao-radius-pill);background:var(--wao-home-pill-bg);box-shadow:var(--wao-home-pill-shadow);color:var(--wao-text-2);font:inherit;font-size:var(--wao-font-caption);backdrop-filter:blur(12px);transition:background-color .2s ease,border-color .2s ease,color .2s ease}
+.weather-glance-trigger{display:inline-flex;align-items:center;gap:6px;min-height:var(--wao-home-pill-height);min-width:0;padding:5px 12px;border:1px solid var(--wao-home-pill-border);border-radius:var(--wao-radius-pill);background:var(--wao-home-pill-bg);box-shadow:var(--wao-home-pill-shadow);color:var(--wao-text-2);font:inherit;font-size:var(--wao-font-caption);transition:background-color .2s ease,border-color .2s ease,color .2s ease}
 .weather-glance-trigger:hover,.weather-glance-trigger[aria-expanded="true"]{background:var(--wao-home-pill-hover);border-color:var(--wao-line-strong);color:var(--wao-text)}
 .weather-glance-trigger [role="status"]{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .weather-glance-icon{font-size:var(--wao-font-section);line-height:1;color:var(--wao-text-3);font-style:normal}

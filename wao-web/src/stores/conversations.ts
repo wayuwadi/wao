@@ -84,7 +84,7 @@ const MAX_VIEWPORT_STATES = 20
 const MAX_RECENT_RECALLS = 50
 const MAX_AVATAR_BYTES = 512 * 1024
 const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024
-const MAX_MEMORY_IMAGE_URLS = 48
+const MAX_MEMORY_IMAGE_URLS = 24
 const PREFETCH_CANDIDATES = 5
 const PREFETCH_BATCH_LIMIT = 3
 const PREFETCH_CONCURRENCY = 2
@@ -256,7 +256,12 @@ function recordSignature(rec: Record<string, unknown> | undefined | null): strin
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i]!
     const v = rec[k]
-    out += `${k}=${v && typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}\x01`
+    if (v && typeof v === 'object') {
+      const obj = v as Record<string, unknown>
+      out += `${k}=${obj.state ?? ''}\x03${obj.activity ?? ''}\x03${obj.updatedAt ?? ''}\x03${obj.lastActiveAt ?? ''}\x03${obj.device ?? ''}\x03${obj.online ?? ''}\x03${obj.hidden ?? ''}\x01`
+    } else {
+      out += `${k}=${String(v ?? '')}\x01`
+    }
   }
   return out
 }
@@ -751,6 +756,17 @@ export const useConversations = defineStore('conversations', () => {
       const parsed = parseChatFileUrl(url)
       if (!parsed || parsed.roomId !== roomId) continue
       if (maxJoinedSeq !== undefined && parsed.seq > maxJoinedSeq) continue
+      imageUrls.delete(url)
+      imageFallback.delete(url)
+      revokeUrlSafe(objectUrl)
+    }
+  }
+
+  function pruneChatImagesExcept(keepRoomId?: string) {
+    if (imageUrls.size <= 12) return
+    for (const [url, objectUrl] of [...imageUrls.entries()]) {
+      const parsed = parseChatFileUrl(url)
+      if (keepRoomId && parsed?.roomId === keepRoomId) continue
       imageUrls.delete(url)
       imageFallback.delete(url)
       revokeUrlSafe(objectUrl)
@@ -1914,11 +1930,13 @@ export const useConversations = defineStore('conversations', () => {
         error.value = ''
         return
       }
+      let inboxCandidate: Inbox = raw
       if (raw.typingByRoom !== undefined) {
         hydrateTypingFromInbox(raw.typingByRoom, refreshStartedAt)
+        const { typingByRoom: _transientTyping, ...rawWithoutTyping } = raw
+        inboxCandidate = rawWithoutTyping
       }
-      const { typingByRoom: _transientTyping, ...rawWithoutTyping } = raw
-      const { inbox: value } = normalizeInbox(rawWithoutTyping)
+      const { inbox: value } = normalizeInbox(inboxCandidate)
       const fullSignature = inboxFullSignature(value)
       if (ready.value && fullSignature === lastAppliedInboxSignature) {
         clearTimeout(expiry)
@@ -1994,9 +2012,9 @@ export const useConversations = defineStore('conversations', () => {
           lastSavedInboxSignature = signature
           void pruneRoomPages(scope, validJoinedSeqs)
           void saveInboxCache(scope, value)
+          warmAvatars(value)
+          void prefetchRecent(value, scope)
         }
-        warmAvatars(value)
-        void prefetchRecent(value, scope)
       }
     } catch (e) {
       if (request !== key) return
@@ -2187,5 +2205,6 @@ export const useConversations = defineStore('conversations', () => {
     warmRoomImages,
     evictMessageImage,
     evictMessageImages,
+    pruneChatImagesExcept,
   }
 })

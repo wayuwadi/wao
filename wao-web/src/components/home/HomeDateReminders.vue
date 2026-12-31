@@ -36,6 +36,7 @@ const queue = ref<HomeDateQueue>(),
   placed = ref(false)
 const active = ref(true),
   hidden = ref(false),
+  windowBlurred = ref(false),
   intersecting = ref(true),
   reduced = ref(false)
 const held = ref(false),
@@ -222,7 +223,7 @@ function input(event: Event) {
   if (shown.value) clear()
 }
 function tick() {
-  if ((typeof document !== 'undefined' && document.hidden) || paused.value) return
+  if ((typeof document !== 'undefined' && document.hidden) || windowBlurred.value || paused.value) return
   const day = dayFormatter.format(Date.now())
   if (day !== currentDay.value) {
     currentDay.value = day
@@ -285,12 +286,16 @@ watch(paused, (value) => {
   if (value) clear()
   else lastInput = Date.now()
 })
+function onWindowBlur() { windowBlurred.value = true }
+function onWindowFocus() { windowBlurred.value = false }
 onMounted(() => {
   hidden.value = document.hidden
   media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   motion()
   media?.addEventListener('change', motion)
   document.addEventListener('visibilitychange', visibility)
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('focus', onWindowFocus)
   document.addEventListener('pointerdown', input, true)
   document.addEventListener('keydown', input, true)
   window.addEventListener('wao-home-date-changed', changed)
@@ -330,6 +335,8 @@ onBeforeUnmount(() => {
   resize?.disconnect()
   media?.removeEventListener('change', motion)
   document.removeEventListener('visibilitychange', visibility)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('focus', onWindowFocus)
   document.removeEventListener('pointerdown', input, true)
   document.removeEventListener('keydown', input, true)
   window.removeEventListener('wao-home-date-changed', changed)

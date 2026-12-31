@@ -323,17 +323,55 @@ function measureNotePreview(id: string) {
   const body = notePreviewBodies.get(id)
   if (!body) return
   const shouldCollapse = body.scrollHeight > NOTE_PREVIEW_BODY_MAX_HEIGHT
-  // 双列卡片展开后会横跨整行变宽，折行减少可能使高度回落到阈值以下；
-  // 展开期间不反向撤销可展开标记，避免「展开→变矮→收起→变高→再展开」死循环。
   if (!shouldCollapse && props.gallery && isNotePreviewExpanded(id)) return
   const currentlyExpandable = isNotePreviewExpandable(id)
   if (currentlyExpandable === shouldCollapse) return
   notePreviewOverflowIds.value = shouldCollapse
     ? [...notePreviewOverflowIds.value, id]
     : notePreviewOverflowIds.value.filter(item => item !== id)
-  // 编辑器重挂载时正文会短暂为空；保留用户选择，实际短文仍由 overflow 判断自然收高。
 }
-function scheduleNotePreviewMeasure(id: string) { void nextTick(() => measureNotePreview(id)) }
+const pendingPreviewMeasureIds = new Set<string>()
+let previewMeasureQueued = false
+function applyNotePreviewMeasurements(ids: Iterable<string>) {
+  const toAdd: string[] = []
+  const toRemove = new Set<string>()
+  const currentSet = new Set(notePreviewOverflowIds.value)
+  // 阶段 1：仅读取布局高度，避免循环内读/写交替触发强制同步回流
+  const reads: Array<{ id: string; shouldCollapse: boolean }> = []
+  for (const id of ids) {
+    const body = notePreviewBodies.get(id)
+    if (!body) continue
+    const shouldCollapse = body.scrollHeight > NOTE_PREVIEW_BODY_MAX_HEIGHT
+    // 双列卡片展开后会横跨整行变宽，折行减少可能使高度回落到阈值以下；
+    // 展开期间不反向撤销可展开标记，避免「展开→变矮→收起→变高→再展开」死循环。
+    if (!shouldCollapse && props.gallery && isNotePreviewExpanded(id)) continue
+    reads.push({ id, shouldCollapse })
+  }
+  // 阶段 2：批量计算并一次性原子写入响应式状态
+  for (const { id, shouldCollapse } of reads) {
+    const currentlyExpandable = currentSet.has(id)
+    if (currentlyExpandable === shouldCollapse) continue
+    if (shouldCollapse) toAdd.push(id)
+    else toRemove.add(id)
+  }
+  if (!toAdd.length && !toRemove.size) return
+  notePreviewOverflowIds.value = [
+    ...notePreviewOverflowIds.value.filter(item => !toRemove.has(item)),
+    ...toAdd,
+  ]
+}
+function scheduleNotePreviewMeasure(id: string) {
+  pendingPreviewMeasureIds.add(id)
+  if (previewMeasureQueued) return
+  previewMeasureQueued = true
+  void nextTick(() => {
+    previewMeasureQueued = false
+    if (!pendingPreviewMeasureIds.size) return
+    const batch = [...pendingPreviewMeasureIds]
+    pendingPreviewMeasureIds.clear()
+    applyNotePreviewMeasurements(batch)
+  })
+}
 function setNotePreviewBody(id: string, value: unknown) {
   const previous = notePreviewBodies.get(id)
   const body = value instanceof HTMLElement ? value : null
@@ -352,7 +390,7 @@ function onNoteCharacterCount(id: string, count: number) {
   scheduleNotePreviewMeasure(id)
 }
 function measureAllNotePreviews() {
-  for (const id of notePreviewBodies.keys()) measureNotePreview(id)
+  applyNotePreviewMeasurements(notePreviewBodies.keys())
 }
 const previewImage = ref<NotePreviewImage | null>(null)
 const previewImages = ref<NotePreviewImage[]>([])
@@ -1804,7 +1842,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
           <div class="note-content" @click.capture="openInlineImage($event, note)">
             <div v-if="cardCoverImages(note).length" class="note-cover-images" :class="{ expanded: isNotePreviewExpanded(note.id) }" aria-label="小记封面图">
               <button v-for="(image, index) in cardCoverImages(note)" :key="`${image.src}:${index}`" class="note-cover-image" type="button" :aria-label="`放大封面图：${imageDisplayName(image.alt, index + 1)}`" :title="imageDisplayName(image.alt, index + 1)" @click.stop="openImage(image, $event, cardImages(note), Math.max(0, cardImages(note).findIndex(item => item.src === image.src)))">
-                <img :src="image.src" :alt="imageDisplayName(image.alt, index + 1)" loading="lazy">
+                <img :src="image.src" :alt="imageDisplayName(image.alt, index + 1)" loading="lazy" decoding="async">
               </button>
             </div>
             <div class="note-body" :ref="value => setNotePreviewBody(note.id, value)"><div v-if="focusSummaries.get(note.id) && !expandedIds.includes(note.id)" class="focus-note-preview">
@@ -2013,7 +2051,7 @@ h1 i { color: #7a5cc6; }
 .companion-receipt { color:var(--wao-primary-text); opacity:0; visibility:hidden; }
 .companion-receipt.unread, .note-card:hover .companion-receipt, .note-card:focus-within .companion-receipt { opacity:1; visibility:visible; }
 .writing-pane :deep(.note-composer:not(.fullscreen)) { min-height: min(650px, calc(100dvh - 210px)); max-height: calc(100dvh - 155px); }
-.notes-list { min-width: 0; padding: 0 20px 24px; border-left:1px solid var(--wao-line); background: var(--wao-bg-sub); scroll-padding-block: 24px; }
+.notes-list { min-width: 0; padding: 0 20px 24px; border-left:1px solid var(--wao-line); background: var(--wao-bg-sub); scroll-padding-block: 24px; contain: layout style; }
 .list-toolbar, .search, .note-meta, .note-actions, .sort { display: flex; align-items: center; gap: 10px; }
 .list-toolbar { margin-bottom: 8px; gap: 8px; flex-wrap: wrap; position: relative; }
 button, a, select { color: var(--wao-text-3); font-size: var(--wao-font-body); }
@@ -2062,7 +2100,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .note-card {
   position:relative; box-sizing:border-box; min-width:0; background:var(--wao-bg-card);
   border:1px solid var(--wao-line); border-radius:var(--wao-radius-card);
-  padding:var(--wao-space-3); margin-bottom:12px; transition:border-color .16s, box-shadow .16s;
+  padding:var(--wao-space-3); margin-bottom:12px; contain:layout style; transition:border-color .16s, box-shadow .16s;
 }
 .note-card.system-generated { background: color-mix(in srgb, var(--note-system-color) 3%, var(--wao-bg-card)); border-color: color-mix(in srgb, var(--note-system-color) 12%, var(--wao-line-control)); }
 .author.system-author { display: inline-flex; align-items: center; gap: 4px; color: var(--wao-primary-text); background: color-mix(in srgb, var(--wao-primary) 13%, var(--wao-bg-card)); padding: 3px 7px; border-radius: 6px; }
@@ -2227,7 +2265,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
   .reader-columns > .reader-images { position: static; max-height: none; overflow: visible; }
 }
 
-.notes-back-top { position: fixed; right: 28px; bottom: 28px; z-index: 30; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid color-mix(in srgb, var(--wao-primary) 24%, transparent); border-radius: 50%; background: color-mix(in srgb, var(--wao-bg-card) 88%, transparent); color: var(--wao-primary-text); box-shadow: 0 8px 24px rgba(40, 48, 90, .16); backdrop-filter: blur(10px); font-size: 20px; animation: notes-rocket-in .2s ease-out; }
+.notes-back-top { position: fixed; right: 28px; bottom: 28px; z-index: 30; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid color-mix(in srgb, var(--wao-primary) 24%, transparent); border-radius: 50%; background: var(--wao-bg-card); color: var(--wao-primary-text); box-shadow: 0 8px 24px rgba(40, 48, 90, .16); font-size: 20px; animation: notes-rocket-in .2s ease-out; }
 .notes-back-top:hover { transform: translateY(-2px); box-shadow: 0 12px 28px rgba(40, 48, 90, .22); }
 .notes-back-top:focus-visible { outline: 3px solid var(--wao-primary); outline-offset: 3px; }
 @keyframes notes-rocket-in { from { opacity: 0; transform: translateY(8px) scale(.86); } to { opacity: 1; transform: translateY(0) scale(1); } }
