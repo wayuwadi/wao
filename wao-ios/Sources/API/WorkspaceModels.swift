@@ -1060,6 +1060,15 @@ enum ConversationTimelineLayout {
         return (visibleBottom - visibleTop) >= threshold
     }
 
+    static func updatedLatestVisibleSeq(
+        current: Int?,
+        messageSeq: Int,
+        isVisible: Bool
+    ) -> Int? {
+        if isVisible { return messageSeq }
+        return current == messageSeq ? nil : current
+    }
+
     static func canMarkLatestRead(
         atEnd: Bool,
         latestMessageVisible: Bool,

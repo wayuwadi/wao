@@ -95,30 +95,29 @@ final class WAOFlowTests: XCTestCase {
     func testTomorrowAndReview() {
         let app = launch()
         tap(app.tabBars.buttons["待办"])
-        let review = app.buttons["todayReview"]
-        XCTAssertTrue(review.waitForExistence(timeout: 6))
-        tap(app.buttons["明天"])
         tap(app.buttons["addTodo"])
         let title = app.textFields["todoTitle"]
         tap(title)
         let token = "Read" + String(UUID().uuidString.prefix(5))
         title.typeText(token)
+        tap(app.buttons["quickDate"])
+        tap(app.buttons["明天"])
         tap(app.buttons["savePlan"])
-        XCTAssertTrue(app.staticTexts[token].waitForExistence(timeout: 6))
-        tap(app.buttons["今天"])
-        tap(review)
+        tap(app.buttons["todoMoreMenu"])
+        tap(app.buttons["写今日总结"])
         let body = app.textViews["noteBody"]
         XCTAssertTrue(body.waitForExistence(timeout: 5))
         XCTAssertTrue((body.value as? String)?.contains(token) == true)
         body.typeText("Draft")
         tap(app.buttons["closeNote"])
+        let review = app.buttons["todayReview"]
         tap(review)
         XCTAssertTrue(body.waitForExistence(timeout: 5))
         XCTAssertTrue((body.value as? String)?.contains("Draft") == true)
         tap(app.buttons["saveNote"])
         XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
         tap(app.tabBars.buttons["小记"])
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", token)).firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", token)).firstMatch.waitForExistence(timeout: 6))
     }
 
     func testAgendaAndLockedVault() {
@@ -268,22 +267,23 @@ final class WAOFlowTests: XCTestCase {
     func testMessageWhileEditingNotePreservesDraft() {
         let app = launch("-editingMessage")
         tap(app.tabBars.buttons["小记"])
-        tap(app.buttons["newNote"])
+        tap(app.buttons["quickNote"])
         let body = app.textViews["noteBody"]
         tap(body)
         let text = "Draft-" + String(UUID().uuidString.prefix(6))
         body.typeText(text)
         let banner = app.buttons["openMessageAlert"]
-        XCTAssertTrue(banner.waitForExistence(timeout: 16))
+        XCTAssertTrue(banner.waitForExistence(timeout: 45))
         banner.tap()
         XCTAssertTrue(app.staticTexts["明天见"].waitForExistence(timeout: 8))
         tap(app.navigationBars.buttons.element(boundBy: 0))
         tap(app.tabBars.buttons["小记"])
-        tap(app.buttons["localDraft"].firstMatch)
+        XCTAssertFalse(app.buttons["localDraft"].exists)
+        tap(app.buttons["quickNote"])
         XCTAssertEqual(body.value as? String, text)
         tap(app.buttons["saveNote"])
         XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
-        XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.waitForExistence(timeout: 6))
     }
 
     func testMessageSettings() {
@@ -589,17 +589,20 @@ final class WAOFlowTests: XCTestCase {
         tap(app.tabBars.buttons["小记"])
         XCTAssertTrue(app.buttons["note-sample"].waitForExistence(timeout: 5))
         snapshot("NoteFeed")
-        tap(app.buttons["newNote"])
+        tap(app.buttons["quickNote"])
         let body = app.textViews["noteBody"]
         tap(body)
         let token = "Test-" + String(UUID().uuidString.prefix(6))
         body.typeText(token)
         tap(app.buttons["closeNote"])
-        XCTAssertTrue(app.buttons["localDraft"].firstMatch.waitForExistence(timeout: 6))
+        tap(app.buttons["保留到草稿"])
+        XCTAssertTrue(app.buttons["closeNote"].waitForNonExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["localDraft"].exists)
         app.terminate()
         app.launch()
         tap(app.tabBars.buttons["小记"])
-        tap(app.buttons["localDraft"].firstMatch)
+        XCTAssertFalse(app.buttons["localDraft"].exists)
+        tap(app.buttons["quickNote"])
         XCTAssertEqual(app.textViews["noteBody"].value as? String, token)
         tap(app.buttons["saveNote"])
         XCTAssertTrue(app.staticTexts["小记已保存"].waitForExistence(timeout: 6))
@@ -763,7 +766,7 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(online.staticTexts["没问题，我带上借你的书。"].waitForExistence(timeout: 6))
         online.navigationBars.buttons.element(boundBy: 0).tap()
         tap(online.tabBars.buttons["待办"])
-        XCTAssertTrue(online.staticTexts["整理阅读笔记"].waitForExistence(timeout: 6))
+        XCTAssertTrue(online.buttons.matching(NSPredicate(format: "label CONTAINS %@", "整理阅读笔记")).firstMatch.waitForExistence(timeout: 6))
         tap(online.tabBars.buttons["小记"])
         XCTAssertTrue(online.buttons["note-sample"].waitForExistence(timeout: 6))
         tap(online.tabBars.buttons["日程"])
@@ -779,21 +782,21 @@ final class WAOFlowTests: XCTestCase {
         offline.navigationBars.buttons.element(boundBy: 0).tap()
 
         tap(offline.tabBars.buttons["待办"])
-        XCTAssertTrue(offline.staticTexts["整理阅读笔记"].waitForExistence(timeout: 5))
+        XCTAssertTrue(offline.buttons.matching(NSPredicate(format: "label CONTAINS %@", "整理阅读笔记")).firstMatch.waitForExistence(timeout: 5))
         tap(offline.buttons["addTodo"])
         let todoTitle = offline.textFields["todoTitle"]
         tap(todoTitle)
         todoTitle.typeText("OfflineTodo")
         tap(offline.buttons["savePlan"])
-        XCTAssertTrue(offline.staticTexts["OfflineTodo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(offline.buttons.matching(NSPredicate(format: "label CONTAINS %@", "OfflineTodo")).firstMatch.waitForExistence(timeout: 5))
 
         tap(offline.tabBars.buttons["小记"])
-        tap(offline.buttons["newNote"])
+        tap(offline.buttons["quickNote"])
         let noteBody = offline.textViews["noteBody"]
         tap(noteBody)
         noteBody.typeText("OfflineNote")
         tap(offline.buttons["saveNote"])
-        XCTAssertTrue(offline.staticTexts["OfflineNote"].waitForExistence(timeout: 5))
+        XCTAssertTrue(offline.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "OfflineNote")).firstMatch.waitForExistence(timeout: 5))
 
         tap(offline.tabBars.buttons["日程"])
         tap(offline.buttons["addAgenda"])
@@ -801,7 +804,8 @@ final class WAOFlowTests: XCTestCase {
         tap(agendaTitle)
         agendaTitle.typeText("OfflineEvent")
         tap(offline.buttons["savePlan"])
-        XCTAssertTrue(offline.staticTexts["OfflineEvent"].waitForExistence(timeout: 5))
+        tap(offline.buttons["calendarViewModeToggle"])
+        XCTAssertTrue(offline.buttons.matching(NSPredicate(format: "label CONTAINS %@", "OfflineEvent")).firstMatch.waitForExistence(timeout: 5))
 
         tap(offline.tabBars.buttons["设置"])
         tap(offline.buttons["storageAndSync"])

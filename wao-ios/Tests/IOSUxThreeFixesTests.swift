@@ -237,6 +237,154 @@ private final class UxFixesStubURLProtocol: URLProtocol {
         #expect(cleared.manualUnread == false)
     }
 
+    @Test func latestVisibleSeqDoesNotMarkNewlyArrivedOffscreenMessageAsRead() {
+        // User scrolled up slightly (atEnd == false), but seq 100 is still partially visible.
+        var latestVisibleSeq: Int? = nil
+        latestVisibleSeq = ConversationTimelineLayout.updatedLatestVisibleSeq(
+            current: latestVisibleSeq,
+            messageSeq: 100,
+            isVisible: true
+        )
+        #expect(latestVisibleSeq == 100)
+
+        // New message seq 101 arrives off-screen before layout updates -> latestVisibleSeq is still 100 != 101.
+        let latestArrivedSeq = 101
+        let canMarkBefore101Visible = ConversationTimelineLayout.canMarkLatestRead(
+            atEnd: false,
+            latestMessageVisible: latestVisibleSeq == latestArrivedSeq,
+            isJumpingToHistory: false
+        )
+        #expect(!canMarkBefore101Visible)
+
+        // Once user scrolls down and seq 101 actually enters viewport, latestVisibleSeq becomes 101.
+        latestVisibleSeq = ConversationTimelineLayout.updatedLatestVisibleSeq(
+            current: latestVisibleSeq,
+            messageSeq: 101,
+            isVisible: true
+        )
+        #expect(latestVisibleSeq == 101)
+        #expect(ConversationTimelineLayout.canMarkLatestRead(
+            atEnd: false,
+            latestMessageVisible: latestVisibleSeq == latestArrivedSeq,
+            isJumpingToHistory: false
+        ))
+
+        // Leaving viewport clears only the matching seq without clobbering a newer visible seq.
+        #expect(ConversationTimelineLayout.updatedLatestVisibleSeq(current: 101, messageSeq: 100, isVisible: false) == 101)
+        #expect(ConversationTimelineLayout.updatedLatestVisibleSeq(current: 101, messageSeq: 101, isVisible: false) == nil)
+    }
+
+    @MainActor @Test func markRoomReadOfflineNoOpsAndServer500RestoresRealUnread() async throws {
+        defer { UxFixesStubURLProtocol.handler = nil }
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var readAttempts = 0
+        var shouldFailRead = true
+        let api = makeClient { req in
+            let path = req.url?.path ?? ""
+            if req.httpMethod == "PUT", path == "/api/conversations/room-err/read/50" {
+                readAttempts += 1
+                if shouldFailRead {
+                    return (500, ["Content-Type": "application/json"], self.envelope("null", code: 500, message: "internal error"))
+                }
+                return (200, ["Content-Type": "application/json"], self.envelope("null"))
+            }
+            if req.httpMethod == "GET", path == "/api/conversations" {
+                let unread = shouldFailRead ? 1 : 0
+                let readSeq = shouldFailRead ? 49 : 50
+                let body = """
+                {"rooms":[{"id":"room-err","title":"娃哥","updatedAt":"2026-12-31T15:05:00","direct":true,"pinned":false,"muted":false,"unread":\(unread),"lastSeq":50,"readSeq":\(readSeq),"latestUnreadSeq":\(shouldFailRead ? "50" : "null"),"preview":"[图片]","manualUnread":false}],"people":[{"roomId":"room-err","memberId":"peer","name":"娃哥","joinedSeq":0,"readSeq":49}]}
+                """
+                return (200, ["Content-Type": "application/json"], self.envelope(body))
+            }
+            return (404, ["Content-Type": "application/json"], self.envelope("null", code: 404, message: "not found"))
+        }
+
+        let net = NetworkMonitor(initialOnline: true)
+        let space = Workspace(profile: demoProfile, api: api, root: root, network: net)
+        await space.refreshInbox()
+        #expect(space.room(id: "room-err")?.unread == 1)
+        #expect(space.inbox.badge == 1)
+
+        // 1) Offline: markRoomRead must NOT zero local unread or persist fake read state.
+        net.setOnline(false)
+        space.markRoomRead("room-err", through: 50)
+        let offlineResult = await space.markRoomReadAndWait("room-err", through: 50)
+        #expect(!offlineResult)
+        #expect(readAttempts == 0)
+        #expect(space.room(id: "room-err")?.unread == 1)
+        #expect(space.inbox.badge == 1)
+        #expect(space.drafts.cachedInbox()?.rooms.first(where: { $0.id == "room-err" })?.unread == 1)
+
+        // 2) Online HTTP 500: guard clears and refreshes inbox to restore true unread=1.
+        net.setOnline(true)
+        let failResult = await space.markRoomReadAndWait("room-err", through: 50)
+        #expect(!failResult)
+        #expect(readAttempts == 1)
+        #expect(space.room(id: "room-err")?.unread == 1)
+        #expect(space.inbox.badge == 1)
+
+        // 3) Subsequent retry succeeds and clears unread cleanly.
+        shouldFailRead = false
+        let okResult = await space.markRoomReadAndWait("room-err", through: 50)
+        #expect(okResult)
+        #expect(readAttempts == 2)
+        #expect(space.room(id: "room-err")?.unread == 0)
+        #expect(space.inbox.badge == 0)
+    }
+
+    @MainActor @Test func workspaceManualUnreadGuardBlocksStaleBounceAndRespectsSubsequentManualUnread() async throws {
+        defer { UxFixesStubURLProtocol.handler = nil }
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var serverManualUnread = true
+        let api = makeClient { req in
+            let path = req.url?.path ?? ""
+            if req.httpMethod == "PUT", path == "/api/conversations/room-manual/read/100" {
+                return (200, ["Content-Type": "application/json"], self.envelope("null"))
+            }
+            if req.httpMethod == "GET", path == "/api/conversations" {
+                let body = """
+                {"rooms":[{"id":"room-manual","title":"娃哥","updatedAt":"2026-12-31T15:00:00","direct":true,"pinned":false,"muted":false,"unread":0,"lastSeq":100,"readSeq":100,"preview":"已读后标未读","manualUnread":\(serverManualUnread ? "true" : "false")}],"people":[{"roomId":"room-manual","memberId":"peer","name":"娃哥","joinedSeq":0,"readSeq":100}]}
+                """
+                return (200, ["Content-Type": "application/json"], self.envelope(body))
+            }
+            return (404, ["Content-Type": "application/json"], self.envelope("null", code: 404, message: "not found"))
+        }
+
+        let space = Workspace(profile: demoProfile, api: api, root: root, network: NetworkMonitor(initialOnline: true))
+        await space.refreshInbox()
+        #expect(space.room(id: "room-manual")?.manualUnread == true)
+
+        // Mark read while server inbox still briefly returns stale manualUnread=true.
+        let cleared = await space.markRoomReadAndWait("room-manual", through: 100)
+        #expect(cleared)
+        #expect(space.room(id: "room-manual")?.manualUnread == false)
+
+        // Stale poll immediately after read MUST NOT bounce manualUnread back to true.
+        await space.refreshInbox()
+        #expect(space.room(id: "room-manual")?.manualUnread == false)
+
+        // Server converges to manualUnread=false -> guard prunes cleanly.
+        serverManualUnread = false
+        await space.refreshInbox()
+        #expect(space.room(id: "room-manual")?.manualUnread == false)
+
+        // Later manualUnread=true from Web/Mac MUST surface immediately.
+        serverManualUnread = true
+        await space.refreshInbox()
+        #expect(space.room(id: "room-manual")?.manualUnread == true)
+
+        // Explicit clearLocalReadGuard immediately removes an active guard.
+        _ = await space.markRoomReadAndWait("room-manual", through: 100)
+        #expect(space.room(id: "room-manual")?.manualUnread == false)
+        space.clearLocalReadGuard(for: "room-manual")
+        await space.refreshInbox()
+        #expect(space.room(id: "room-manual")?.manualUnread == true)
+    }
+
     // MARK: - Fix 2: Quick Note Drafts Folded into `+` Button
 
     @MainActor @Test func quickNoteDraftAutoSavesRestoresOnReopenAndClearsOnSaveOrDiscard() async throws {

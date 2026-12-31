@@ -313,6 +313,7 @@ final class Workspace: ObservableObject {
         var inFlight: Bool
         var token: Int
         var settledAt: Date?
+        var clearingManualUnread: Bool
     }
 
     private var inboxRequest = 0
@@ -514,9 +515,17 @@ final class Workspace: ObservableObject {
         return max(item.readSeq, guarded)
     }
 
+    func clearLocalReadGuard(for roomId: String) {
+        let trimmedRoom = roomId.trimmed
+        guard !trimmedRoom.isEmpty else { return }
+        localReadTasks[trimmedRoom]?.cancel()
+        localReadTasks.removeValue(forKey: trimmedRoom)
+        localReadGuards.removeValue(forKey: trimmedRoom)
+    }
+
     func markRoomRead(_ roomId: String, through seq: Int) {
         let trimmedRoom = roomId.trimmed
-        guard !trimmedRoom.isEmpty, seq > 0 else { return }
+        guard network.isOnline, !trimmedRoom.isEmpty, seq > 0 else { return }
         if let existing = localReadGuards[trimmedRoom],
            existing.inFlight,
            existing.seq >= seq,
@@ -526,9 +535,17 @@ final class Workspace: ObservableObject {
             return
         }
         let targetSeq = max(seq, localReadGuards[trimmedRoom]?.seq ?? 0)
+        let clearingManual = (room(id: trimmedRoom)?.manualUnread == true)
+            || (localReadGuards[trimmedRoom]?.clearingManualUnread == true)
         localReadToken += 1
         let token = localReadToken
-        localReadGuards[trimmedRoom] = LocalReadGuard(seq: targetSeq, inFlight: true, token: token, settledAt: nil)
+        localReadGuards[trimmedRoom] = LocalReadGuard(
+            seq: targetSeq,
+            inFlight: true,
+            token: token,
+            settledAt: nil,
+            clearingManualUnread: clearingManual
+        )
         applyOptimisticReadToInbox()
         localReadTasks[trimmedRoom]?.cancel()
         localReadTasks[trimmedRoom] = Task { [weak self] in
@@ -540,11 +557,19 @@ final class Workspace: ObservableObject {
     @discardableResult
     func markRoomReadAndWait(_ roomId: String, through seq: Int) async -> Bool {
         let trimmedRoom = roomId.trimmed
-        guard !trimmedRoom.isEmpty, seq > 0 else { return false }
+        guard network.isOnline, !trimmedRoom.isEmpty, seq > 0 else { return false }
         let targetSeq = max(seq, localReadGuards[trimmedRoom]?.seq ?? 0)
+        let clearingManual = (room(id: trimmedRoom)?.manualUnread == true)
+            || (localReadGuards[trimmedRoom]?.clearingManualUnread == true)
         localReadToken += 1
         let token = localReadToken
-        localReadGuards[trimmedRoom] = LocalReadGuard(seq: targetSeq, inFlight: true, token: token, settledAt: nil)
+        localReadGuards[trimmedRoom] = LocalReadGuard(
+            seq: targetSeq,
+            inFlight: true,
+            token: token,
+            settledAt: nil,
+            clearingManualUnread: clearingManual
+        )
         applyOptimisticReadToInbox()
         localReadTasks[trimmedRoom]?.cancel()
         localReadTasks[trimmedRoom] = nil
@@ -578,7 +603,12 @@ final class Workspace: ObservableObject {
         }
         do {
             try await api.read(roomId, through: seq)
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled else {
+                if localReadGuards[roomId]?.token == token {
+                    localReadGuards.removeValue(forKey: roomId)
+                }
+                return false
+            }
             if localReadGuards[roomId]?.token == token {
                 localReadGuards[roomId]?.inFlight = false
                 localReadGuards[roomId]?.settledAt = Date.now
@@ -587,8 +617,13 @@ final class Workspace: ObservableObject {
             await refreshInbox()
             return true
         } catch {
-            if localReadGuards[roomId]?.token == token {
+            let isCurrent = localReadGuards[roomId]?.token == token
+            if isCurrent {
                 localReadGuards.removeValue(forKey: roomId)
+            }
+            if isCurrent && !(error is CancellationError) && network.isOnline {
+                inboxEtag = nil
+                await refreshInbox()
             }
             return false
         }
@@ -608,8 +643,14 @@ final class Workspace: ObservableObject {
                 return room
             }
             if room.readSeq >= readGuard.seq {
-                if readGuard.inFlight && room.manualUnread == true {
-                    return room.markingRead(through: readGuard.seq)
+                if room.manualUnread == true {
+                    if readGuard.inFlight || readGuard.clearingManualUnread {
+                        return room.markingRead(through: readGuard.seq)
+                    }
+                    if pruneConverged {
+                        localReadGuards.removeValue(forKey: room.id)
+                    }
+                    return room
                 }
                 if pruneConverged && !readGuard.inFlight {
                     localReadGuards.removeValue(forKey: room.id)

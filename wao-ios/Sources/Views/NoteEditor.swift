@@ -13,6 +13,7 @@ struct NoteEditor: View {
     @State private var conflict = false
     @State private var discard = false
     @State private var confirmCloseDraft = false
+    @State private var finished = false
     @State private var importingToWeRead = false
     @State private var weReadNotice: String?
     @State private var linkedDocId: String?
@@ -129,7 +130,7 @@ struct NoteEditor: View {
                     else if stored { Label("草稿已存本机", systemImage: "checkmark") }
                     Spacer()
                     Text("\(draft.text.count) 字")
-                    if !draft.isEmpty || stored {
+                    if (draft.revision == nil ? hasUnsavedNewDraftContent : !draft.isEmpty) || stored {
                         Button("舍弃草稿", role: .destructive) { discard = true }
                     }
                 }.font(.footnote).foregroundStyle(.secondary)
@@ -140,9 +141,10 @@ struct NoteEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") {
-                        if draft.revision == nil {
+                        if draft.revision == nil && draft.reviewDay == nil {
                             if !hasUnsavedNewDraftContent {
                                 _ = try? space.discardNoteDraft(draft)
+                                finished = true
                                 dismiss()
                             } else {
                                 focused = false
@@ -195,7 +197,7 @@ struct NoteEditor: View {
             }
             .confirmationDialog("关闭未保存的小记？", isPresented: $confirmCloseDraft, titleVisibility: .visible) {
                 Button("保留到草稿") {
-                    if !failedToStore || persist() { dismiss() }
+                    if persist() { dismiss() }
                 }
                 Button("放弃草稿", role: .destructive) {
                     discardCurrentDraftAndDismiss()
@@ -205,7 +207,7 @@ struct NoteEditor: View {
                 Text("保留后，下次点击右下角 + 号会自动恢复继续编辑。")
             }
             .onChange(of: phase) {
-                if phase != .active {
+                if !finished && phase != .active {
                     _ = persist()
                 }
             }
@@ -237,7 +239,7 @@ struct NoteEditor: View {
         .onAppear { space.editingNote = true }
         .onDisappear { space.editingNote = false }
         .onChange(of: space.notificationRoom) {
-            guard space.notificationRoom != nil, !saving else { return }
+            guard !finished, space.notificationRoom != nil, !saving else { return }
             if persist() { dismiss() }
             else { space.notificationRoom = nil }
         }
@@ -305,6 +307,7 @@ struct NoteEditor: View {
     private func discardCurrentDraftAndDismiss() {
         do {
             try space.discardNoteDraft(draft)
+            finished = true
             stored = false
             failedToStore = false
             dismiss()
@@ -314,6 +317,7 @@ struct NoteEditor: View {
     }
 
     private func persist() -> Bool {
+        guard !finished else { return true }
         do {
             if draft.revision == nil && !hasUnsavedNewDraftContent {
                 try space.drafts.discard(draft)
@@ -366,6 +370,7 @@ struct NoteEditor: View {
         defer { saving = false }
         do {
             let (_, synced) = try await space.saveNoteLocalFirst(draft)
+            finished = true
             onSave(synced)
             dismiss()
         } catch {

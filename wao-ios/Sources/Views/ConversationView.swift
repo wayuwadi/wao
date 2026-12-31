@@ -72,7 +72,7 @@ struct ConversationView: View {
     @State private var preparing = false
     @State private var atEnd = true
     @State private var bottomMetrics: ConversationTimelineLayout.ScrollViewportMetrics?
-    @State private var latestMessageVisible = true
+    @State private var latestVisibleSeq: Int?
     @State private var scrollID: Int?
     @State private var lastRead: Int
     @State private var jump = 0
@@ -705,7 +705,11 @@ struct ConversationView: View {
             }
         }
         .onChange(of: atEnd) { if atEnd { markReadIfEligible() } }
-        .onChange(of: latestMessageVisible) { if latestMessageVisible { markReadIfEligible() } }
+        .onChange(of: latestVisibleSeq) {
+            if let latestSeq = timeline.messages.last?.seq, latestVisibleSeq == latestSeq {
+                markReadIfEligible()
+            }
+        }
         .task(id: picker) { if !picker.isEmpty { await prepareMedia(picker) } }
         .onChange(of: focused) { if focused { emojis = false } }
     }
@@ -840,8 +844,13 @@ struct ConversationView: View {
                                 )
                             } action: { isVisible in
                                 guard isLatest else { return }
-                                if latestMessageVisible != isVisible {
-                                    latestMessageVisible = isVisible
+                                let nextVisibleSeq = ConversationTimelineLayout.updatedLatestVisibleSeq(
+                                    current: latestVisibleSeq,
+                                    messageSeq: message.seq,
+                                    isVisible: isVisible
+                                )
+                                if latestVisibleSeq != nextVisibleSeq {
+                                    latestVisibleSeq = nextVisibleSeq
                                 }
                             }
                     }
@@ -2256,16 +2265,18 @@ struct ConversationView: View {
 
     @discardableResult
     private func markReadIfEligible(allowingDisappear: Bool = false) -> Bool {
-        guard (visible || allowingDisappear), !searching, phase == .active else { return false }
+        guard (visible || allowingDisappear), !searching, phase == .active, space.network.isOnline else { return false }
         let isJumping = highlightedJumpSeq != nil || space.pendingChatJump?.roomId == chat.id
+        let latestSeq = timeline.messages.last?.seq
+        let latestIsVisible = latestSeq != nil && latestVisibleSeq == latestSeq
         guard ConversationTimelineLayout.canMarkLatestRead(
             atEnd: atEnd,
-            latestMessageVisible: latestMessageVisible,
+            latestMessageVisible: latestIsVisible,
             isJumpingToHistory: isJumping
         ) else { return false }
         let room = space.room(id: chat.id)
         guard let seq = ConversationTimelineLayout.readTargetSeq(
-            latestSeq: timeline.messages.last?.seq,
+            latestSeq: latestSeq,
             lastReadSeq: lastRead,
             room: room
         ) else { return false }
