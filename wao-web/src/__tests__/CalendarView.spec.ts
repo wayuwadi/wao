@@ -171,6 +171,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     await w.get('[data-time-day="2026-11-06"] [data-hour="23"]').trigger('drop')
     await flushPromises()
     expect(data.tasks[0]).toMatchObject({ startAt: '2026-11-06T23:00', endAt: '2026-11-07T00:00', due: '2026-11-10' })
+    await w.get('[data-planner-scope="unplanned"]').trigger('click')
     expect(w.find('[data-planner-task="unplanned"]').exists()).toBe(false)
     expect(w.get('.schedule-feedback').text()).toContain('执行安排已保存')
     await w.get('.timeline-event').trigger('contextmenu')
