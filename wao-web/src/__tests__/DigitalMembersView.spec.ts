@@ -403,4 +403,70 @@ describe('数字成员图库持久化与并发', () => {
     expect(wrapper.text()).not.toContain('根据参考照片生成')
     wrapper.unmount()
   })
+
+  it('E7：正常态清除底部常驻隔离声明横幅，异常能力态仅展示轻量异常提示', async () => {
+    const enabledLib = library()
+    enabledLib.capability = {
+      referenceImage: true,
+      message: '本机参考图生成已启用；候选形象需要人工确认',
+    }
+    api.list.mockResolvedValueOnce(enabledLib)
+    const normalWrapper = mount(DigitalMembersView, options)
+    await flushPromises()
+    expect(normalWrapper.text()).not.toContain('原照片与形象素材仅当前账号可读')
+    expect(normalWrapper.find('.capability').exists()).toBe(false)
+    expect(normalWrapper.find('.capability-alert').exists()).toBe(false)
+    const primaryButtons = normalWrapper.findAll('button.primary')
+    expect(primaryButtons).toHaveLength(1)
+    expect(primaryButtons[0]!.text()).toContain('新建成员')
+    normalWrapper.unmount()
+
+    const disabledLib = library()
+    disabledLib.capability = {
+      referenceImage: false,
+      message: '当前执行器未验证参考图能力',
+    }
+    api.list.mockResolvedValueOnce(disabledLib)
+    const warnWrapper = mount(DigitalMembersView, options)
+    await flushPromises()
+    expect(warnWrapper.text()).not.toContain('原照片与形象素材仅当前账号可读')
+    expect(warnWrapper.find('.capability-alert').exists()).toBe(true)
+    expect(warnWrapper.get('.capability-alert').text()).toContain('当前执行器未验证参考图能力')
+    warnWrapper.unmount()
+  })
+
+  it('E7：非输入态 / 聚焦成员搜索、Esc 清空恢复全量，详情态 Esc 返回且卸载清理监听', async () => {
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const second: DigitalSubject = { ...subject(), id: 'pet-one', name: '小橘猫', kind: 'pet' }
+    api.list.mockResolvedValue(library([subject(), second]))
+    const wrapper = mount(DigitalMembersView, options)
+    await flushPromises()
+
+    const search = wrapper.get<HTMLInputElement>('input[type="search"]')
+    const focusSpy = vi.spyOn(search.element, 'focus')
+    const slashEvent = new KeyboardEvent('keydown', { key: '/', cancelable: true })
+    window.dispatchEvent(slashEvent)
+    expect(slashEvent.defaultPrevented).toBe(true)
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+
+    await search.setValue('小橘猫')
+    expect(wrapper.findAll('.member')).toHaveLength(1)
+    await search.trigger('keydown.esc')
+    expect(search.element.value).toBe('')
+    expect(wrapper.findAll('.member')).toHaveLength(2)
+
+    // 打开成员详情，非输入态 Esc 返回图库
+    await wrapper.get('.member').trigger('click')
+    expect(wrapper.find('.detail').exists()).toBe(true)
+    const escBack = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    window.dispatchEvent(escBack)
+    await flushPromises()
+    expect(escBack.defaultPrevented).toBe(true)
+    expect(wrapper.find('.detail').exists()).toBe(false)
+    expect(wrapper.findAll('.member')).toHaveLength(2)
+
+    wrapper.unmount()
+    expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
+    removeSpy.mockRestore()
+  })
 })

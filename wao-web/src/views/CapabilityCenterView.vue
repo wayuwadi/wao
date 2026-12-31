@@ -5,6 +5,7 @@ import {
   h,
   nextTick,
   onBeforeUnmount,
+  onMounted,
   ref,
   watch,
   type AsyncComponentLoader,
@@ -109,6 +110,40 @@ const page = ref(1),
   catalogPane = ref('overview'),
   selected = ref('cli')
 const pendingType = ref<'Skill' | 'Pet'>('Skill')
+const searchInput = ref<HTMLInputElement | null>(null)
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable ||
+    Boolean(target.closest('[contenteditable="true"]'))
+  )
+}
+
+function onCapabilityKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return
+  if (
+    event.key === '/' &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !isEditableElement(event.target)
+  ) {
+    if (!searchInput.value) return
+    event.preventDefault()
+    searchInput.value.focus()
+    searchInput.value.select()
+  }
+}
+
+function clearSearch() {
+  if (keyword.value) keyword.value = ''
+  searchInput.value?.blur()
+}
 const area = computed(() =>
   route.path.includes('/publish/') || route.path.includes('/reviews/')
     ? 'published'
@@ -477,7 +512,11 @@ void fetchSkillCategories()
     categories.value = result
   })
   .catch(() => {})
+onMounted(() => {
+  window.addEventListener('keydown', onCapabilityKeydown)
+})
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onCapabilityKeydown)
   loadGeneration++
   catalogGeneration++
   clearTimeout(searchTimer)
@@ -487,18 +526,14 @@ onBeforeUnmount(() => {
 <template>
   <main class="cap-center wao-page-frame">
     <header class="cap-center-header">
-      <div>
-        <span class="cap-eyebrow">WAO · 开放与扩展</span>
-        <h1>能力中心</h1>
-        <p>发现、连接、分享与管理 WAO 的能力。</p>
-      </div>
+      <h1>能力中心</h1>
       <button
         v-if="area !== 'bots'"
         type="button"
         class="cap-button primary"
         @click="session.authed ? publish() : login()"
       >
-        <i class="ri-upload-cloud-2-line" />发布资源
+        <i class="ri-upload-cloud-2-line" aria-hidden="true" />发布资源
       </button>
     </header>
     <nav class="cap-area-tabs" aria-label="能力中心管理区域">
@@ -534,12 +569,14 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <label class="cap-search"
-        ><i class="ri-search-line" /><input
+        ><i class="ri-search-line" aria-hidden="true" /><input
+          ref="searchInput"
           v-model="keyword"
           type="search"
           aria-label="搜索名称或能力"
-          placeholder="例如：发小记、查任务"
+          placeholder="例如：发小记、查任务（/）"
           maxlength="100"
+          @keydown.esc="clearSearch"
       /></label>
     </div>
     <div v-if="type === 'Skill' && area === 'discover'" class="cap-skill-filters">
@@ -824,7 +861,7 @@ onBeforeUnmount(() => {
               <div class="cap-actions">
                 <button
                   type="button"
-                  class="cap-button primary"
+                  class="cap-button"
                   :disabled="!capabilities.length"
                   @click="session.authed ? (catalogPane = 'permissions') : login()"
                 >
@@ -899,23 +936,13 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 .cap-center-header h1 {
   font-size: var(--wao-font-title);
-  margin: 4px 0;
+  margin: 0;
   font-weight: var(--wao-weight-heading);
   line-height: var(--wao-line-heading);
-}
-.cap-center-header p {
-  font-size: var(--wao-font-body);
-  color: var(--wao-text-3);
-  margin: 0;
-}
-.cap-eyebrow {
-  font-size: var(--wao-font-caption);
-  letter-spacing: 0.08em;
-  color: var(--wao-primary-text);
 }
 .cap-area-tabs {
   display: flex;
@@ -932,9 +959,13 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-body);
   cursor: pointer;
 }
+.cap-area-tabs button:hover {
+  color: var(--wao-text-2);
+}
 .cap-area-tabs button.active {
-  color: var(--wao-primary-text);
-  border-color: var(--wao-primary);
+  color: var(--wao-text);
+  font-weight: 600;
+  border-color: var(--wao-text);
 }
 .cap-toolbar {
   display: flex;
@@ -964,15 +995,19 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--wao-text-3);
   border-radius: 7px;
-  padding: 7px 9px;
+  padding: 7px 10px;
   font: inherit;
   font-size: var(--wao-font-body);
   cursor: pointer;
 }
+.cap-type-filters button:hover {
+  color: var(--wao-text);
+}
 .cap-type-filters button.active {
   background: var(--wao-bg-card);
-  color: var(--wao-primary-text);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--wao-text) 10%, transparent);
+  color: var(--wao-text);
+  font-weight: 600;
+  box-shadow: var(--wao-shadow-sm);
 }
 .cap-search {
   display: flex;
@@ -1025,9 +1060,19 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .cap-entry.active {
-  background: var(--wao-primary-soft);
-  border-color: var(--wao-primary);
-  box-shadow: 0 0 0 1px var(--wao-primary);
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line-strong);
+  border-left: 3px solid var(--wao-text);
+}
+.cap-entry .cap-icon,
+.cap-detail-heading .cap-icon {
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+}
+.cap-subtabs button.active {
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-weight: 600;
 }
 .cap-entry > span:last-child {
   min-width: 0;
@@ -1136,8 +1181,10 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .cap-resource-type-switch .active {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-weight: 600;
+  border: 1px solid var(--wao-line-control);
 }
 @container app-main (max-width: 900px) {
   .cap-center {

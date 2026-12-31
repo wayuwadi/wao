@@ -254,4 +254,47 @@ describe('能力中心真实目录与区域', () => {
     )
     restored.wrapper.unmount()
   })
+
+  it('E7：顶栏去 eyebrow 与废话副标题，发现态仅「发布资源」一处品牌蓝主按钮', async () => {
+    const { wrapper } = await render()
+    const header = wrapper.get('.cap-center-header')
+    expect(header.find('.cap-eyebrow').exists()).toBe(false)
+    expect(header.find('p').exists()).toBe(false)
+    expect(header.get('h1').text()).toBe('能力中心')
+    expect(wrapper.text()).not.toContain('WAO · 开放与扩展')
+    expect(wrapper.text()).not.toContain('发现、连接、分享与管理 WAO 的能力。')
+    const primaryButtons = wrapper.findAll('.cap-button.primary')
+    expect(primaryButtons).toHaveLength(1)
+    expect(primaryButtons[0]!.text()).toContain('发布资源')
+    wrapper.unmount()
+  })
+
+  it('E7：非输入态 / 聚焦搜索、Esc 清空恢复全量，卸载清理 keydown 监听', async () => {
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const { wrapper } = await render()
+    const search = wrapper.get<HTMLInputElement>('input[type="search"]')
+    const focusSpy = vi.spyOn(search.element, 'focus')
+
+    const slashEvent = new KeyboardEvent('keydown', { key: '/', cancelable: true })
+    window.dispatchEvent(slashEvent)
+    expect(slashEvent.defaultPrevented).toBe(true)
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+
+    // 输入态按 / 不劫持
+    focusSpy.mockClear()
+    const innerSlash = new KeyboardEvent('keydown', { key: '/', cancelable: true, bubbles: true })
+    search.element.dispatchEvent(innerSlash)
+    expect(focusSpy).not.toHaveBeenCalled()
+
+    // 输入筛选后按 Esc 清空并恢复全量列表
+    await search.setValue('不存在的关键词')
+    expect(wrapper.findAll('.cap-entry')).toHaveLength(0)
+    await search.trigger('keydown.esc')
+    expect(search.element.value).toBe('')
+    expect(wrapper.findAll('.cap-entry').length).toBeGreaterThanOrEqual(2)
+
+    wrapper.unmount()
+    expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
+    removeSpy.mockRestore()
+  })
 })
