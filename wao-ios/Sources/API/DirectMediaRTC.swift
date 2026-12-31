@@ -276,6 +276,7 @@ protocol DirectMediaRTCClient: AnyObject {
     var onPhaseChange: ((DirectMediaConnectionPhase) -> Void)? { get set }
     var onRemoteTracksChange: ((DirectMediaRemoteTracksSnapshot) -> Void)? { get set }
     var onAudioRouteChange: ((DirectMediaAudioRoute) -> Void)? { get set }
+    var onDataPacket: ((Data, String?) -> Void)? { get set }
 
     func connect(url: String, token: String) async throws
     func disconnect() async
@@ -392,6 +393,8 @@ final class DirectMediaSessionController: ObservableObject {
     @Published private(set) var primaryFeedOverride: DirectMediaFeedKind? = nil
     @Published private(set) var connectedURL: String? = nil
     @Published private(set) var roomName: String? = nil
+    @Published private(set) var overlayState = DirectMediaOverlayState()
+    @Published private(set) var overlayClockMs: Int64 = DirectMediaSessionController.currentTimeMs()
     @Published var transform = DirectMediaStageTransform()
 
     let roomId: String
@@ -403,7 +406,12 @@ final class DirectMediaSessionController: ObservableObject {
     private let rtc: DirectMediaRTCClient
     private let heartbeatInterval: TimeInterval
     private var heartbeatTask: Task<Void, Never>?
+    private var overlayTickTask: Task<Void, Never>?
     private var hasLeft = false
+
+    static func currentTimeMs() -> Int64 {
+        Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+    }
 
     init(
         roomId: String,
@@ -423,7 +431,14 @@ final class DirectMediaSessionController: ObservableObject {
         self.heartbeatInterval = heartbeatInterval
 
         self.rtc.onPhaseChange = { [weak self] newPhase in
-            self?.phase = newPhase
+            guard let self else { return }
+            self.phase = newPhase
+            switch newPhase {
+            case .disconnected, .failed:
+                self.clearOverlay()
+            default:
+                break
+            }
         }
         self.rtc.onRemoteTracksChange = { [weak self] snapshot in
             self?.remoteTracks = snapshot
@@ -436,6 +451,50 @@ final class DirectMediaSessionController: ObservableObject {
                 self?.speakerPreferred = false
             }
         }
+        self.rtc.onDataPacket = { [weak self] data, topic in
+            self?.handleIncomingDataPacket(data, topic: topic)
+        }
+    }
+
+    func handleIncomingDataPacket(_ data: Data, topic: String?, nowMs: Int64? = nil) {
+        guard let packet = DirectMediaOverlayParser.parse(data: data, topic: topic) else {
+            return
+        }
+        let effectiveNow = nowMs ?? Self.currentTimeMs()
+        overlayClockMs = effectiveNow
+        overlayState.apply(packet, nowMs: effectiveNow)
+        if overlayState.hasActiveItems {
+            startOverlayTickIfNeeded()
+        } else {
+            stopOverlayTick()
+        }
+    }
+
+    func clearOverlay() {
+        stopOverlayTick()
+        overlayState.clearAll()
+    }
+
+    private func startOverlayTickIfNeeded() {
+        guard overlayTickTask == nil else { return }
+        overlayTickTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 50_000_000) // 50ms smooth fade/eviction tick
+                guard !Task.isCancelled, let self else { break }
+                let now = Self.currentTimeMs()
+                self.overlayClockMs = now
+                self.overlayState.prune(nowMs: now)
+                if !self.overlayState.hasActiveItems {
+                    self.overlayTickTask = nil
+                    break
+                }
+            }
+        }
+    }
+
+    private func stopOverlayTick() {
+        overlayTickTask?.cancel()
+        overlayTickTask = nil
     }
 
     var effectivePrimaryFeed: DirectMediaFeedKind? {
@@ -531,6 +590,7 @@ final class DirectMediaSessionController: ObservableObject {
         hasLeft = true
         heartbeatTask?.cancel()
         heartbeatTask = nil
+        clearOverlay()
 
         // Always report offline presence and release RTC/audio resources.
         _ = try? await signaling.reportPresence(
@@ -574,6 +634,7 @@ final class MockDirectMediaRTCClient: DirectMediaRTCClient {
     var onPhaseChange: ((DirectMediaConnectionPhase) -> Void)?
     var onRemoteTracksChange: ((DirectMediaRemoteTracksSnapshot) -> Void)?
     var onAudioRouteChange: ((DirectMediaAudioRoute) -> Void)?
+    var onDataPacket: ((Data, String?) -> Void)?
 
     private(set) var connectedURLs: [String] = []
     private(set) var connectedTokens: [String] = []
@@ -627,5 +688,9 @@ final class MockDirectMediaRTCClient: DirectMediaRTCClient {
 
     func simulateRemoteTracks(_ tracks: DirectMediaRemoteTracksSnapshot) {
         onRemoteTracksChange?(tracks)
+    }
+
+    func simulateDataPacket(_ data: Data, topic: String?) {
+        onDataPacket?(data, topic)
     }
 }

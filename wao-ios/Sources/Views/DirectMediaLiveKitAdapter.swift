@@ -135,6 +135,7 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
     var onPhaseChange: ((DirectMediaConnectionPhase) -> Void)?
     var onRemoteTracksChange: ((DirectMediaRemoteTracksSnapshot) -> Void)?
     var onAudioRouteChange: ((DirectMediaAudioRoute) -> Void)?
+    var onDataPacket: ((Data, String?) -> Void)?
 
     @Published private(set) var screenVideoTrack: LiveKit.VideoTrack?
     @Published private(set) var cameraVideoTrack: LiveKit.VideoTrack?
@@ -200,6 +201,7 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
         case reconnected
         case disconnected(String?)
         case tracksUpdated
+        case dataReceived(Data, String)
     }
 
     private final class RoomDelegateProxy: NSObject, LiveKit.RoomDelegate, @unchecked Sendable {
@@ -240,6 +242,16 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
         func room(_ room: LiveKit.Room, participant: LiveKit.RemoteParticipant, didUnsubscribeTrack publication: LiveKit.RemoteTrackPublication) {
             emit(.tracksUpdated)
         }
+
+        func room(
+            _ room: LiveKit.Room,
+            participant: LiveKit.RemoteParticipant?,
+            didReceiveData data: Data,
+            forTopic topic: String,
+            encryptionType: LiveKit.EncryptionType
+        ) {
+            emit(.dataReceived(data, topic))
+        }
     }
 
     private func handle(event: RoomEventProxy) {
@@ -260,6 +272,8 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
             }
         case .tracksUpdated:
             reconcileRemoteTracks()
+        case .dataReceived(let data, let topic):
+            onDataPacket?(data, topic)
         }
     }
 
@@ -308,6 +322,8 @@ struct DirectMediaVideoSurface: View {
     let feed: DirectMediaFeedKind
     let isPip: Bool
     let peerName: String
+    var overlayState: DirectMediaOverlayState? = nil
+    var overlayNowMs: Int64 = 0
     #if canImport(LiveKit)
     let liveKitClient: LiveKitDirectMediaClient?
     #endif
@@ -316,6 +332,26 @@ struct DirectMediaVideoSurface: View {
         #if canImport(LiveKit)
         if let client = liveKitClient, let track = (feed == .screen ? client.screenVideoTrack : client.cameraVideoTrack) {
             SwiftUIVideoView(track, layoutMode: isPip ? .fill : .fit)
+                .overlay {
+                    if !isPip, feed == .screen, let overlayState, overlayState.hasActiveItems {
+                        GeometryReader { proxy in
+                            let aspectRatio: CGFloat = {
+                                if let dims = track.dimensions, dims.width > 0, dims.height > 0 {
+                                    return CGFloat(dims.width) / CGFloat(dims.height)
+                                }
+                                return proxy.size.height > 0 ? proxy.size.width / proxy.size.height : 16.0 / 9.0
+                            }()
+                            let fitted = DirectMediaOverlayState.aspectFitRect(
+                                container: proxy.size,
+                                contentAspectRatio: aspectRatio
+                            )
+                            DirectMediaAnnotationOverlayView(state: overlayState, nowMs: overlayNowMs)
+                                .frame(width: fitted.width, height: fitted.height)
+                                .position(x: fitted.midX, y: fitted.midY)
+                        }
+                        .allowsHitTesting(false)
+                    }
+                }
         } else {
             simulatedSurface
         }
@@ -327,10 +363,204 @@ struct DirectMediaVideoSurface: View {
     @ViewBuilder
     private var simulatedSurface: some View {
         if feed == .screen {
-            SimulatedScreenShareCanvas(peerName: peerName)
+            SimulatedScreenShareCanvas(
+                peerName: peerName,
+                overlayState: isPip ? nil : overlayState,
+                overlayNowMs: overlayNowMs
+            )
         } else {
             SimulatedCameraFeedCanvas(peerName: peerName, isPip: isPip)
         }
+    }
+}
+
+// MARK: - Read-Only Laser Pointer & Whiteboard Annotation Canvas Overlay
+
+struct DirectMediaAnnotationOverlayView: View {
+    let state: DirectMediaOverlayState
+    let nowMs: Int64
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let pointerDotColor = Color(red: 255/255, green: 77/255, blue: 109/255) // #FF4D6D
+    private static let haloColor = Color(red: 10/255, green: 12/255, blue: 18/255).opacity(0.68)
+    private static let badgeBackground = Color(red: 17/255, green: 20/255, blue: 28/255).opacity(0.88)
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            ZStack(alignment: .topLeading) {
+                Canvas { context, canvasSize in
+                    drawAnnotations(in: &context, size: canvasSize)
+                    drawPointer(in: &context, size: canvasSize)
+                }
+
+                // Sender badge pills for active annotations
+                ForEach(state.annotations) { item in
+                    let alpha = item.opacity(at: nowMs)
+                    if alpha > 0.01, !item.senderName.isEmpty, let anchor = badgeAnchor(for: item, in: size) {
+                        senderBadge(
+                            name: String(item.senderName.prefix(6)),
+                            dotColor: swiftUIColor(for: item.color)
+                        )
+                        .position(x: anchor.x, y: anchor.y)
+                        .opacity(alpha)
+                    }
+                }
+
+                // Sender badge pill for active laser pointer
+                if let pointer = state.activePointer {
+                    let alpha = pointer.opacity(at: nowMs)
+                    if alpha > 0.01, !pointer.senderName.isEmpty {
+                        let px = pointer.x * size.width
+                        let py = pointer.y * size.height
+                        senderBadge(
+                            name: String(pointer.senderName.prefix(4)),
+                            dotColor: Self.pointerDotColor
+                        )
+                        .position(
+                            x: min(max(px + 28, 32), max(32, size.width - 36)),
+                            y: min(max(py + 18, 16), max(16, size.height - 14))
+                        )
+                        .opacity(alpha)
+                    }
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipped()
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .accessibilityIdentifier("directMediaAnnotationOverlay")
+    }
+
+    private func swiftUIColor(for color: DirectMediaAnnotationColor) -> Color {
+        let rgb = color.rgbComponents
+        return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
+    }
+
+    private func senderBadge(name: String, dotColor: Color) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 6, height: 6)
+            Text(name)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(Self.badgeBackground, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
+    }
+
+    private func badgeAnchor(for item: DirectMediaActiveAnnotation, in size: CGSize) -> CGPoint? {
+        guard !item.points.isEmpty else { return nil }
+        let minX = item.points.map(\.x).min() ?? 0
+        let minY = item.points.map(\.y).min() ?? 0
+        let x = min(max(minX * size.width + 26, 30), max(30, size.width - 36))
+        let y = min(max(minY * size.height - 12, 14), max(14, size.height - 14))
+        return CGPoint(x: x, y: y)
+    }
+
+    private func drawAnnotations(in context: inout GraphicsContext, size: CGSize) {
+        for item in state.annotations {
+            let alpha = item.opacity(at: nowMs)
+            guard alpha > 0.01 else { continue }
+            let color = swiftUIColor(for: item.color)
+
+            context.drawLayer { layer in
+                layer.opacity = alpha
+                switch item.kind {
+                case .stroke:
+                    let path = strokePath(points: item.points, in: size)
+                    layer.stroke(
+                        path,
+                        with: .color(Self.haloColor),
+                        style: StrokeStyle(lineWidth: 6.5, lineCap: .round, lineJoin: .round)
+                    )
+                    layer.stroke(
+                        path,
+                        with: .color(color),
+                        style: StrokeStyle(lineWidth: 3.2, lineCap: .round, lineJoin: .round)
+                    )
+
+                case .rect:
+                    guard let rect = item.normalizedRect(in: size) else { return }
+                    let rounded = Path(roundedRect: rect, cornerRadius: 8)
+                    layer.fill(rounded, with: .color(color.opacity(0.14)))
+                    layer.stroke(
+                        rounded,
+                        with: .color(Self.haloColor),
+                        style: StrokeStyle(lineWidth: 6.0, lineJoin: .round)
+                    )
+                    layer.stroke(
+                        rounded,
+                        with: .color(color),
+                        style: StrokeStyle(lineWidth: 2.8, lineJoin: .round)
+                    )
+
+                case .clear:
+                    break
+                }
+            }
+        }
+    }
+
+    private func drawPointer(in context: inout GraphicsContext, size: CGSize) {
+        guard let pointer = state.activePointer else { return }
+        let alpha = pointer.opacity(at: nowMs)
+        guard alpha > 0.01 else { return }
+
+        let center = CGPoint(x: pointer.x * size.width, y: pointer.y * size.height)
+        context.drawLayer { layer in
+            layer.opacity = alpha
+            if pointer.kind == .pulse {
+                let progress = reduceMotion ? 0.45 : pointer.pulseProgress(at: nowMs)
+                let ringRadius = 9.0 + progress * 18.0
+                let ringAlpha = reduceMotion ? 0.72 : max(0.0, 1.0 - progress * 0.85)
+                let ringRect = CGRect(
+                    x: center.x - ringRadius,
+                    y: center.y - ringRadius,
+                    width: ringRadius * 2,
+                    height: ringRadius * 2
+                )
+                layer.stroke(
+                    Path(ellipseIn: ringRect),
+                    with: .color(Self.pointerDotColor.opacity(ringAlpha * 0.72)),
+                    lineWidth: 2.2
+                )
+            }
+
+            let glowRect = CGRect(x: center.x - 9, y: center.y - 9, width: 18, height: 18)
+            layer.fill(Path(ellipseIn: glowRect), with: .color(Self.pointerDotColor.opacity(0.32)))
+
+            let coreRect = CGRect(x: center.x - 5.5, y: center.y - 5.5, width: 11, height: 11)
+            layer.fill(Path(ellipseIn: coreRect), with: .color(Self.pointerDotColor))
+            layer.stroke(Path(ellipseIn: coreRect), with: .color(.white.opacity(0.85)), lineWidth: 1.2)
+        }
+    }
+
+    private func strokePath(points: [DirectMediaNormalizedPoint], in size: CGSize) -> Path {
+        var path = Path()
+        guard points.count >= 2 else { return path }
+        let coords = points.map { $0.cgPoint(in: size) }
+        path.move(to: coords[0])
+        if coords.count == 2 {
+            path.addLine(to: coords[1])
+            return path
+        }
+        for i in 1..<(coords.count - 1) {
+            let current = coords[i]
+            let next = coords[i + 1]
+            let mid = CGPoint(x: (current.x + next.x) / 2.0, y: (current.y + next.y) / 2.0)
+            path.addQuadCurve(to: mid, control: current)
+        }
+        if let last = coords.last {
+            path.addLine(to: last)
+        }
+        return path
     }
 }
 
@@ -338,6 +568,8 @@ struct DirectMediaVideoSurface: View {
 /// (renders realistic workspace layout + fine typography to verify pinch-to-zoom & 90° landscape sharpness).
 private struct SimulatedScreenShareCanvas: View {
     let peerName: String
+    var overlayState: DirectMediaOverlayState? = nil
+    var overlayNowMs: Int64 = 0
 
     var body: some View {
         ZStack {
@@ -432,6 +664,12 @@ private struct SimulatedScreenShareCanvas: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
             )
+            .overlay {
+                if let overlayState, overlayState.hasActiveItems {
+                    DirectMediaAnnotationOverlayView(state: overlayState, nowMs: overlayNowMs)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
             .padding(8)
         }
     }

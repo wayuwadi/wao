@@ -1330,18 +1330,56 @@ final class FixtureProtocol: URLProtocol {
     }()
     private static var orcaDispatches: [Object] = []
     private static var orcaConversions: [Object] = orcaReceipt ? orcaReceiptData.conversions : (hasInlineMediaFixture ? inlineMediaData.conversions : [])
-    private static var wordbook: [Object] = [
-        [
-            "id": "11111111-1111-4111-8111-111111111111",
-            "term": "idempotent",
-            "meaning": "adj. 幂等的\n解释：重复执行多次与执行一次产生相同结果，常用于 API 与重试设计。\n搭配：idempotent request 幂等请求\n音标：/ˌaɪdɛmˈpoʊtənt/",
-            "hits": 3,
-            "revision": 1,
-            "mastered": false,
-            "firstSeen": "2026-12-20T09:00:00+08:00",
-            "lastSeen": "2026-12-26T18:30:00+08:00"
+    private static let flashcardDemoFixture = ProcessInfo.processInfo.arguments.contains("-flashcardDemo")
+    private static var wordbook: [Object] = {
+        var base: [Object] = [
+            [
+                "id": "11111111-1111-4111-8111-111111111111",
+                "term": "idempotent",
+                "meaning": "adj. 幂等的\n解释：重复执行多次与执行一次产生相同结果，常用于 API 与重试设计。\n搭配：idempotent request 幂等请求\n音标：/ˌaɪdɛmˈpoʊtənt/",
+                "hits": 3,
+                "revision": 1,
+                "mastered": false,
+                "firstSeen": "2026-12-20T09:00:00+08:00",
+                "lastSeen": "2026-12-26T18:30:00+08:00"
+            ]
         ]
-    ]
+        if flashcardDemoFixture {
+            base.append(contentsOf: [
+                [
+                    "id": "22222222-2222-4222-8222-222222222222",
+                    "term": "ephemeral",
+                    "meaning": "adj. 短暂的，瞬时的\n解释：形容只存在很短时间的事物，如临时白板批注或短效令牌。\n搭配：ephemeral token 临时令牌\n音标：/ɪˈfɛmərəl/",
+                    "hits": 5,
+                    "revision": 1,
+                    "mastered": false,
+                    "firstSeen": "2026-12-21T10:15:00+08:00",
+                    "lastSeen": "2026-12-28T11:20:00+08:00"
+                ],
+                [
+                    "id": "33333333-3333-4333-8333-333333333333",
+                    "term": "resilient",
+                    "meaning": "adj. 有韧性的，可快速恢复的\n解释：指系统或人在遇到波动、故障后能迅速恢复正常状态。\n搭配：resilient architecture 弹性架构\n音标：/rɪˈzɪljənt/",
+                    "hits": 2,
+                    "revision": 1,
+                    "mastered": false,
+                    "firstSeen": "2026-12-22T14:00:00+08:00",
+                    "lastSeen": "2026-12-29T09:40:00+08:00"
+                ],
+                [
+                    "id": "44444444-4444-4444-8444-444444444444",
+                    "term": "latency",
+                    "meaning": "n. 延迟，时延\n解释：请求发出到收到响应之间经过的时间间隔。\n搭配：low latency 低延迟\n音标：/ˈleɪtənsi/",
+                    "hits": 7,
+                    "revision": 2,
+                    "mastered": true,
+                    "firstSeen": "2026-12-18T08:00:00+08:00",
+                    "lastSeen": "2026-12-27T16:10:00+08:00"
+                ]
+            ])
+        }
+        return base
+    }()
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?

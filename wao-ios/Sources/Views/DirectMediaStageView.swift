@@ -80,7 +80,7 @@ struct DirectMediaStageView: View {
     @State private var dragBaseOffset: CGSize = .zero
     @State private var isLeaving = false
 
-    private static let stageBackground = Color(red: 11/255, green: 13/255, blue: 18/255)
+    private static let stageBackground = Color(red: 17/255, green: 20/255, blue: 29/255) // #11141D
     private static let capsuleSurface = Color(red: 24/255, green: 28/255, blue: 38/255).opacity(0.92)
     private static let hangupRed = Color(red: 220/255, green: 38/255, blue: 38/255)
 
@@ -197,6 +197,27 @@ struct DirectMediaStageView: View {
         .accessibilityIdentifier("directMediaStage")
         .task {
             await controller.join()
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-livekitAnnotationsDemo") {
+                let emitDemo = {
+                    let now = DirectMediaSessionController.currentTimeMs()
+                    for packet in DirectMediaOverlayState.demoPackets(nowMs: now) {
+                        controller.handleIncomingDataPacket(packet.data, topic: packet.topic, nowMs: now)
+                    }
+                }
+                emitDemo()
+                // Periodically refresh demo laser pointer pulse so simulator UI snapshot captures it clearly.
+                for _ in 0..<4 {
+                    try? await Task.sleep(for: .milliseconds(800))
+                    guard !Task.isCancelled, !isLeaving else { break }
+                    let now = DirectMediaSessionController.currentTimeMs()
+                    if let pointerPacket = DirectMediaOverlayState.demoPackets(nowMs: now)
+                        .first(where: { $0.topic == DirectMediaOverlayConstants.pointerTopic }) {
+                        controller.handleIncomingDataPacket(pointerPacket.data, topic: pointerPacket.topic, nowMs: now)
+                    }
+                }
+            }
+            #endif
         }
         .onDisappear {
             if !isLeaving {
@@ -494,13 +515,17 @@ struct DirectMediaStageView: View {
             feed: feed,
             isPip: isPip,
             peerName: peerName,
+            overlayState: isPip ? nil : controller.overlayState,
+            overlayNowMs: controller.overlayClockMs,
             liveKitClient: liveKitClient
         )
         #else
         DirectMediaVideoSurface(
             feed: feed,
             isPip: isPip,
-            peerName: peerName
+            peerName: peerName,
+            overlayState: isPip ? nil : controller.overlayState,
+            overlayNowMs: controller.overlayClockMs
         )
         #endif
     }
