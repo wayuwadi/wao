@@ -87,6 +87,7 @@ struct ConversationView: View {
     @State private var lastObservedDraftText = ""
     @State private var activeBranch: ChatBranchDestination?
     @State private var highlightedJumpSeq: Int?
+    @State private var directMediaStage: DirectMediaStageLaunchRequest?
 
     init(
         chat: Conversation,
@@ -131,6 +132,13 @@ struct ConversationView: View {
                 .background(Color(.secondarySystemBackground))
             } else if let error {
                 LoadProblem(message: error) { await refresh() }.padding(.horizontal)
+            }
+            if let activeCall = activeDirectCallRecord {
+                DirectMediaActiveCallBanner(
+                    record: activeCall,
+                    peerName: chat.name,
+                    onJoin: { openDirectMediaStage(for: activeCall) }
+                )
             }
             history
             if let sendError { ErrorBanner(message: sendError) }
@@ -182,6 +190,14 @@ struct ConversationView: View {
                 capture = result
                 showCamera = false
             }
+        }
+        .fullScreenCover(item: $directMediaStage) { request in
+            DirectMediaStageView(
+                roomId: request.roomId,
+                peerName: request.peerName,
+                initialMode: request.mode,
+                onDismiss: { directMediaStage = nil }
+            )
         }
         .alert(item: $cameraProblem) { $0.alert }
     }
@@ -733,6 +749,9 @@ struct ConversationView: View {
             },
             onOpenBranch: {
                 openBranch(for: message)
+            },
+            onOpenDirectCall: { record in
+                openDirectMediaStage(for: record)
             }
         ) {
             beginReply(to: message)
@@ -1471,6 +1490,27 @@ struct ConversationView: View {
         timeline.messages.contains { msg in
             !msg.recalled && msg.directCallRecord?.status == .active
         }
+    }
+
+    private var activeDirectCallRecord: DirectCallRecord? {
+        guard chat.direct, !status.isSelfChat else { return nil }
+        return timeline.messages.reversed().compactMap { msg -> DirectCallRecord? in
+            guard !msg.recalled, let record = msg.directCallRecord, record.status == .active else {
+                return nil
+            }
+            return record
+        }.first
+    }
+
+    private func openDirectMediaStage(for record: DirectCallRecord) {
+        guard chat.direct, !status.isSelfChat else { return }
+        focused = false
+        emojis = false
+        directMediaStage = DirectMediaStageLaunchRequest(
+            roomId: chat.id,
+            peerName: chat.name,
+            mode: record.mode
+        )
     }
 
     private var activeMention: ChatMentionQuery? {

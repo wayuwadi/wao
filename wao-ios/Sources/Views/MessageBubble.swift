@@ -32,6 +32,7 @@ struct MessageBubble: View {
     var onDeletedQuoteTap: (() -> Void)? = nil
     var inThreadContext: Bool = false
     var onOpenBranch: (() -> Void)? = nil
+    var onOpenDirectCall: ((DirectCallRecord) -> Void)? = nil
     let reply: () -> Void
     @EnvironmentObject private var space: Workspace
 
@@ -245,7 +246,8 @@ struct MessageBubble: View {
                             seq: message.seq,
                             record: directCall,
                             mine: mine,
-                            isHighlighted: isActionHighlighted || (selecting && isSelected)
+                            isHighlighted: isActionHighlighted || (selecting && isSelected),
+                            onTapActive: directCall.status == .active ? { onOpenDirectCall?(directCall) } : nil
                         )
                         .allowsHitTesting(!selecting)
                         .background(

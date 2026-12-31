@@ -2568,5 +2568,73 @@ final class WAOFlowTests: XCTestCase {
 
         app.terminate()
     }
+
+    // MARK: - Wave 6D · Native LiveKit Screen Share & Bidirectional Audio Stage (4 Core 393pt PNGs)
+
+    func testWave6DLiveKitStageSnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_WAVE6D_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch(
+            "-directCall",
+            "-directCallScene", "active",
+            "-directCallNowMs", "1798620192000",
+            "-presenceMultiDevice",
+            "-livekitStageDemo",
+            account: fixtureAccount + "-wave6d-livekit"
+        )
+        // Hard Baseline: 5-Tab bar intact
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+
+        // 1. Light-mode chat with active call bubble & top active call banner entry
+        tap(app.buttons["room-chat"])
+        let activeBanner = app.descendants(matching: .any)["directMediaActiveCallBanner"]
+        let joinBannerBtn = app.buttons["directMediaActiveBannerJoinButton"]
+        XCTAssertTrue(activeBanner.waitForExistence(timeout: 6))
+        XCTAssertTrue(joinBannerBtn.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.descendants(matching: .any)["directCallBubble-4"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.55)
+        saveShot("01-chat-active-call-entry.png")
+
+        // 2. Dark cinema stage: remote screen share + camera PiP + floating control capsule
+        tap(joinBannerBtn)
+        let stage = app.descendants(matching: .any)["directMediaStage"]
+        XCTAssertTrue(stage.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["directMediaMuteButton"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["directMediaSpeakerButton"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["directMediaLandscapeButton"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["directMediaHangupButton"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["directMediaPipCard"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.6)
+        saveShot("02-livekit-stage-screen-share.png")
+
+        // 3. Double-tap to 2.0x zoom state with magnification badge + unobstructed controls
+        let primaryCanvas = app.descendants(matching: .any)["directMediaPrimaryCanvas"].firstMatch
+        XCTAssertTrue(primaryCanvas.waitForExistence(timeout: 4))
+        primaryCanvas.doubleTap()
+        let zoomBadge = app.staticTexts["directMediaZoomBadge"]
+        XCTAssertTrue(zoomBadge.waitForExistence(timeout: 5))
+        XCTAssertTrue(zoomBadge.label.contains("2.0x"))
+        XCTAssertTrue(app.buttons["directMediaZoomResetButton"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("03-livekit-stage-zoomed-controls.png")
+
+        // 4. In-view 90-degree landscape full-screen viewing state (portrait lock intact, zero clipping)
+        tap(app.buttons["directMediaLandscapeButton"])
+        Thread.sleep(forTimeInterval: 0.6)
+        saveShot("04-livekit-stage-landscape-90deg.png")
+
+        // Hang up and verify clean return to light-mode chat
+        tap(app.buttons["directMediaHangupButton"])
+        XCTAssertTrue(activeBanner.waitForExistence(timeout: 6))
+        app.terminate()
+    }
 }
 #endif
