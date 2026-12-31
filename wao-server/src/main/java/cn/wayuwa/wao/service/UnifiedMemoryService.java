@@ -31,8 +31,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -42,7 +44,6 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -52,6 +53,7 @@ import org.springframework.util.StringUtils;
 public class UnifiedMemoryService {
     public static final int MAX_SEARCH_RESULTS = 5;
     public static final int MAX_SEARCH_CHARS = 10_000;
+    public static final int BATCH_CHUNK_SIZE = 500;
     public static final Set<String> SCOPES = Set.of("personal", "project");
     private static final Map<String, Set<String>> CATEGORIES = Map.of(
             "agent", Set.of("preference", "experience"),
@@ -98,22 +100,32 @@ public class UnifiedMemoryService {
         validateOptionalCategory(scope.type(), category);
         String normalizedState = normalizeState(state);
         String needle = text(query).trim().toLowerCase(Locale.ROOT);
-        List<MemoryDocumentEntity> rows = documents.selectList(new LambdaQueryWrapper<MemoryDocumentEntity>()
+        List<MemoryDocumentEntity> rows = documents.selectList(documentDtoQuery()
                 .eq(MemoryDocumentEntity::getScopeType, scope.type())
                 .eq(MemoryDocumentEntity::getScopeId, scope.id())
                 .eq(StringUtils.hasText(category), MemoryDocumentEntity::getCategory, category)
                 .eq(StringUtils.hasText(normalizedState), MemoryDocumentEntity::getState, normalizedState)
                 .orderByDesc(MemoryDocumentEntity::getUpdatedAt)
                 .last("LIMIT 300"));
-        List<MemoryDocumentDto> result = new ArrayList<>();
+        if (rows.isEmpty()) return List.of();
+        Map<String, MemoryRevisionEntity> revisionsByDocId = resolveDisplayRevisions(rows, normalizedState);
+        List<DocumentRevisionPair> matched = new ArrayList<>();
         for (MemoryDocumentEntity row : rows) {
-            MemoryRevisionEntity revision = displayRevision(row, normalizedState);
+            MemoryRevisionEntity revision = revisionsByDocId.get(row.getId());
             if (revision == null) continue;
             if (StringUtils.hasText(needle)
                     && !(revision.getTitle() + "\n" + revision.getContentMd()).toLowerCase(Locale.ROOT).contains(needle)) {
                 continue;
             }
-            result.add(dto(row, revision));
+            matched.add(new DocumentRevisionPair(row, revision));
+        }
+        if (matched.isEmpty()) return List.of();
+        Map<String, List<MemorySourceDto>> sourcesByRevisionId = loadSourcesByRevisionIds(
+                matched.stream().map(pair -> pair.revision().getId()).toList());
+        List<MemoryDocumentDto> result = new ArrayList<>(matched.size());
+        for (DocumentRevisionPair pair : matched) {
+            result.add(dto(pair.document(), pair.revision(),
+                    sourcesByRevisionId.getOrDefault(pair.revision().getId(), List.of())));
         }
         return result;
     }
@@ -132,10 +144,15 @@ public class UnifiedMemoryService {
     public List<MemoryRevisionDto> revisions(String memberId, String memoryId) {
         MemoryDocumentEntity document = requireDocument(memoryId);
         scope(memberId, document.getScopeType(), document.getScopeId());
-        return revisions.selectList(new LambdaQueryWrapper<MemoryRevisionEntity>()
-                        .eq(MemoryRevisionEntity::getMemoryId, memoryId)
-                        .orderByDesc(MemoryRevisionEntity::getVersionNo))
-                .stream().map(this::revisionDto).toList();
+        List<MemoryRevisionEntity> rows = revisions.selectList(revisionDtoQuery()
+                .eq(MemoryRevisionEntity::getMemoryId, memoryId)
+                .orderByDesc(MemoryRevisionEntity::getVersionNo));
+        if (rows.isEmpty()) return List.of();
+        Map<String, List<MemorySourceDto>> sourcesByRevisionId = loadSourcesByRevisionIds(
+                rows.stream().map(MemoryRevisionEntity::getId).toList());
+        return rows.stream()
+                .map(row -> revisionDto(row, sourcesByRevisionId.getOrDefault(row.getId(), List.of())))
+                .toList();
     }
 
     /** 新建决策立即发布，项目工程记忆形成待审核草稿。 */
@@ -166,7 +183,11 @@ public class UnifiedMemoryService {
     @Transactional
     public MemoryDocumentDto createProjectCandidate(String projectId, String category, String title,
             String content, List<String> evidenceLinks, String taskId, String runId) {
-        if (projects.selectById(projectId) == null) throw new NotFoundException("项目不存在：" + projectId);
+        ProjectEntity project = projects.selectOne(new LambdaQueryWrapper<ProjectEntity>()
+                .select(ProjectEntity::getId)
+                .eq(ProjectEntity::getId, projectId)
+                .last("LIMIT 1"));
+        if (project == null) throw new NotFoundException("项目不存在：" + projectId);
         SaveMemoryRequest request = new SaveMemoryRequest("project", projectId, category, title, content,
                 "AI Run 完成后生成的待审核工程记忆", evidenceLinks, null, null);
         Normalized input = normalize("project", request);
@@ -214,21 +235,23 @@ public class UnifiedMemoryService {
     }
 
     /** 将指定项目候选发布为当前正式版本。 */
+    @Transactional
     public MemoryDocumentDto publishProjectCandidate(String memberId, String projectId, String revisionId) {
         MemoryRevisionEntity revision = revisions.selectById(revisionId);
         MemoryDocumentEntity document = revision == null ? null : documents.selectById(revision.getMemoryId());
         if (document == null || !"project".equals(document.getScopeType())
                 || !projectId.equals(document.getScopeId())) throw new NotFoundException("项目候选不存在");
-        return publish(memberId, revisionId);
+        return publishLoaded(memberId, document, revision);
     }
 
     /** 驳回指定项目的候选；项目范围由服务端核对。 */
+    @Transactional
     public MemoryDocumentDto rejectProjectCandidate(String memberId, String projectId, String revisionId) {
         MemoryRevisionEntity revision = revisions.selectById(revisionId);
         MemoryDocumentEntity document = revision == null ? null : documents.selectById(revision.getMemoryId());
         if (document == null || !"project".equals(document.getScopeType())
                 || !projectId.equals(document.getScopeId())) throw new NotFoundException("项目候选不存在");
-        return reject(memberId, revisionId);
+        return rejectLoaded(memberId, document, revision);
     }
 
     /** 将候选发布为当前正式版本；只允许项目负责人或管理员。 */
@@ -237,15 +260,18 @@ public class UnifiedMemoryService {
         MemoryRevisionEntity revision = revisions.selectById(revisionId);
         if (revision == null || !"draft".equals(revision.getState())) throw new NotFoundException("待发布版本不存在");
         MemoryDocumentEntity document = requireDocument(revision.getMemoryId());
+        return publishLoaded(memberId, document, revision);
+    }
+
+    private MemoryDocumentDto publishLoaded(String memberId, MemoryDocumentEntity document,
+            MemoryRevisionEntity revision) {
+        if (revision == null || !"draft".equals(revision.getState())) throw new NotFoundException("待发布版本不存在");
         requirePublisher(memberId, document);
         if (!java.util.Objects.equals(document.getCurrentPublishedRevisionId(), revision.getBaseRevisionId())) {
             throw new ConflictException("候选基于的正式版本已经变化，请重新生成修订");
         }
         LocalDateTime now = LocalDateTime.now();
-        if (StringUtils.hasText(document.getCurrentPublishedRevisionId())) {
-            MemoryRevisionEntity old = revisions.selectById(document.getCurrentPublishedRevisionId());
-            if (old != null) { old.setState("superseded"); revisions.updateById(old); }
-        }
+        markSuperseded(document.getCurrentPublishedRevisionId());
         revision.setState("published");
         revision.setPublishedBy(memberId);
         revision.setPublishedAt(now);
@@ -265,6 +291,12 @@ public class UnifiedMemoryService {
         MemoryRevisionEntity revision = revisions.selectById(revisionId);
         if (revision == null || !"draft".equals(revision.getState())) throw new NotFoundException("待审核版本不存在");
         MemoryDocumentEntity document = requireDocument(revision.getMemoryId());
+        return rejectLoaded(memberId, document, revision);
+    }
+
+    private MemoryDocumentDto rejectLoaded(String memberId, MemoryDocumentEntity document,
+            MemoryRevisionEntity revision) {
+        if (revision == null || !"draft".equals(revision.getState())) throw new NotFoundException("待审核版本不存在");
         requirePublisher(memberId, document);
         revision.setState("rejected");
         revisions.updateById(revision);
@@ -293,14 +325,15 @@ public class UnifiedMemoryService {
     private void syncPublishedProject(MemoryDocumentEntity document, MemoryRevisionEntity revision,
             String publisher, LocalDateTime now) {
         ProjectMemoryEntity legacy = projectMemories.selectById(document.getId());
-        if (legacy == null) {
+        boolean exists = legacy != null;
+        if (!exists) {
             legacy = new ProjectMemoryEntity(); legacy.setId(document.getId()); legacy.setProjectId(document.getScopeId());
             legacy.setCreatedBy(publisher); legacy.setCreatedAt(now);
         }
         legacy.setCategory(document.getCategory()); legacy.setTitle(revision.getTitle());
         legacy.setContent(revision.getContentMd()); legacy.setContentFingerprint(revision.getContentFingerprint());
         legacy.setEvidenceLinksJson(revision.getEvidenceLinksJson()); legacy.setUpdatedAt(now);
-        if (projectMemories.selectById(legacy.getId()) == null) projectMemories.insert(legacy);
+        if (!exists) projectMemories.insert(legacy);
         else projectMemories.updateById(legacy);
     }
 
@@ -311,28 +344,28 @@ public class UnifiedMemoryService {
         if (terms.isEmpty()) return List.of();
         LocalDateTime now = LocalDateTime.now();
         List<Scored> ranked = new ArrayList<>();
-        List<MemoryDocumentEntity> candidates = documents.selectList(new LambdaQueryWrapper<MemoryDocumentEntity>()
+        List<MemoryDocumentEntity> candidates = documents.selectList(documentDtoQuery()
                 .eq(MemoryDocumentEntity::getScopeType, scope.type())
                 .eq(MemoryDocumentEntity::getScopeId, scope.id())
                 .isNotNull(MemoryDocumentEntity::getCurrentPublishedRevisionId)
                 .ne(MemoryDocumentEntity::getState, "archived")
                 .orderByDesc(MemoryDocumentEntity::getUpdatedAt).last("LIMIT 10000"));
         if (candidates.isEmpty()) return List.of();
-        Map<String, MemoryRevisionEntity> published = revisions.selectBatchIds(candidates.stream()
-                        .map(MemoryDocumentEntity::getCurrentPublishedRevisionId).distinct().toList())
-                .stream().collect(Collectors.toMap(MemoryRevisionEntity::getId, Function.identity()));
+        Map<String, MemoryRevisionEntity> published = loadRevisionsByIds(candidates.stream()
+                .map(MemoryDocumentEntity::getCurrentPublishedRevisionId).toList());
         for (MemoryDocumentEntity document : candidates) {
             MemoryRevisionEntity revision = published.get(document.getCurrentPublishedRevisionId());
             if (revision == null || revision.getExpiresAt() != null && !revision.getExpiresAt().isAfter(now)) continue;
             int score = score(revision, terms);
             if (score > 0) ranked.add(new Scored(document, revision, score));
         }
+        if (ranked.isEmpty()) return List.of();
         ranked.sort(Comparator.comparingInt(Scored::score).reversed()
                 .thenComparing(item -> item.document().getUpdatedAt(), Comparator.reverseOrder()));
-        List<MemoryDocumentDto> result = new ArrayList<>();
+        List<DocumentRevisionPair> selected = new ArrayList<>();
         int chars = 0;
         for (Scored item : ranked) {
-            if (result.size() >= MAX_SEARCH_RESULTS || chars >= MAX_SEARCH_CHARS) break;
+            if (selected.size() >= MAX_SEARCH_RESULTS || chars >= MAX_SEARCH_CHARS) break;
             MemoryRevisionEntity revision = item.revision();
             int remaining = MAX_SEARCH_CHARS - chars - revision.getTitle().length();
             if (remaining <= 0) break;
@@ -341,8 +374,16 @@ public class UnifiedMemoryService {
                 clipped.setContentMd(revision.getContentMd().substring(0, Math.max(0, remaining - 6)) + "…（已截断）");
                 revision = clipped;
             }
-            result.add(dto(item.document(), revision));
+            selected.add(new DocumentRevisionPair(item.document(), revision));
             chars += revision.getTitle().length() + revision.getContentMd().length();
+        }
+        if (selected.isEmpty()) return List.of();
+        Map<String, List<MemorySourceDto>> sourcesByRevisionId = loadSourcesByRevisionIds(
+                selected.stream().map(pair -> pair.revision().getId()).toList());
+        List<MemoryDocumentDto> result = new ArrayList<>(selected.size());
+        for (DocumentRevisionPair pair : selected) {
+            result.add(dto(pair.document(), pair.revision(),
+                    sourcesByRevisionId.getOrDefault(pair.revision().getId(), List.of())));
         }
         return result;
     }
@@ -350,7 +391,10 @@ public class UnifiedMemoryService {
     /** 验证一条 outbox 的聚合指针后标记完成；失败留给下一轮重试。 */
     @Transactional
     public void processOutbox(MemoryOutboxEntity row) {
-        MemoryDocumentEntity document = documents.selectById(row.getAggregateId());
+        MemoryDocumentEntity document = documents.selectOne(new LambdaQueryWrapper<MemoryDocumentEntity>()
+                .select(MemoryDocumentEntity::getId)
+                .eq(MemoryDocumentEntity::getId, row.getAggregateId())
+                .last("LIMIT 1"));
         row.setAttemptCount((row.getAttemptCount() == null ? 0 : row.getAttemptCount()) + 1);
         if (document == null) row.setLastError("记忆文档不存在");
         else { row.setProcessedAt(LocalDateTime.now()); row.setLastError(null); }
@@ -360,17 +404,31 @@ public class UnifiedMemoryService {
     /** 返回等待派生处理的事件，限制批量避免多节点长期占用数据库。 */
     public List<MemoryOutboxEntity> pendingOutbox() {
         return outbox.selectList(new LambdaQueryWrapper<MemoryOutboxEntity>()
+                .select(MemoryOutboxEntity::getId,
+                        MemoryOutboxEntity::getEventType,
+                        MemoryOutboxEntity::getAggregateId,
+                        MemoryOutboxEntity::getRevisionId,
+                        MemoryOutboxEntity::getCreatedAt,
+                        MemoryOutboxEntity::getProcessedAt,
+                        MemoryOutboxEntity::getAttemptCount,
+                        MemoryOutboxEntity::getLastError)
                 .isNull(MemoryOutboxEntity::getProcessedAt)
                 .orderByAsc(MemoryOutboxEntity::getCreatedAt).last("LIMIT 100"));
     }
 
     /** 每日核对正式版本指针；发现损坏时保留事件错误供管理员定位，不伪造修复正文。 */
     public int verifyPublishedPointers() {
+        List<MemoryDocumentEntity> publishedDocs = documents.selectList(new LambdaQueryWrapper<MemoryDocumentEntity>()
+                .select(MemoryDocumentEntity::getId, MemoryDocumentEntity::getCurrentPublishedRevisionId)
+                .isNotNull(MemoryDocumentEntity::getCurrentPublishedRevisionId));
+        if (publishedDocs.isEmpty()) return 0;
+        Map<String, String> revisionMemoryIds = loadRevisionMemoryIds(publishedDocs.stream()
+                .map(MemoryDocumentEntity::getCurrentPublishedRevisionId).toList());
         int invalid = 0;
-        for (MemoryDocumentEntity document : documents.selectList(new LambdaQueryWrapper<MemoryDocumentEntity>()
-                .isNotNull(MemoryDocumentEntity::getCurrentPublishedRevisionId))) {
-            MemoryRevisionEntity revision = revisions.selectById(document.getCurrentPublishedRevisionId());
-            if (revision == null || !document.getId().equals(revision.getMemoryId())) invalid++;
+        for (MemoryDocumentEntity document : publishedDocs) {
+            String revisionId = document.getCurrentPublishedRevisionId();
+            String memoryId = StringUtils.hasText(revisionId) ? revisionMemoryIds.get(revisionId) : null;
+            if (memoryId == null || !document.getId().equals(memoryId)) invalid++;
         }
         return invalid;
     }
@@ -382,25 +440,44 @@ public class UnifiedMemoryService {
 
     /** 按来源 Run 返回 AI 生成的项目候选或其后续发布版本，供运行详情追溯。 */
     public Map<String, List<MemoryDocumentDto>> projectMemoriesByRuns(List<String> runIds) {
-        if (runIds == null || runIds.isEmpty()) return Map.of();
-        List<MemorySourceEntity> runSources = sources.selectList(new LambdaQueryWrapper<MemorySourceEntity>()
-                .eq(MemorySourceEntity::getSourceType, "run")
-                .in(MemorySourceEntity::getSourceId, runIds)
-                .orderByAsc(MemorySourceEntity::getCreatedAt));
+        List<String> normalizedRunIds = distinctNonBlank(runIds);
+        if (normalizedRunIds.isEmpty()) return Map.of();
+        List<MemorySourceEntity> runSources = selectInChunks(normalizedRunIds, chunk -> sources.selectList(
+                new LambdaQueryWrapper<MemorySourceEntity>()
+                        .select(MemorySourceEntity::getSourceId,
+                                MemorySourceEntity::getRevisionId,
+                                MemorySourceEntity::getCreatedAt)
+                        .eq(MemorySourceEntity::getSourceType, "run")
+                        .in(MemorySourceEntity::getSourceId, chunk)
+                        .orderByAsc(MemorySourceEntity::getCreatedAt)));
         if (runSources.isEmpty()) return Map.of();
-        Map<String, MemoryRevisionEntity> byRevision = revisions.selectBatchIds(runSources.stream()
-                        .map(MemorySourceEntity::getRevisionId).distinct().toList())
-                .stream().collect(Collectors.toMap(MemoryRevisionEntity::getId, Function.identity()));
-        Map<String, MemoryDocumentEntity> byDocument = documents.selectBatchIds(byRevision.values().stream()
-                        .map(MemoryRevisionEntity::getMemoryId).distinct().toList())
-                .stream().filter(item -> "project".equals(item.getScopeType()))
-                .collect(Collectors.toMap(MemoryDocumentEntity::getId, Function.identity()));
-        Map<String, List<MemoryDocumentDto>> result = new java.util.LinkedHashMap<>();
+        if (normalizedRunIds.size() > BATCH_CHUNK_SIZE && runSources.size() > 1) {
+            runSources.sort(Comparator.comparing(
+                    MemorySourceEntity::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder())));
+        }
+        Map<String, MemoryRevisionEntity> byRevision = loadRevisionsByIds(runSources.stream()
+                .map(MemorySourceEntity::getRevisionId).toList());
+        if (byRevision.isEmpty()) return Map.of();
+        Map<String, MemoryDocumentEntity> byDocument = loadProjectDocumentsByIds(byRevision.values().stream()
+                .map(MemoryRevisionEntity::getMemoryId).toList());
+        if (byDocument.isEmpty()) return Map.of();
+        List<MemorySourceEntity> matchedSources = new ArrayList<>();
         for (MemorySourceEntity source : runSources) {
             MemoryRevisionEntity revision = byRevision.get(source.getRevisionId());
-            MemoryDocumentEntity document = revision == null ? null : byDocument.get(revision.getMemoryId());
-            if (document != null) result.computeIfAbsent(source.getSourceId(), ignored -> new ArrayList<>())
-                    .add(dto(document, revision));
+            if (revision != null && byDocument.containsKey(revision.getMemoryId())) {
+                matchedSources.add(source);
+            }
+        }
+        if (matchedSources.isEmpty()) return Map.of();
+        Map<String, List<MemorySourceDto>> sourcesByRevisionId = loadSourcesByRevisionIds(
+                matchedSources.stream().map(MemorySourceEntity::getRevisionId).toList());
+        Map<String, List<MemoryDocumentDto>> result = new LinkedHashMap<>();
+        for (MemorySourceEntity source : matchedSources) {
+            MemoryRevisionEntity revision = byRevision.get(source.getRevisionId());
+            MemoryDocumentEntity document = byDocument.get(revision.getMemoryId());
+            result.computeIfAbsent(source.getSourceId(), ignored -> new ArrayList<>())
+                    .add(dto(document, revision,
+                            sourcesByRevisionId.getOrDefault(revision.getId(), List.of())));
         }
         return result;
     }
@@ -419,14 +496,18 @@ public class UnifiedMemoryService {
 
     private void publishRevision(MemoryDocumentEntity document, MemoryRevisionEntity revision,
             String publisher, LocalDateTime now) {
-        if (StringUtils.hasText(document.getCurrentPublishedRevisionId())) {
-            MemoryRevisionEntity old = revisions.selectById(document.getCurrentPublishedRevisionId());
-            if (old != null) { old.setState("superseded"); revisions.updateById(old); }
-        }
+        markSuperseded(document.getCurrentPublishedRevisionId());
         revision.setState("published"); revision.setPublishedBy(publisher); revision.setPublishedAt(now);
         revisions.insert(revision);
         document.setCurrentPublishedRevisionId(revision.getId()); document.setState("active");
         document.setUpdatedAt(now); updatePublishedPointer(document, revision.getBaseRevisionId());
+    }
+
+    private void markSuperseded(String revisionId) {
+        if (!StringUtils.hasText(revisionId)) return;
+        revisions.update(null, new LambdaUpdateWrapper<MemoryRevisionEntity>()
+                .eq(MemoryRevisionEntity::getId, revisionId)
+                .set(MemoryRevisionEntity::getState, "superseded"));
     }
 
     /** 数据库条件更新使两台设备同时基于同一正式版本提交时只有一个能前进指针。 */
@@ -490,11 +571,18 @@ public class UnifiedMemoryService {
 
     private void requirePublisher(String memberId, MemoryDocumentEntity document) {
         scope(memberId, document.getScopeType(), document.getScopeId());
-        MemberEntity member = members.selectById(memberId);
+        MemberEntity member = members.selectOne(new LambdaQueryWrapper<MemberEntity>()
+                .select(MemberEntity::getId, MemberEntity::getRole)
+                .eq(MemberEntity::getId, memberId)
+                .last("LIMIT 1"));
         boolean admin = member != null && ("管理员".equals(member.getRole()) || "超级管理员".equals(member.getRole()));
         if ("project".equals(document.getScopeType())) {
-            ProjectEntity project = projects.selectById(document.getScopeId());
-            if (admin || project != null && memberId.equals(project.getOwnerId())) return;
+            if (admin) return;
+            ProjectEntity project = projects.selectOne(new LambdaQueryWrapper<ProjectEntity>()
+                    .select(ProjectEntity::getId, ProjectEntity::getOwnerId)
+                    .eq(ProjectEntity::getId, document.getScopeId())
+                    .last("LIMIT 1"));
+            if (project != null && memberId.equals(project.getOwnerId())) return;
         }
         throw new NotFoundException("待审核记忆不存在");
     }
@@ -513,7 +601,7 @@ public class UnifiedMemoryService {
 
     private MemoryRevisionEntity displayRevision(MemoryDocumentEntity document, String state) {
         if ("draft".equals(state) || "rejected".equals(state)) {
-            return revisions.selectList(new LambdaQueryWrapper<MemoryRevisionEntity>()
+            return revisions.selectList(revisionDtoQuery()
                             .eq(MemoryRevisionEntity::getMemoryId, document.getId())
                             .eq(MemoryRevisionEntity::getState, state)
                             .orderByDesc(MemoryRevisionEntity::getVersionNo).last("LIMIT 1"))
@@ -522,36 +610,218 @@ public class UnifiedMemoryService {
         if (StringUtils.hasText(document.getCurrentPublishedRevisionId())) {
             return revisions.selectById(document.getCurrentPublishedRevisionId());
         }
-        return revisions.selectList(new LambdaQueryWrapper<MemoryRevisionEntity>()
+        return revisions.selectList(revisionDtoQuery()
                         .eq(MemoryRevisionEntity::getMemoryId, document.getId())
                         .orderByDesc(MemoryRevisionEntity::getVersionNo).last("LIMIT 1"))
                 .stream().findFirst().orElse(null);
     }
 
+    private Map<String, MemoryRevisionEntity> resolveDisplayRevisions(
+            List<MemoryDocumentEntity> rows, String state) {
+        if ("draft".equals(state) || "rejected".equals(state)) {
+            return loadLatestRevisionsByMemoryIds(
+                    rows.stream().map(MemoryDocumentEntity::getId).toList(), state);
+        }
+        List<String> publishedRevisionIds = new ArrayList<>();
+        List<String> fallbackMemoryIds = new ArrayList<>();
+        for (MemoryDocumentEntity row : rows) {
+            if (StringUtils.hasText(row.getCurrentPublishedRevisionId())) {
+                publishedRevisionIds.add(row.getCurrentPublishedRevisionId());
+            } else {
+                fallbackMemoryIds.add(row.getId());
+            }
+        }
+        Map<String, MemoryRevisionEntity> publishedByRevId = loadRevisionsByIds(publishedRevisionIds);
+        Map<String, MemoryRevisionEntity> fallbackByDocId = loadLatestRevisionsByMemoryIds(fallbackMemoryIds, null);
+        Map<String, MemoryRevisionEntity> resolved = new LinkedHashMap<>(rows.size());
+        for (MemoryDocumentEntity row : rows) {
+            MemoryRevisionEntity rev = StringUtils.hasText(row.getCurrentPublishedRevisionId())
+                    ? publishedByRevId.get(row.getCurrentPublishedRevisionId())
+                    : fallbackByDocId.get(row.getId());
+            if (rev != null) resolved.put(row.getId(), rev);
+        }
+        return resolved;
+    }
+
     private int nextVersion(String memoryId) {
         return revisions.selectList(new LambdaQueryWrapper<MemoryRevisionEntity>()
+                        .select(MemoryRevisionEntity::getVersionNo)
                         .eq(MemoryRevisionEntity::getMemoryId, memoryId)
                         .orderByDesc(MemoryRevisionEntity::getVersionNo).last("LIMIT 1"))
                 .stream().findFirst().map(row -> row.getVersionNo() + 1).orElse(1);
     }
 
     private MemoryDocumentDto dto(MemoryDocumentEntity document, MemoryRevisionEntity revision) {
+        return dto(document, revision, loadSourcesForRevision(revision.getId()));
+    }
+
+    private MemoryDocumentDto dto(MemoryDocumentEntity document, MemoryRevisionEntity revision,
+            List<MemorySourceDto> sourceDtos) {
         return new MemoryDocumentDto(document.getId(), document.getScopeType(), document.getScopeId(),
                 document.getCategory(), document.getState(), document.getCurrentPublishedRevisionId(),
-                revisionDto(revision), document.getCreatedBy(), document.getCreatedAt(),
+                revisionDto(revision, sourceDtos), document.getCreatedBy(), document.getCreatedAt(),
                 document.getUpdatedAt(), document.getArchivedAt());
     }
 
-    private MemoryRevisionDto revisionDto(MemoryRevisionEntity revision) {
-        List<MemorySourceDto> sourceDtos = sources.selectList(new LambdaQueryWrapper<MemorySourceEntity>()
-                        .eq(MemorySourceEntity::getRevisionId, revision.getId())
-                        .orderByAsc(MemorySourceEntity::getCreatedAt))
-                .stream().map(row -> new MemorySourceDto(row.getSourceType(), row.getSourceId(),
-                        row.getSourceUrl(), row.getExcerptHash())).toList();
+    private MemoryRevisionDto revisionDto(MemoryRevisionEntity revision, List<MemorySourceDto> sourceDtos) {
         return new MemoryRevisionDto(revision.getId(), revision.getVersionNo(), revision.getState(),
                 revision.getTitle(), revision.getContentMd(), revision.getChangeSummary(), revision.getBaseRevisionId(),
                 revision.getAuthorType(), revision.getCreatedBy(), revision.getCreatedAt(), revision.getPublishedBy(),
                 revision.getPublishedAt(), revision.getExpiresAt(), sourceDtos);
+    }
+
+    private List<MemorySourceDto> loadSourcesForRevision(String revisionId) {
+        if (!StringUtils.hasText(revisionId)) return List.of();
+        return sources.selectList(new LambdaQueryWrapper<MemorySourceEntity>()
+                        .select(MemorySourceEntity::getSourceType,
+                                MemorySourceEntity::getSourceId,
+                                MemorySourceEntity::getSourceUrl,
+                                MemorySourceEntity::getExcerptHash)
+                        .eq(MemorySourceEntity::getRevisionId, revisionId)
+                        .orderByAsc(MemorySourceEntity::getCreatedAt))
+                .stream().map(row -> new MemorySourceDto(row.getSourceType(), row.getSourceId(),
+                        row.getSourceUrl(), row.getExcerptHash())).toList();
+    }
+
+    private Map<String, MemoryRevisionEntity> loadRevisionsByIds(Collection<String> revisionIds) {
+        List<MemoryRevisionEntity> rows = selectInChunks(revisionIds, chunk -> revisions.selectList(
+                revisionDtoQuery().in(MemoryRevisionEntity::getId, chunk)));
+        if (rows.isEmpty()) return Map.of();
+        Map<String, MemoryRevisionEntity> byId = new LinkedHashMap<>(rows.size());
+        for (MemoryRevisionEntity row : rows) {
+            if (row != null && StringUtils.hasText(row.getId())) byId.putIfAbsent(row.getId(), row);
+        }
+        return byId;
+    }
+
+    private Map<String, String> loadRevisionMemoryIds(Collection<String> revisionIds) {
+        List<MemoryRevisionEntity> rows = selectInChunks(revisionIds, chunk -> revisions.selectList(
+                new LambdaQueryWrapper<MemoryRevisionEntity>()
+                        .select(MemoryRevisionEntity::getId, MemoryRevisionEntity::getMemoryId)
+                        .in(MemoryRevisionEntity::getId, chunk)));
+        if (rows.isEmpty()) return Map.of();
+        Map<String, String> byId = new LinkedHashMap<>(rows.size());
+        for (MemoryRevisionEntity row : rows) {
+            if (row != null && StringUtils.hasText(row.getId())) byId.putIfAbsent(row.getId(), row.getMemoryId());
+        }
+        return byId;
+    }
+
+    private Map<String, MemoryRevisionEntity> loadLatestRevisionsByMemoryIds(
+            Collection<String> memoryIds, String stateFilter) {
+        List<MemoryRevisionEntity> rows = selectInChunks(memoryIds, chunk -> revisions.selectList(
+                revisionDtoQuery()
+                        .in(MemoryRevisionEntity::getMemoryId, chunk)
+                        .eq(StringUtils.hasText(stateFilter), MemoryRevisionEntity::getState, stateFilter)
+                        .orderByDesc(MemoryRevisionEntity::getVersionNo)));
+        if (rows.isEmpty()) return Map.of();
+        Map<String, MemoryRevisionEntity> latest = new LinkedHashMap<>();
+        for (MemoryRevisionEntity row : rows) {
+            if (row == null || !StringUtils.hasText(row.getMemoryId())) continue;
+            latest.merge(row.getMemoryId(), row, (existing, candidate) -> {
+                int existingVer = existing.getVersionNo() == null ? Integer.MIN_VALUE : existing.getVersionNo();
+                int candidateVer = candidate.getVersionNo() == null ? Integer.MIN_VALUE : candidate.getVersionNo();
+                return candidateVer > existingVer ? candidate : existing;
+            });
+        }
+        return latest;
+    }
+
+    private Map<String, MemoryDocumentEntity> loadProjectDocumentsByIds(Collection<String> documentIds) {
+        List<MemoryDocumentEntity> rows = selectInChunks(documentIds, chunk -> documents.selectList(
+                documentDtoQuery()
+                        .in(MemoryDocumentEntity::getId, chunk)
+                        .eq(MemoryDocumentEntity::getScopeType, "project")));
+        if (rows.isEmpty()) return Map.of();
+        Map<String, MemoryDocumentEntity> byId = new LinkedHashMap<>(rows.size());
+        for (MemoryDocumentEntity row : rows) {
+            if (row != null && StringUtils.hasText(row.getId()) && "project".equals(row.getScopeType())) {
+                byId.putIfAbsent(row.getId(), row);
+            }
+        }
+        return byId;
+    }
+
+    private Map<String, List<MemorySourceDto>> loadSourcesByRevisionIds(Collection<String> revisionIds) {
+        List<MemorySourceEntity> rows = selectInChunks(revisionIds, chunk -> sources.selectList(
+                sourceDtoQuery()
+                        .in(MemorySourceEntity::getRevisionId, chunk)
+                        .orderByAsc(MemorySourceEntity::getCreatedAt)));
+        if (rows.isEmpty()) return Map.of();
+        Map<String, List<MemorySourceDto>> byRevision = new LinkedHashMap<>();
+        for (MemorySourceEntity row : rows) {
+            if (row == null || !StringUtils.hasText(row.getRevisionId())) continue;
+            byRevision.computeIfAbsent(row.getRevisionId(), ignored -> new ArrayList<>())
+                    .add(new MemorySourceDto(row.getSourceType(), row.getSourceId(),
+                            row.getSourceUrl(), row.getExcerptHash()));
+        }
+        return byRevision;
+    }
+
+    private static LambdaQueryWrapper<MemoryDocumentEntity> documentDtoQuery() {
+        return new LambdaQueryWrapper<MemoryDocumentEntity>().select(
+                MemoryDocumentEntity::getId,
+                MemoryDocumentEntity::getScopeType,
+                MemoryDocumentEntity::getScopeId,
+                MemoryDocumentEntity::getCategory,
+                MemoryDocumentEntity::getState,
+                MemoryDocumentEntity::getCurrentPublishedRevisionId,
+                MemoryDocumentEntity::getCreatedBy,
+                MemoryDocumentEntity::getCreatedAt,
+                MemoryDocumentEntity::getUpdatedAt,
+                MemoryDocumentEntity::getArchivedAt);
+    }
+
+    private static LambdaQueryWrapper<MemoryRevisionEntity> revisionDtoQuery() {
+        return new LambdaQueryWrapper<MemoryRevisionEntity>().select(
+                MemoryRevisionEntity::getId,
+                MemoryRevisionEntity::getMemoryId,
+                MemoryRevisionEntity::getVersionNo,
+                MemoryRevisionEntity::getState,
+                MemoryRevisionEntity::getTitle,
+                MemoryRevisionEntity::getContentMd,
+                MemoryRevisionEntity::getChangeSummary,
+                MemoryRevisionEntity::getBaseRevisionId,
+                MemoryRevisionEntity::getAuthorType,
+                MemoryRevisionEntity::getCreatedBy,
+                MemoryRevisionEntity::getCreatedAt,
+                MemoryRevisionEntity::getPublishedBy,
+                MemoryRevisionEntity::getPublishedAt,
+                MemoryRevisionEntity::getExpiresAt);
+    }
+
+    private static LambdaQueryWrapper<MemorySourceEntity> sourceDtoQuery() {
+        return new LambdaQueryWrapper<MemorySourceEntity>().select(
+                MemorySourceEntity::getRevisionId,
+                MemorySourceEntity::getSourceType,
+                MemorySourceEntity::getSourceId,
+                MemorySourceEntity::getSourceUrl,
+                MemorySourceEntity::getExcerptHash);
+    }
+
+    private static List<String> distinctNonBlank(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return List.of();
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String id : ids) {
+            if (StringUtils.hasText(id)) unique.add(id);
+        }
+        return unique.isEmpty() ? List.of() : new ArrayList<>(unique);
+    }
+
+    private static <T> List<T> selectInChunks(Collection<String> rawIds, Function<List<String>, List<T>> fetcher) {
+        List<String> ids = distinctNonBlank(rawIds);
+        if (ids.isEmpty()) return List.of();
+        if (ids.size() <= BATCH_CHUNK_SIZE) {
+            List<T> rows = fetcher.apply(ids);
+            return rows == null ? List.of() : rows;
+        }
+        List<T> merged = new ArrayList<>();
+        for (int start = 0; start < ids.size(); start += BATCH_CHUNK_SIZE) {
+            List<String> chunk = ids.subList(start, Math.min(start + BATCH_CHUNK_SIZE, ids.size()));
+            List<T> rows = fetcher.apply(chunk);
+            if (rows != null && !rows.isEmpty()) merged.addAll(rows);
+        }
+        return merged;
     }
 
     private Normalized normalize(String scopeType, SaveMemoryRequest request) {
@@ -673,4 +943,5 @@ public class UnifiedMemoryService {
     private record Normalized(String category, String title, String content, String changeSummary,
                               List<String> evidenceLinks, LocalDateTime expiresAt) { }
     private record Scored(MemoryDocumentEntity document, MemoryRevisionEntity revision, int score) { }
+    private record DocumentRevisionPair(MemoryDocumentEntity document, MemoryRevisionEntity revision) { }
 }
