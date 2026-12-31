@@ -520,7 +520,9 @@ describe('可空字段防白屏回归', () => {
     expect((card.get('textarea[aria-label="条目名称"]').element as HTMLTextAreaElement).value).toBe('星狮 DevOps · 设备授权')
     expect((card.get('textarea[aria-label="用户名"]').element as HTMLTextAreaElement).value).toBe('')
     expect(card.find('textarea[aria-label="网址"]').exists()).toBe(false)
-    expect(card.find('button[aria-label="补充网址"]').exists()).toBe(true)
+    expect(card.find('button[aria-label="补充网址"]').exists()).toBe(false)
+    expect(card.find('button[aria-label="删除条目"]').exists()).toBe(false)
+    expect(card.find('button[aria-label="更多操作"]').exists()).toBe(true)
     expect((card.get('textarea[aria-label="备注"]').element as HTMLTextAreaElement).value).toBe('')
     expect(card.get('button[aria-label="复制用户名"]').attributes('disabled')).toBeDefined()
     expect(card.find('button[aria-label="在浏览器打开网址"]').exists()).toBe(false)
@@ -599,6 +601,222 @@ describe('网址长度对齐与防御校验', () => {
     await view.get('.modal-foot .btn-primary').trigger('click')
     await flushPromises()
     expect(apiCreateVaultItem).toHaveBeenCalledWith(expect.objectContaining({ name: '长链接条目', site: longUrl }))
+    view.unmount()
+  })
+})
+
+describe('晚间自进化 E1：高频复制体验与卡片减噪', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    fetchVault.mockReset()
+    revealApi.mockReset()
+    copySpy.mockReset()
+    vi.mocked(apiCreateVaultItem).mockReset()
+    vi.mocked(apiPatchVaultItem).mockReset()
+    document.body.innerHTML = ''
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    document.body.innerHTML = ''
+  })
+
+  it('每卡无常驻补充网址与裸露删除，单实例 ··· 菜单收纳全部动作且删除走二次确认', async () => {
+    const data = useDataStore()
+    data.apiLive = true
+    data.vault = [
+      group({
+        items: [
+          item({ id: 'v-nosite', name: '无网址卡', user: 'alice', site: '' }),
+          item({ id: 'v-site', name: '有网址卡', user: 'bob', site: 'https://example.com' }),
+        ],
+      }),
+    ]
+    const view = mount(VaultView, { attachTo: document.body, global: { stubs: { DemoBanner: true } } })
+    const cards = view.findAll('.vault-card')
+    expect(cards).toHaveLength(2)
+
+    // 卡片头部零常驻补充网址与裸露删除，仅 1 枚 ··· 按钮
+    for (const card of cards) {
+      expect(card.find('.vc-add-site-btn').exists()).toBe(false)
+      expect(card.find('.vc-del-btn').exists()).toBe(false)
+      expect(card.find('button[aria-label="更多操作"]').exists()).toBe(true)
+    }
+
+    // 点开无网址卡的 ··· 菜单：包含「补充网址」「复制完整条目」「删除条目」
+    await cards[0]!.get('button[aria-label="更多操作"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelectorAll('.wao-context-menu')).toHaveLength(1)
+    const noSiteMenuLabels = [...document.body.querySelectorAll('.wao-context-menu [role="menuitem"]')].map((el) =>
+      el.textContent?.trim(),
+    )
+    expect(noSiteMenuLabels).toEqual(['补充网址', '复制完整条目', '删除条目'])
+
+    // 点击「补充网址」展开该卡网址输入框
+    const addSiteBtn = document.body.querySelector('.wao-context-menu button[aria-label="补充网址"]') as HTMLButtonElement
+    addSiteBtn.click()
+    await flushPromises()
+    expect(cards[0]!.find('textarea[aria-label="网址"]').exists()).toBe(true)
+
+    // 点开有网址卡的 ··· 菜单：不重复展示「补充网址」，点击「复制完整条目」复制账号+网址
+    await cards[1]!.get('button[aria-label="更多操作"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelectorAll('.wao-context-menu')).toHaveLength(1)
+    const withSiteLabels = [...document.body.querySelectorAll('.wao-context-menu [role="menuitem"]')].map((el) =>
+      el.textContent?.trim(),
+    )
+    expect(withSiteLabels).toEqual(['复制完整条目', '删除条目'])
+    ;(document.body.querySelector('.wao-context-menu button[aria-label="复制完整条目"]') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(copySpy).toHaveBeenCalledWith('账号：bob\n网址：https://example.com', '已复制完整条目')
+
+    // 点击「删除条目」弹出二次确认框（ConfirmActionDialog Teleport 到 body）
+    await cards[1]!.get('button[aria-label="更多操作"]').trigger('click')
+    await flushPromises()
+    ;(document.body.querySelector('.wao-context-menu button[aria-label="删除条目"]') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('删除密码库条目')
+    expect(document.body.textContent).toContain('有网址卡')
+
+    view.unmount()
+  })
+
+  it('新建弹窗去除冗余副说明，具备 dialog 无障碍与 Esc 关闭，支持 16 位强密码生成与显隐切换', async () => {
+    const data = useDataStore()
+    data.apiLive = true
+    data.vault = [group(), group({ id: 'work', group: '工作', isDefault: false })]
+    const view = mount(VaultView, { attachTo: document.body, global: { stubs: { DemoBanner: true } } })
+
+    await view.get('.vtop .btn-primary').trigger('click')
+    await flushPromises()
+
+    const dialog = view.get('.modal')
+    expect(dialog.attributes('role')).toBe('dialog')
+    expect(dialog.attributes('aria-modal')).toBe('true')
+    expect(dialog.text()).not.toContain('点选分组；全部视图默认放入')
+
+    const secretInput = dialog.get('input[name="vault-secret"]')
+    expect(secretInput.attributes('type')).toBe('password')
+
+    // 点击「生成 16 位强密码」填入并切为明文方便核对
+    await dialog.get('button[aria-label="生成 16 位强密码"]').trigger('click')
+    const generated = (secretInput.element as HTMLInputElement).value
+    expect(generated).toHaveLength(16)
+    expect(generated).toMatch(/[A-Z]/)
+    expect(generated).toMatch(/[a-z]/)
+    expect(generated).toMatch(/[0-9]/)
+    expect(generated).toMatch(/[!@#$%^&*_\-+=?]/)
+    expect(secretInput.attributes('type')).toBe('text')
+
+    // 显隐切换按钮切回密文
+    await dialog.get('button[aria-label="隐藏密码"]').trigger('click')
+    expect(secretInput.attributes('type')).toBe('password')
+
+    // 未修改内容按 Esc 直接关闭弹窗
+    await secretInput.setValue('')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(view.find('.modal').exists()).toBe(false)
+
+    view.unmount()
+  })
+
+  it('卡片明文查看后 30s 自动静默重掩码，失焦/切后台/卸载即时清零且零定时器残留', async () => {
+    vi.useFakeTimers()
+    revealApi.mockResolvedValue({ secret: 'top-secret-99' })
+    const data = useDataStore()
+    data.apiLive = true
+    data.vault = [group({ items: [item({ id: 'v1', name: '银行后台' })] })]
+    const view = mount(VaultView, { attachTo: document.body, global: { stubs: { DemoBanner: true } } })
+    const card = view.get('.vault-card')
+    const baselineTimers = vi.getTimerCount()
+
+    // 1) 30s 到期自动静默重掩码（无倒计时噪音）
+    await card.get('button[aria-label="查看密码"]').trigger('click')
+    await flushPromises()
+    expect((card.get('textarea[aria-label="密码"]').element as HTMLTextAreaElement).value).toBe('top-secret-99')
+    expect(card.text()).not.toMatch(/30\s*s|秒后|倒计时/)
+    expect(vi.getTimerCount()).toBe(baselineTimers + 1)
+
+    await vi.advanceTimersByTimeAsync(29_900)
+    expect(card.find('textarea[aria-label="密码"]').exists()).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(200)
+    expect(card.find('textarea[aria-label="密码"]').exists()).toBe(false)
+    expect((card.get('input[aria-label="密码"]').element as HTMLInputElement).value).toBe('')
+    expect(vi.getTimerCount()).toBe(baselineTimers)
+
+    // 2) window blur 立即静默重掩码并清定时器
+    await card.get('button[aria-label="查看密码"]').trigger('click')
+    await flushPromises()
+    expect(card.find('textarea[aria-label="密码"]').exists()).toBe(true)
+    expect(vi.getTimerCount()).toBe(baselineTimers + 1)
+    window.dispatchEvent(new Event('blur'))
+    await flushPromises()
+    expect(card.find('textarea[aria-label="密码"]').exists()).toBe(false)
+    expect(vi.getTimerCount()).toBe(baselineTimers)
+
+    // 3) visibilitychange hidden 立即静默重掩码并清定时器
+    await card.get('button[aria-label="查看密码"]').trigger('click')
+    await flushPromises()
+    expect(card.find('textarea[aria-label="密码"]').exists()).toBe(true)
+    expect(vi.getTimerCount()).toBe(baselineTimers + 1)
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(card.find('textarea[aria-label="密码"]').exists()).toBe(false)
+    expect(vi.getTimerCount()).toBe(baselineTimers)
+
+    // 4) 卡片内置强密码生成 -> 明文展示且卸载清理定时器
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    await card.get('button[aria-label="生成 16 位强密码"]').trigger('click')
+    await flushPromises()
+    const cardGenVal = (card.get('textarea[aria-label="密码"]').element as HTMLTextAreaElement).value
+    expect(cardGenVal).toHaveLength(16)
+    expect(vi.getTimerCount()).toBe(baselineTimers + 1)
+
+    view.unmount()
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(baselineTimers)
+  })
+
+  it('搜索框支持 / 聚焦、Esc 清空失焦、Enter 快捷复制首条密码（无密码回退账号）', async () => {
+    revealApi.mockResolvedValue({ secret: 'wifi-pass-123' })
+    const data = useDataStore()
+    data.apiLive = true
+    data.vault = [
+      group({
+        items: [
+          item({ id: 'v1', name: '家庭 Wi-Fi', user: 'home', hasSecret: true }),
+          item({ id: 'v2', name: '纯账号记录', user: 'only-user', hasSecret: false }),
+        ],
+      }),
+    ]
+    const view = mount(VaultView, { attachTo: document.body, global: { stubs: { DemoBanner: true } } })
+    const searchEl = view.get('.vault-search').element as HTMLInputElement
+
+    // 按 / 聚焦搜索框
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true }))
+    expect(document.activeElement).toBe(searchEl)
+
+    // 输入筛选并按 Enter 复制首条密码
+    await view.get('.vault-search').setValue('家庭')
+    await view.get('.vault-search').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(copySpy).toHaveBeenCalledWith('wifi-pass-123', '已复制「家庭 Wi-Fi」密码')
+
+    // 无密码条目按 Enter 回退复制账号
+    copySpy.mockClear()
+    await view.get('.vault-search').setValue('纯账号')
+    await view.get('.vault-search').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(copySpy).toHaveBeenCalledWith('only-user', '已复制「纯账号记录」账号')
+
+    // Esc 清空搜索并失焦
+    await view.get('.vault-search').trigger('keydown', { key: 'Escape' })
+    expect(searchEl.value).toBe('')
+    expect(document.activeElement).not.toBe(searchEl)
+
     view.unmount()
   })
 })
