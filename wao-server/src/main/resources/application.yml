@@ -1,6 +1,11 @@
 server:
   port: ${SERVER_PORT:8080}
   forward-headers-strategy: framework
+  compression:
+    # 全环境启用响应压缩；显式排除 text/event-stream，避免压缩缓冲破坏 SSE 实时推流。
+    enabled: true
+    min-response-size: 1KB
+    mime-types: application/json,text/plain,text/markdown,text/html,text/css,application/javascript,image/svg+xml
   servlet:
     session:
       timeout: 30d
@@ -81,6 +86,8 @@ mybatis-plus:
     map-underscore-to-camel-case: true
 
 wao:
+  sse:
+    timeout-ms: ${WAO_SSE_TIMEOUT_MS:1800000}
   apns:
     environment: ${WAO_APNS_ENVIRONMENT:}
     team: ${WAO_APNS_TEAM:}

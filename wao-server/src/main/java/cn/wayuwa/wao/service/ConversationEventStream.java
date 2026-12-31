@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -21,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionPhase;
@@ -31,7 +33,9 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @Service
 public class ConversationEventStream {
     private static final Logger log = LoggerFactory.getLogger(ConversationEventStream.class);
+    public static final long DEFAULT_TIMEOUT_MS = 1_800_000L;
     private static final int MAX_CONNECTIONS_PER_MEMBER = 12;
+    private final long timeoutMs;
     private final ConcurrentHashMap<String, Set<SseEmitter>> clients = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<SseEmitter, EmitterMeta> emitterMeta = new ConcurrentHashMap<>();
     private final ConversationConversionMapper conversions;
@@ -52,18 +56,28 @@ public class ConversationEventStream {
 
     private record EmitterMeta(String member, String connectionId, AtomicBoolean notified) {}
 
-    @Autowired
     public ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json) {
+        this(conversions, json, DEFAULT_TIMEOUT_MS);
+    }
+
+    @Autowired
+    public ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json,
+            @Value("${wao.sse.timeout-ms:1800000}") long timeoutMs) {
         this.conversions = conversions;
         this.json = json;
+        this.timeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
         heartbeat.scheduleWithFixedDelay(this::heartbeat, 15, 15, TimeUnit.SECONDS);
     }
 
     ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json,
             ConversationMapper conversationMapper, ConversationPresence presence) {
-        this(conversions, json);
+        this(conversions, json, DEFAULT_TIMEOUT_MS);
         this.conversationMapper = conversationMapper;
         this.presenceProvider = presence == null ? null : new SimpleObjectProvider<>(presence);
+    }
+
+    public long timeoutMs() {
+        return timeoutMs;
     }
 
     private static final class SimpleObjectProvider<T> implements ObjectProvider<T> {
@@ -92,19 +106,19 @@ public class ConversationEventStream {
     }
 
     public SseEmitter subscribe(String member, ConversationPresence.ClientContext clientContext) {
-        SseEmitter emitter = new SseEmitter(60_000L);
+        SseEmitter emitter = new SseEmitter(timeoutMs);
         String connectionId = UUID.randomUUID().toString();
         EmitterMeta meta = new EmitterMeta(member, connectionId, new AtomicBoolean(false));
         emitterMeta.put(emitter, meta);
 
         AtomicReference<SseEmitter> evicted = new AtomicReference<>();
         clients.compute(member, (ignored, existing) -> {
-            Set<SseEmitter> group = existing != null ? existing : ConcurrentHashMap.newKeySet();
+            Set<SseEmitter> group = existing != null ? existing : new CopyOnWriteArraySet<>();
             if (group.size() >= MAX_CONNECTIONS_PER_MEMBER) {
                 Iterator<SseEmitter> it = group.iterator();
                 if (it.hasNext()) {
                     SseEmitter oldest = it.next();
-                    it.remove();
+                    group.remove(oldest);
                     evicted.set(oldest);
                 }
             }
@@ -120,7 +134,10 @@ public class ConversationEventStream {
             removeEmitter(member, emitter, false);
             completeQuietly(emitter);
         });
-        emitter.onError(error -> removeEmitter(member, emitter, true));
+        emitter.onError(error -> {
+            removeEmitter(member, emitter, true);
+            completeQuietly(emitter);
+        });
 
         ConversationPresence presence = presence();
         if (presence != null) {
@@ -336,6 +353,17 @@ public class ConversationEventStream {
             });
         } catch (RuntimeException ex) {
             log.warn("Conversation SSE heartbeat iteration failed: {}", ex.getMessage(), ex);
+        }
+    }
+
+    /** 主动断开指定成员的全部会话 SSE 连接并清理空桶（如账号注销时）。 */
+    public void disconnect(String member) {
+        if (member == null || member.isBlank()) return;
+        Set<SseEmitter> removed = clients.remove(member);
+        if (removed == null || removed.isEmpty()) return;
+        for (SseEmitter emitter : removed) {
+            notifyDisconnected(emitter, true);
+            completeQuietly(emitter);
         }
     }
 

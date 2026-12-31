@@ -388,7 +388,6 @@ public class TaskService {
             syncMentions(e.getId(), detail);
             recordTodo(null, e, memberId, "CREATED", null);
             announceCreated(e, memberId);
-            notifySharedMembers(shared, memberId, e.getId(), "upsert");
         } else {
             taskMapper.updateById(e);
             List<String> shared = sharedMembersOf(e.getId());
@@ -405,7 +404,6 @@ public class TaskService {
                 conversationConversions.notifyTaskChanged(e.getId());
             }
             announceNewSubs(e, previous, dto.subs(), memberId);
-            notifySharedMembers(shared, memberId, e.getId(), "upsert");
         }
         deliverNewCommentMentions(e, previousDetail, detail, memberId);
         announceCollecting(e, previousStatus, memberId);

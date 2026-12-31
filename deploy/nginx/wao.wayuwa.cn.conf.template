@@ -71,8 +71,9 @@ server {
 
     gzip on;
     gzip_vary on;
+    gzip_comp_level 5;
     gzip_min_length 1024;
-    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;
+    gzip_types text/plain text/css text/markdown application/json application/javascript text/xml application/xml image/svg+xml;
 
     # GitHub can reach only the signed webhook receiver. Keep its public path
     # stable while Jenkins itself runs below the /jenkins context path.
@@ -502,6 +503,43 @@ server {
         add_header Referrer-Policy strict-origin-when-cross-origin always;
         add_header X-Frame-Options SAMEORIGIN always;
         add_header X-WAO-API-Route linux-vpn-master always;
+    }
+
+    # SSE 长连接独立反代块：禁用代理缓冲、缓存、gzip 压缩与超时重试，放宽读取超时避免 30s 断流重连风暴。
+    location = /api/task-changes {
+        proxy_pass https://wao_gateway;
+        proxy_http_version 1.1;
+        proxy_ssl_verify off;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 120s;
+        proxy_next_upstream off;
+    }
+
+    location = /api/conversations/events {
+        proxy_pass https://wao_gateway;
+        proxy_http_version 1.1;
+        proxy_ssl_verify off;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 120s;
+        proxy_next_upstream off;
     }
 
     location /api/ {
