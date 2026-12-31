@@ -238,4 +238,120 @@ describe('左下角铃铛通知中心直达面板', () => {
     wrapper.unmount()
     document.body.innerHTML = ''
   })
+
+  it('桌面端左下角抽屉仅展示 Needs you 待决卡与顶部全景/自进化入口，0 Bot 实时态行且 0 待决时零正文占位', async () => {
+    const now = Date.now()
+    window.waoOrcaBridge = {
+      listBots: vi.fn(),
+      send: vi.fn(),
+      openBot: vi.fn().mockResolvedValue(true),
+      triggerNeedsYou: vi.fn().mockResolvedValue({ action: 'picker', count: 1 }),
+      getNeedsYouSnapshot: vi.fn().mockResolvedValue({
+        installed: true,
+        running: true,
+        updatedAt: now,
+        worktreesUpdatedAt: now,
+        needsYouCount: 1,
+        workingCount: 2,
+        items: [
+          {
+            uid: 'g-1',
+            number: 12,
+            botId: 'bot-1',
+            botName: 'WAO-研发负责人',
+            environment: 'Home-Win32G',
+            hostName: 'Home-Win32G',
+            title: '确认发布窗口',
+            status: 'needs_you',
+            lastEventId: 'e-1',
+            questionEventId: 'e-1',
+            questionGist: '是否延后至 17:36 后合并',
+            questionText: '是否延后至 17:36 后合并',
+            decisions: [],
+            lastActivityAt: now - 30_000,
+            createdAt: now - 30_000,
+            updatedAt: now - 30_000,
+            dedupeKey: 'g-1:e-1',
+          },
+        ],
+        bots: [
+          {
+            id: 'bot-1',
+            name: 'WAO-研发负责人',
+            agent: 'antigravity',
+            paused: false,
+            specialty: '研发',
+            needsYouCount: 1,
+            working: true,
+            state: 'working',
+            unread: true,
+            workerCount: 2,
+            lastSummary: '执行清理任务',
+            lastActivityAt: now - 10_000,
+          },
+        ],
+      }),
+    }
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/settings', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const UpdateStub = defineComponent({
+      emits: ['available-change', 'updated-change', 'arrival-change', 'opened'],
+      template: '<span />',
+    })
+
+    const wrapper = mount(GlobalToolsMenu, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        stubs: { VersionUpdateNotice: UpdateStub },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('.tools-trigger').trigger('click')
+    await flushPromises()
+
+    const panel = document.body.querySelector<HTMLElement>('#notification-center-panel')!
+    expect(panel).not.toBeNull()
+    expect(panel.querySelectorAll('[data-testid="orca-decision-card"]')).toHaveLength(1)
+    expect(panel.querySelectorAll('[data-testid="orca-bot-row"]')).toHaveLength(0)
+    expect(panel.querySelector('[data-testid="orca-compact-bots"]')).toBeNull()
+    expect(panel.querySelector('[data-testid="orca-bots-overflow-panorama"]')).toBeNull()
+    expect(panel.querySelector('[data-testid="orca-panorama-entry"]')?.textContent).toContain('Orca 中心 / 全景拓扑')
+    expect(panel.querySelector('[data-testid="orca-auto-evolve-pill"]')?.textContent).toContain('自进化')
+
+    window.dispatchEvent(
+      new CustomEvent('wao-orca-needs-you-updated', {
+        detail: {
+          installed: true,
+          running: true,
+          updatedAt: now + 1000,
+          worktreesUpdatedAt: now + 1000,
+          needsYouCount: 0,
+          workingCount: 1,
+          items: [],
+          bots: [],
+        },
+      }),
+    )
+    await flushPromises()
+
+    expect(panel.querySelector('[data-testid="orca-decisions-section"]')).toBeNull()
+    expect(panel.querySelector('[data-testid="orca-decisions-empty"]')).toBeNull()
+    expect(panel.querySelectorAll('[data-testid="orca-decision-card"]')).toHaveLength(0)
+    expect(panel.querySelector('[data-testid="orca-panorama-entry"]')).not.toBeNull()
+    expect(panel.querySelector('[data-testid="orca-auto-evolve-pill"]')).not.toBeNull()
+
+    wrapper.unmount()
+    document.body.innerHTML = ''
+  })
 })

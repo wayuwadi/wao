@@ -172,10 +172,10 @@ function selectTab(tab: CenterTab) {
   }
 }
 
-async function focusDecisionArea(section: 'decisions' | 'bots') {
+async function focusDecisionArea() {
   activeTab.value = 'decision'
   await nextTick()
-  orcaBucketRef.value?.focusSection(section)
+  orcaBucketRef.value?.focusSection()
 }
 
 async function handleLightRefresh() {
@@ -368,7 +368,7 @@ onBeforeUnmount(() => {
                   class="summary-metric"
                   :class="{ 'is-amber': orca.needsYouCount.value > 0 }"
                   data-testid="nc-summary-needs"
-                  @click="focusDecisionArea('decisions')"
+                  @click="focusDecisionArea()"
                 >
                   待决定 <strong>{{ orca.needsYouCount.value }}</strong>
                 </button>
@@ -378,7 +378,7 @@ onBeforeUnmount(() => {
                   class="summary-metric"
                   :class="{ 'is-working': orca.workingCount.value > 0 }"
                   data-testid="nc-summary-working"
-                  @click="focusDecisionArea('bots')"
+                  @click="handleOpenPanorama"
                 >
                   工作中 <strong>{{ orca.workingCount.value }}</strong>
                 </button>
@@ -387,7 +387,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="summary-metric"
                   data-testid="nc-summary-workers"
-                  @click="focusDecisionArea('bots')"
+                  @click="handleOpenPanorama"
                 >
                   Worker <strong>{{ orca.activeWorkerCount.value }}</strong>
                 </button>
@@ -477,7 +477,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
 
-          <!-- 底部分段标签：决策与 Bot | 消息动态 | 版本更新 -->
+          <!-- 底部分段标签：待我决定 | 消息动态 | 版本更新 -->
           <nav class="center-bottom-tabs" role="tablist" aria-label="决策中心视图切换" data-testid="nc-bottom-tabs">
             <button
               v-if="orca.isDesktopBridgeAvailable.value"
@@ -489,7 +489,7 @@ onBeforeUnmount(() => {
               data-testid="nc-tab-decision"
               @click="selectTab('decision')"
             >
-              <span>决策与 Bot</span>
+              <span>待我决定</span>
               <span
                 v-if="orca.needsYouCount.value > 0"
                 class="tab-count is-amber wao-tabular"
