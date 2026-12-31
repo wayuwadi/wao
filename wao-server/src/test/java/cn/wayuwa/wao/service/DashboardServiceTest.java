@@ -32,6 +32,7 @@ class DashboardServiceTest {
         com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, AiTaskRunEntity.class);
         com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, TaskEntity.class);
         com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, cn.wayuwa.wao.domain.AiRunnerNodeEntity.class);
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, AiQuotaSnapshotEntity.class);
     }
 
 
@@ -233,6 +234,55 @@ class DashboardServiceTest {
         assertThat(insights.tokensPerDeliveredTask()).isNull();
         assertThat(insights.advice().get(0).sufficientData()).isFalse();
         assertThat(insights.advice().get(0).recommendation()).contains("补齐");
+    }
+
+    @Test
+    void quotaHistoryProjectsOnlyRequiredSnapshotColumns() {
+        when(quotaMapper.selectList(any())).thenReturn(List.of());
+
+        service.quotaHistory(30);
+
+        var query = org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.Wrapper.class);
+        org.mockito.Mockito.verify(quotaMapper).selectList(query.capture());
+        assertThat(query.getValue().getSqlSelect().split(","))
+                .containsExactlyInAnyOrder("source_key", "account_label", "provider", "window_key",
+                        "window_label", "remaining_percent", "resets_at", "observed_at");
+    }
+
+    @Test
+    void usageInsightsChunksDeliveredTaskIdsOver500AndSkipsQueryWhenEmpty() {
+        LocalDateTime now = LocalDate.now(ZONE).atTime(9, 0);
+        List<AiTaskRunEntity> manyRuns = java.util.stream.IntStream.range(0, 505)
+                .mapToObj(i -> analyzedRun("r" + i, "t" + i, now, "gpt-5.6-sol", "high", 60, 30, 1_000, true))
+                .toList();
+        when(runMapper.selectList(any())).thenReturn(manyRuns);
+        when(runMapper.selectTaskLinks(any())).thenReturn(List.of());
+        when(taskMapper.selectList(any())).thenReturn(
+                List.of(task("t0", "已完成"), task("t1", "待验证")),
+                List.of(task("t500", "已完成")));
+
+        AiUsageInsightsDto insights = service.usageInsights(30);
+
+        assertThat(insights.deliveredTasks()).isEqualTo(505);
+        assertThat(insights.verifiedTasks()).isEqualTo(2);
+        var taskQueries = org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.Wrapper.class);
+        org.mockito.Mockito.verify(taskMapper, org.mockito.Mockito.times(2)).selectList(taskQueries.capture());
+        assertThat(taskQueries.getAllValues()).allSatisfy(query ->
+                assertThat(query.getSqlSelect()).isEqualTo("id,status"));
+        @SuppressWarnings("unchecked")
+        var linkBatches = org.mockito.ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(runMapper, org.mockito.Mockito.times(2)).selectTaskLinks(linkBatches.capture());
+        assertThat(linkBatches.getAllValues()).extracting(List::size).containsExactly(500, 5);
+
+        org.mockito.Mockito.reset(runMapper, taskMapper);
+        when(runMapper.selectList(any())).thenReturn(List.of(
+                analyzedRun("rf1", "tf1", now, "gpt-5.6-sol", "high", 60, 30, 1_000, false)));
+        when(runMapper.selectTaskLinks(any())).thenReturn(List.of());
+
+        AiUsageInsightsDto emptyDelivered = service.usageInsights(30);
+
+        assertThat(emptyDelivered.deliveredTasks()).isZero();
+        org.mockito.Mockito.verify(taskMapper, org.mockito.Mockito.never()).selectList(any());
     }
 
     private static AiQuotaSnapshotEntity quota(LocalDateTime at, int remaining) {

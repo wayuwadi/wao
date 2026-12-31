@@ -46,6 +46,7 @@ public class DashboardService {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final int OFFICIAL_RESET_LOOKBACK_DAYS = 8;
+    private static final int CHUNK_SIZE = 500;
 
     private final AiTaskRunMapper runMapper;
     private final TaskMapper taskMapper;
@@ -195,6 +196,14 @@ public class DashboardService {
         LocalDateTime from = LocalDate.now(ZONE).minusDays(span - 1L).atStartOfDay();
         List<AiQuotaSnapshotEntity> snapshots = quotaMapper.selectList(
                 new LambdaQueryWrapper<AiQuotaSnapshotEntity>()
+                        .select(AiQuotaSnapshotEntity::getSourceKey,
+                                AiQuotaSnapshotEntity::getAccountLabel,
+                                AiQuotaSnapshotEntity::getProvider,
+                                AiQuotaSnapshotEntity::getWindowKey,
+                                AiQuotaSnapshotEntity::getWindowLabel,
+                                AiQuotaSnapshotEntity::getRemainingPercent,
+                                AiQuotaSnapshotEntity::getResetsAt,
+                                AiQuotaSnapshotEntity::getObservedAt)
                         // 多读一个七天周期，只用于识别查询边界当天发生的官方重置。
                         .ge(AiQuotaSnapshotEntity::getObservedAt,
                                 from.minusDays(OFFICIAL_RESET_LOOKBACK_DAYS))
@@ -308,9 +317,7 @@ public class DashboardService {
         Set<String> deliveredTaskIds = delivered.stream()
                 .flatMap(run -> taskIdsByRun.getOrDefault(run.getId(), List.of()).stream())
                 .collect(Collectors.toCollection(LinkedHashSet::new));
-        List<TaskEntity> deliveredTasks = deliveredTaskIds.isEmpty() ? List.of()
-                : Objects.requireNonNullElse(taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
-                        .select(TaskEntity::getId, TaskEntity::getStatus).in(TaskEntity::getId, deliveredTaskIds)), List.of());
+        List<TaskEntity> deliveredTasks = selectTaskStatusesByIds(deliveredTaskIds);
         int verifiedTasks = (int) deliveredTasks.stream().filter(task -> "已完成".equals(task.getStatus())).count();
 
         int metered = (int) completed.stream().filter(DashboardService::usageRecorded).count();
@@ -342,15 +349,40 @@ public class DashboardService {
             if (run.getTaskId() != null && !run.getTaskId().isBlank()) fallback.add(run.getTaskId());
             result.put(run.getId(), fallback);
         }
-        List<AiTaskRunTaskEntity> links = runMapper.selectTaskLinks(
-                runs.stream().map(AiTaskRunEntity::getId).toList());
-        if (links == null) links = List.of();
+        List<String> runIds = runs.stream().map(AiTaskRunEntity::getId)
+                .filter(Objects::nonNull).distinct().toList();
+        List<AiTaskRunTaskEntity> links = selectTaskLinksChunked(runIds);
         Set<String> runsWithLinks = new HashSet<>();
         for (var link : links) {
             if (link.getRunId() == null || link.getTaskId() == null || link.getTaskId().isBlank()) continue;
             if (runsWithLinks.add(link.getRunId())) result.put(link.getRunId(), new ArrayList<>());
             List<String> taskIds = result.computeIfAbsent(link.getRunId(), unused -> new ArrayList<>());
             if (!taskIds.contains(link.getTaskId())) taskIds.add(link.getTaskId());
+        }
+        return result;
+    }
+
+    private List<TaskEntity> selectTaskStatusesByIds(Set<String> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) return List.of();
+        List<String> ids = new ArrayList<>(taskIds);
+        List<TaskEntity> result = new ArrayList<>(ids.size());
+        for (int start = 0; start < ids.size(); start += CHUNK_SIZE) {
+            List<String> chunk = ids.subList(start, Math.min(start + CHUNK_SIZE, ids.size()));
+            List<TaskEntity> rows = taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
+                    .select(TaskEntity::getId, TaskEntity::getStatus)
+                    .in(TaskEntity::getId, chunk));
+            if (rows != null && !rows.isEmpty()) result.addAll(rows);
+        }
+        return result;
+    }
+
+    private List<AiTaskRunTaskEntity> selectTaskLinksChunked(List<String> runIds) {
+        if (runIds == null || runIds.isEmpty()) return List.of();
+        List<AiTaskRunTaskEntity> result = new ArrayList<>();
+        for (int start = 0; start < runIds.size(); start += CHUNK_SIZE) {
+            List<String> chunk = runIds.subList(start, Math.min(start + CHUNK_SIZE, runIds.size()));
+            List<AiTaskRunTaskEntity> rows = runMapper.selectTaskLinks(chunk);
+            if (rows != null && !rows.isEmpty()) result.addAll(rows);
         }
         return result;
     }
