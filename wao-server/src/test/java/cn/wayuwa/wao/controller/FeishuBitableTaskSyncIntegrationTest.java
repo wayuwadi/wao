@@ -201,7 +201,9 @@ class FeishuBitableTaskSyncIntegrationTest {
     }
 
     private void runV266Migration() {
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V266__task_external_sync.sql"))
+        new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V266__task_external_sync.sql"),
+                new ClassPathResource("db/migration/V267__task_external_outbound_sync.sql"))
                 .execute(dataSource);
     }
 
@@ -449,7 +451,8 @@ class FeishuBitableTaskSyncIntegrationTest {
                     s.displayNo() + 1, s.taskId() + "/");
         }
 
-        // 重建映射表并重新执行真实 V266 迁移 SQL，验证 5 条预绑定全部生效且 task 行未被迁移修改
+        // 重建映射表并重新执行真实 V266 + V267 迁移 SQL，验证 5 条预绑定全部生效且 task 行未被迁移修改
+        jdbc.execute("DROP TABLE task_external_outbound_config");
         jdbc.execute("DROP TABLE task_external_sync");
         runV266Migration();
 
@@ -536,7 +539,9 @@ class FeishuBitableTaskSyncIntegrationTest {
             assertThat(second.path("ok").asBoolean()).isTrue();
             assertThat(first.path("taskId").asText()).isEqualTo(second.path("taskId").asText());
             assertThat(List.of(first.path("action").asText(), second.path("action").asText()))
-                    .containsExactlyInAnyOrder("created", "updated");
+                    .containsExactlyInAnyOrder("created", "skipped");
+            JsonNode skippedRes = "skipped".equals(first.path("action").asText()) ? first : second;
+            assertThat(skippedRes.path("reason").asText()).isEqualTo("no_change");
         } finally {
             pool.shutdownNow();
         }
@@ -891,6 +896,109 @@ class FeishuBitableTaskSyncIntegrationTest {
                 .contains("- 用户手写跟进项 A")
                 .contains("- 用户手写跟进项 B")
                 .contains("- 问题类型：网络, 数据库");
+    }
+
+    @Test
+    void dueDateSupportClearAndNoChangeIdempotency() throws Exception {
+        // 1. 创建带 due（毫秒时间戳 -> Asia/Shanghai yyyy-MM-dd）
+        JsonNode created = postJson(singleProjectSecret, """
+                {
+                  "source_table_id": "%s",
+                  "record_id": "rec_due_1",
+                  "ticket_no": "Amer2026999001",
+                  "title": "预计完成时间测试",
+                  "description": "正文内容",
+                  "status": "待处理",
+                  "priority": "P1",
+                  "due": "2026-12-31",
+                  "updated_at": 1767300000000
+                }
+                """.formatted(TABLE_ID));
+        assertThat(created.path("action").asText()).isEqualTo("created");
+        String taskId = created.path("taskId").asText();
+        assertThat(loadTask(taskId).get("due_date")).isEqualTo("2026-12-31");
+
+        // 2. 相同业务字段 + 更新的 updated_at -> skipped(no_change)
+        JsonNode sameEcho = postJson(singleProjectSecret, """
+                {
+                  "source_table_id": "%s",
+                  "record_id": "rec_due_1",
+                  "ticket_no": "Amer2026999001",
+                  "title": "预计完成时间测试",
+                  "description": "正文内容  \\r\\n",
+                  "status": "待处理",
+                  "priority": "P1",
+                  "due_date": "2026/12/31",
+                  "updated_at": 1767300500000
+                }
+                """.formatted(TABLE_ID));
+        assertThat(sameEcho.path("action").asText()).isEqualTo("skipped");
+        assertThat(sameEcho.path("reason").asText()).isEqualTo("no_change");
+
+        // 3. 显式清空 due（支持 "" / null / []）
+        JsonNode clearedByEmpty = postJson(singleProjectSecret, """
+                {
+                  "source_table_id": "%s",
+                  "record_id": "rec_due_1",
+                  "title": "预计完成时间测试",
+                  "due": "",
+                  "updated_at": 1767300600000
+                }
+                """.formatted(TABLE_ID));
+        assertThat(clearedByEmpty.path("action").asText()).isEqualTo("updated");
+        assertThat(loadTask(taskId).get("due_date")).isEqualTo("");
+
+        // 4. due 现为空串，再传 due: null 或 due: [] -> null == "" 视为 no_change
+        for (String emptyDueJson : List.of("null", "[]", "\"\"")) {
+            JsonNode repeatEmpty = postJson(singleProjectSecret, """
+                    {
+                      "source_table_id": "%s",
+                      "record_id": "rec_due_1",
+                      "ticket_no": "Amer2026999001",
+                      "title": "预计完成时间测试",
+                      "due": %s,
+                      "updated_at": 1767300700000
+                    }
+                    """.formatted(TABLE_ID, emptyDueJson));
+            assertThat(repeatEmpty.path("action").asText()).isEqualTo("skipped");
+            assertThat(repeatEmpty.path("reason").asText()).isEqualTo("no_change");
+        }
+
+        // 5. 通过时间戳重新设置 due，再通过 null 清空
+        JsonNode setByTs = postJson(singleProjectSecret, """
+                {
+                  "source_table_id": "%s",
+                  "record_id": "rec_due_1",
+                  "title": "预计完成时间测试",
+                  "dueDate": 1798646400000,
+                  "updated_at": 1767300800000
+                }
+                """.formatted(TABLE_ID));
+        assertThat(setByTs.path("action").asText()).isEqualTo("updated");
+        assertThat(loadTask(taskId).get("due_date")).isEqualTo("2026-12-31");
+
+        JsonNode clearedByNull = postJson(singleProjectSecret, """
+                {
+                  "source_table_id": "%s",
+                  "record_id": "rec_due_1",
+                  "title": "预计完成时间测试",
+                  "due": null,
+                  "updated_at": 1767300900000
+                }
+                """.formatted(TABLE_ID));
+        assertThat(clearedByNull.path("action").asText()).isEqualTo("updated");
+        assertThat(loadTask(taskId).get("due_date")).isEqualTo("");
+
+        // 6. 非法 due 格式 -> 400 invalid_request
+        mockMvc.perform(post(ENDPOINT)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + singleProjectSecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"source_table_id":"%s","record_id":"rec_due_1","title":"t","due":"not-a-date"}
+                                """.formatted(TABLE_ID)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false))
+                .andExpect(jsonPath("$.errorCode").value("invalid_request"));
     }
 
     private JsonNode postJson(String secret, String body) throws Exception {

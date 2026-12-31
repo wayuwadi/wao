@@ -192,6 +192,16 @@ wao:
     # base64 编码的 32 字节 AES-256 密钥；生产环境必须通过环境变量 WAO_VAULT_KEY 覆盖，
     # 下面的默认值只用于本地 / dev 演示环境，不是真实密钥。
     encryption-key: ${WAO_VAULT_KEY:ZKp9ywcbuZOrQCrxx2kd+0N9VJfnzRNSQQZXMP/vXVw=}
+  external-sync:
+    outbound:
+      enabled: ${WAO_EXTERNAL_SYNC_OUTBOUND_ENABLED:true}
+      debounce-ms: ${WAO_EXTERNAL_SYNC_OUTBOUND_DEBOUNCE_MS:500}
+      connect-timeout-ms: ${WAO_EXTERNAL_SYNC_OUTBOUND_CONNECT_TIMEOUT_MS:3000}
+      default-request-timeout-ms: ${WAO_EXTERNAL_SYNC_OUTBOUND_REQUEST_TIMEOUT_MS:8000}
+      default-max-retries: ${WAO_EXTERNAL_SYNC_OUTBOUND_MAX_RETRIES:3}
+      retry-base-delay-ms: ${WAO_EXTERNAL_SYNC_OUTBOUND_RETRY_BASE_DELAY_MS:2000}
+      allowed-host-suffixes: ${WAO_EXTERNAL_SYNC_OUTBOUND_ALLOWED_HOSTS:feishu.cn,larksuite.com}
+      allow-unsafe-local-for-test: false
 
 management:
   endpoints:

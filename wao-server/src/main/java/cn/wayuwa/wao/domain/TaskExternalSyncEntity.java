@@ -18,6 +18,12 @@ public class TaskExternalSyncEntity {
     private String ticketNo;
     private Long lastSourceUpdatedAt;
     private String lastPayloadHash;
+    private String lastOutboundHash;
+    private String lastOutboundPlainDescHash;
+    private LocalDateTime lastOutboundAt;
+    private String lastOutboundStatus;
+    private Integer lastOutboundHttpStatus;
+    private String lastOutboundError;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -39,6 +45,18 @@ public class TaskExternalSyncEntity {
     public void setLastSourceUpdatedAt(Long lastSourceUpdatedAt) { this.lastSourceUpdatedAt = lastSourceUpdatedAt; }
     public String getLastPayloadHash() { return lastPayloadHash; }
     public void setLastPayloadHash(String lastPayloadHash) { this.lastPayloadHash = lastPayloadHash; }
+    public String getLastOutboundHash() { return lastOutboundHash; }
+    public void setLastOutboundHash(String lastOutboundHash) { this.lastOutboundHash = lastOutboundHash; }
+    public String getLastOutboundPlainDescHash() { return lastOutboundPlainDescHash; }
+    public void setLastOutboundPlainDescHash(String lastOutboundPlainDescHash) { this.lastOutboundPlainDescHash = lastOutboundPlainDescHash; }
+    public LocalDateTime getLastOutboundAt() { return lastOutboundAt; }
+    public void setLastOutboundAt(LocalDateTime lastOutboundAt) { this.lastOutboundAt = lastOutboundAt; }
+    public String getLastOutboundStatus() { return lastOutboundStatus; }
+    public void setLastOutboundStatus(String lastOutboundStatus) { this.lastOutboundStatus = lastOutboundStatus; }
+    public Integer getLastOutboundHttpStatus() { return lastOutboundHttpStatus; }
+    public void setLastOutboundHttpStatus(Integer lastOutboundHttpStatus) { this.lastOutboundHttpStatus = lastOutboundHttpStatus; }
+    public String getLastOutboundError() { return lastOutboundError; }
+    public void setLastOutboundError(String lastOutboundError) { this.lastOutboundError = lastOutboundError; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }

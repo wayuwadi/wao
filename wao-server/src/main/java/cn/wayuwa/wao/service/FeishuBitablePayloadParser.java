@@ -96,6 +96,8 @@ public class FeishuBitablePayloadParser {
             String description,
             String status,
             String priority,
+            boolean dueProvided,
+            String due,
             String issueType,
             String submittedBy,
             String assignee,
@@ -140,6 +142,9 @@ public class FeishuBitablePayloadParser {
         String status = parseStatus(extractScalar(body.get("status")));
         String priority = parsePriority(extractScalar(body.get("priority")));
 
+        boolean dueProvided = hasField(body, "due", "due_date", "dueDate");
+        String due = dueProvided ? parseDueDate(field(body, "due", "due_date", "dueDate")) : null;
+
         String issueType = extractMultiValue(field(body, "issue_type", "issueType"));
         String submittedBy = extractMultiValue(field(body, "submitted_by", "submittedBy"));
         String assignee = extractMultiValue(field(body, "assignee", "owner_name", "ownerName"));
@@ -161,6 +166,8 @@ public class FeishuBitablePayloadParser {
                 description,
                 status,
                 priority,
+                dueProvided,
+                due,
                 issueType,
                 submittedBy,
                 assignee,
@@ -170,6 +177,33 @@ public class FeishuBitablePayloadParser {
                 recordUrl,
                 updatedAtMs
         );
+    }
+
+    private static boolean hasField(JsonNode body, String... names) {
+        for (String name : names) {
+            if (body.has(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String parseDueDate(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return "";
+        }
+        if (node.isArray() && node.isEmpty()) {
+            return "";
+        }
+        ParsedTimestamp ts = parseTimestamp(node);
+        if (ts != null) {
+            return Instant.ofEpochMilli(ts.epochMillis()).atZone(SHANGHAI).format(DISPLAY_DATE_ONLY);
+        }
+        String raw = extractScalar(node);
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        throw new BadRequestException("due 日期格式无效：" + raw + "（支持 yyyy-MM-dd、时间戳或空值清空）");
     }
 
     private static JsonNode field(JsonNode body, String... names) {

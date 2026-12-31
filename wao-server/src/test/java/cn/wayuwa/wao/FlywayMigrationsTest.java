@@ -859,4 +859,29 @@ class FlywayMigrationsTest {
                 .contains("NOT EXISTS")
                 .doesNotContain("ALTER TABLE task", "UPDATE task", "DELETE FROM", "DROP TABLE", "TRUNCATE");
     }
+
+    @Test
+    void taskExternalOutboundSyncMigrationCreatesEncryptedConfigTableAndAdditiveSyncColumns() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V267__task_external_outbound_sync.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("CREATE TABLE task_external_outbound_config")
+                .contains("webhook_url_ciphertext")
+                .contains("webhook_url_nonce")
+                .contains("bearer_token_ciphertext")
+                .contains("bearer_token_nonce")
+                .contains("ux_task_external_outbound_cfg_project")
+                .contains("ALTER TABLE task_external_sync")
+                .contains("last_outbound_hash")
+                .contains("last_outbound_plain_desc_hash")
+                .contains("last_outbound_at")
+                .contains("last_outbound_status")
+                .contains("last_outbound_http_status")
+                .contains("last_outbound_error")
+                .doesNotContain("ALTER TABLE task ", "UPDATE task", "DELETE FROM", "DROP TABLE", "TRUNCATE");
+    }
 }

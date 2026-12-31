@@ -713,10 +713,14 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 | `description` / `desc` | 可选 | 问题描述正文；更新时未传或为 `null` 则保留任务原有描述正文仅刷新末尾同步信息块；传入非空/空字符串则替换正文并重新挂接同步信息块 |
 | `status` | 可选 | 映射：`待处理→待办`、`处理中→进行中`、`待确认→待验证`、`已完成→已完成`（亦兼容直传 WAO 状态 `待办`/`收集中`/`进行中`/`AI 进行中`/`待验证`/`已完成`）；空值新建默认 `待办`、更新不覆盖；非法值返回 `400`。新建即 `已完成` 或更新迁入 `已完成` 时自动写入系统 `completedAt`，重开时自动清空 `completedAt` |
 | `priority` | 可选 | 忽略大小写匹配 `P0`–`P3` 及带说明前缀（如 `P0 重要紧急`、`P1-重要不紧急`、`P2：普通`），过渡期兼容 `高→P0`、`中→P1`、`低→P3`；空值新建默认 `P2`、更新不覆盖；非法值返回 `400` |
+| `due` / `due_date` / `dueDate` | 可选 | 预计完成时间（`yyyy-MM-dd`）；支持飞书毫秒/秒时间戳与日期字符串（按 `Asia/Shanghai` 归一化为 `yyyy-MM-dd`）；省略不修改，显式传入 `null`、`""` 或 `[]` 清空截止日期；非法非空日期返回 `400` |
 | `issue_type` / `submitted_by` / `assignee`（`owner_name`） / `effort_days` / `submitted_at` / `completed_at` / `record_url` | 可选 | 全部写入描述底部幂等同步信息块（`---` + `**飞书工单同步信息**` + 列表项，经 WAO Tiptap Markdown 编辑器保存后仍可稳定原地替换且不重复叠加，且仅替换已知同步字段行、不误删下方手写列表，超 20000 字时安全截断正文保留同步块）。`assignee` 不强绑 WAO 成员 ID；`submitted_at`/`completed_at` 按 `Asia/Shanghai` 展示，**`completed_at` 仅作参考展示绝不改写系统 `completedAt`**；`record_url` 仅放行长度 ≤ 2048 的 `http://` 与 `https://`（自动过滤 `javascript:` 等危险协议与超长链接） |
 | `updated_at` / `updatedAt` | 可选 | 来源毫秒/秒/ISO 或本地日期时间（缺省 `Asia/Shanghai`）；若新值 `< last_source_updated_at`，直接返回 `200`（`action: "skipped", reason: "stale_event"`），绝不覆盖较新状态 |
 
-- **幂等、并发与删除保护**：
+- **幂等、回声防死循环、富文本保护与删除保护**：
+  - **入站抑制出站**：入站写入显式标记来源 `EXTERNAL_SYNC_INBOUND`，事务内彻底禁止反向触发出站推送。
+  - **语义 `no_change` 与回声跳过**：对 `title`、`status`、`priority`、`due`（`null` 与 `""` 等价）、正文及同步信息块做规范化语义比对，并校验上次出站业务指纹 `last_outbound_hash`（不含时间戳）。当飞书回声（即使带更新的 `updated_at`）未产生实质字段或同步块变化时，跳过 `task` 写入，返回 HTTP `200`（`action: "skipped", reason: "no_change"`），仅按需推进映射表 `last_source_updated_at` / `record_id` / `last_payload_hash`。
+  - **WAO Markdown 富文本防降级**：当入站提供 `description` 时，将其规范化纯文本同时与当前 WAO 描述剥离同步块后的 Markdown 纯文本投影及 `last_outbound_plain_desc_hash` 比对；任意等价即保留 WAO 原 Markdown（不让飞书纯文本覆写标题、列表、表格或站内图片）。
   - 并发创建同一 `(project_id, source_type, source_table_id, record_id)` 或 `ticket_no` 触发唯一索引冲突时，当前独立事务完整回滚孤儿任务，并在新事务中查出已提交映射转为幂等更新，保证零重复任务、零孤儿行。
   - 若映射的 WAO 任务已被用户手工删除或移出目标项目，返回 HTTP `409 Conflict`（`mapped_task_deleted` / `mapped_task_project_mismatch`），绝不报 `500`、不静默重建或跨项目修改。
 - **成功响应（HTTP `200` 扁平 JSON）**：
@@ -732,4 +736,69 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 }
 ```
 
-（`action` 为 `"created"`、`"updated"` 或 `"skipped"`；`"skipped"` 时额外返回 `"reason": "empty_title"` 或 `"stale_event"`。错误响应返回对应 HTTP `400`/`401`/`403`/`409`/`413`/`500` 与 `{ "ok": false, "error": "...", "errorCode": "..." }`。）
+（`action` 为 `"created"`、`"updated"` 或 `"skipped"`；`"skipped"` 时额外返回 `"reason": "empty_title"`、`"stale_event"` 或 `"no_change"`。错误响应返回对应 HTTP `400`/`401`/`403`/`409`/`413`/`500` 与 `{ "ok": false, "error": "...", "errorCode": "..." }`。）
+
+## WAO 任务变更与评论摘要出站回写飞书工作流（`V267 task_external_outbound_config`）
+
+覆盖已绑定外部 `record_id`（`task_external_sync.record_id IS NOT NULL`）的任务在 Web / Mac / CLI / MCP / NL / 聊天收集 / AI Run 状态流转下的字段变更及主任务评论变更，经事务提交后（`AFTER_COMMIT`）独立有界线程池按 `task_id` 短去抖串行重读最新已提交快照，异步 POST 到飞书多维表格「接收 Webhook 请求」工作流。
+
+### 1. 出站扁平 JSON 载荷样例与字段说明
+
+```json
+{
+  "event_id": "evt_4b8c3f1d7a924b60b1d2e5f8c3a19044",
+  "event_type": "task_updated",
+  "project_id": "p1797476396032",
+  "source_table_id": "tblHWw1UdP4oFKiE",
+  "record_id": "recAbC123456",
+  "ticket_no": "Amer2026123031",
+  "wao_task_id": "t1798620000000ab12cd",
+  "title": "排查核心交换机端口丢包",
+  "description": "排查记录\n- 现象：10G 端口偶发 CRC 错误\n节点 | 状态\nnode-1 | 异常\n[图片: 监控曲线]",
+  "status": "处理中",
+  "has_feishu_status": true,
+  "priority": "P1",
+  "due": "2026-12-31",
+  "completed_at": "",
+  "latest_comments_text": "[12-31 15:20] 娃弟：已更换光模块观察中 [图片]\n[12-31 14:10] 娃哥：先拉近 24 小时丢包曲线",
+  "latest_comment": "[12-31 15:20] 娃弟：已更换光模块观察中 [图片]",
+  "updated_at": "2026-12-31T15:20:05+08:00"
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `event_id` | string | 本次出站投递事件 ID（`evt_...`） |
+| `event_type` | string | `task_updated`（任务字段变更，或同窗口同时含字段与评论变更）、`comment_updated`（仅主任务评论增改删）或 `outbound_test`（手工连通性测试） |
+| `project_id` | string | WAO 项目 ID |
+| `source_table_id` | string | 来源多维表格 ID（优先取映射行，其次取项目出站配置） |
+| `record_id` | string | 飞书多维表格记录 ID（供工作流「查找记录 / 修改记录」定位） |
+| `ticket_no` | string | 绑定工单编号（无则 `""`） |
+| `wao_task_id` | string | WAO 任务 ID |
+| `title` | string | 任务标题 |
+| `description` | string | 已剥离底部飞书同步信息块并由 Markdown 转成的干净纯文本（站内图片转为 `[图片: alt]` 或 `[图片]`，表格转为 `列1 \| 列2`） |
+| `status` | string | 仅 4 个双射状态做 1:1 映射：`待办→待处理`、`进行中→处理中`、`待验证→待确认`、`已完成→已完成`；WAO 特有状态（`收集中`、`AI 进行中`、`已放弃` 等）输出 `""` |
+| `has_feishu_status` | boolean | 当 `status` 为 4 个双射状态之一时为 `true`，否则 `false`；飞书工作流应按此布尔值决定是否回写多维表格状态列，避免覆写 WAO 特有状态 |
+| `priority` | string | `P0` / `P1` / `P2` / `P3` 原样回写，其他输出 `""` |
+| `due` | string | 预计完成时间（`yyyy-MM-dd`），未设置或已清空时为 `""` |
+| `completed_at` | string | 仅状态为 `已完成` 且存在系统完成时间时输出 `Asia/Shanghai` `yyyy-MM-dd`，否则为 `""` |
+| `latest_comments_text` | string | 主任务最近 5 条评论按时间倒序（最新在前）格式化的单向只读纯文本摘要（`[MM-dd HH:mm] 作者名：正文`，图片转 `[图片]`，上限 2000 字符） |
+| `latest_comment` | string | 最新 1 条主任务评论的精简摘要（上限 300 字符，无评论为 `""`） |
+| `updated_at` | string | 任务最新更新时间（`Asia/Shanghai` ISO-8601） |
+
+### 2. 安全配置接口与操作步骤（仅限已登录管理员且有权访问目标项目）
+
+所有接口均要求浏览器管理员会话（未登录返回 `401`，非管理员返回 `403`，项目不存在或无权访问返回 `404`），响应头固定 `Cache-Control: no-store`，绝不回显明文 Webhook URL 或 Bearer Token。
+
+| 路径 | 行为 |
+| --- | --- |
+| `GET /api/projects/{projectId}/external-sync/outbound?sourceType=feishu_bitable` | 读取项目出站配置脱敏视图：`{ configured, id, projectId, sourceType, sourceTableId, enabled, webhookUrlPreview, hasBearerToken, timeoutMs, maxRetries, createdAt, updatedAt }` |
+| `PUT /api/projects/{projectId}/external-sync/outbound` | 新增或部分更新配置：`{ sourceType?, sourceTableId?, enabled?, webhookUrl?, bearerToken?, clearBearerToken?, timeoutMs?, maxRetries? }`。保存前强校验 HTTPS、域名白名单（默认 `*.feishu.cn,*.larksuite.com`）与 DNS/IP SSRF 拦截，目标地址与 Bearer 密钥分别经 `VaultCryptoService`（AES-256-GCM）加密存储；省略 `webhookUrl` 或 `bearerToken` 保留既有密文，显式传 `clearBearerToken: true` 才清空密钥 |
+| `DELETE /api/projects/{projectId}/external-sync/outbound?sourceType=feishu_bitable` | 幂等删除项目出站配置 |
+| `POST /api/projects/{projectId}/external-sync/outbound/test?sourceType=feishu_bitable` | 使用已保存配置发送一条 `event_type = "outbound_test"` 非破坏性探测请求（携带 `Authorization: Bearer` 头，禁止重定向，不重试），返回 `{ ok, httpStatus, message }` |
+
+**配置步骤**：
+1. 在飞书多维表格创建自动化流程：触发器选「接收 Webhook 请求」（记录生成的 HTTPS Webhook URL 及校验 Token），后续节点按 `record_id`（或 `ticket_no`）查找并修改记录，状态列通过分支判断 `has_feishu_status == true` 再写入 `status`；
+2. 以 WAO 管理员账号登录，调用 `PUT /api/projects/{projectId}/external-sync/outbound` 写入 `webhookUrl`、`bearerToken`、`sourceTableId` 并将 `enabled` 置为 `true`；
+3. 调用 `POST /api/projects/{projectId}/external-sync/outbound/test` 确认返回 `ok: true`；
+4. 在 WAO 修改一条已绑定 `record_id` 的任务（或追加评论），核查飞书多维表格更新结果及 `task_external_sync.last_outbound_status = 'SUCCESS'`。

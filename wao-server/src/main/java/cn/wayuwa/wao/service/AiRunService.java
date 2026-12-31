@@ -155,6 +155,8 @@ public class AiRunService {
     private final FunctionHealthService functionHealth;
     private final FeishuAiRunReactionNotifier runReactions;
     private final SettingService settings;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher events;
 
     /** 返回后台受控的单次运行参数；前端不自行维护模型标识。 */
     public AiRunOptionsDto runOptions() {
@@ -2067,11 +2069,21 @@ public class AiRunService {
         TaskEntity task = taskMapper.selectById(taskId);
         if (task == null) return;
         TaskEntity before = todoHistory == null ? null : todoHistory.copy(task);
+        String previousStatus = task.getStatus();
+        LocalDateTime previousCompletedAt = task.getCompletedAt();
         task.setStatus(status);
         // 已完成的任务被重新派给 AI 时，旧的完成时间不再成立
         if (!TaskService.DONE.equals(status)) task.setCompletedAt(null);
         taskMapper.updateById(task);
         if (todoHistory != null) todoHistory.record(before, task, null, "TASK_CHANGED", null);
+        if (events != null
+                && StringUtils.hasText(task.getProjectId())
+                && (!Objects.equals(previousStatus, task.getStatus())
+                        || !Objects.equals(previousCompletedAt, task.getCompletedAt()))) {
+            events.publishEvent(new TaskExternalSyncChangedEvent(
+                    task.getId(), task.getProjectId(),
+                    TaskExternalSyncChangedEvent.EVENT_TASK_UPDATED, TaskMutationSource.AI_RUN));
+        }
     }
 
     private long countRuns(LambdaQueryWrapper<AiTaskRunEntity> query) {

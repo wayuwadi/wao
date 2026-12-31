@@ -304,6 +304,14 @@ public class TaskService {
      */
     @org.springframework.transaction.annotation.Transactional
     public TaskDto create(CreateTaskRequest req, String createdBy) {
+        return create(req, createdBy, TaskMutationSource.NATIVE);
+    }
+
+    /**
+     * 带显式变更来源的新建任务重载；外部入站同步调用传入 {@link TaskMutationSource#EXTERNAL_SYNC_INBOUND}。
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public TaskDto create(CreateTaskRequest req, String createdBy, TaskMutationSource source) {
         String projectId = StringUtils.hasText(req.project()) ? req.project().trim() : "";
         requireProjectVisible(projectId, createdBy);
         TaskEntity e = new TaskEntity();
@@ -389,11 +397,25 @@ public class TaskService {
      */
     @org.springframework.transaction.annotation.Transactional
     public TaskDto patch(String id, PatchTaskRequest req, String memberId) {
+        return patch(id, req, memberId, TaskMutationSource.NATIVE);
+    }
+
+    /**
+     * 带显式变更来源的局部更新重载；外部入站同步传入 {@link TaskMutationSource#EXTERNAL_SYNC_INBOUND}
+     * 以在事务内彻底阻断出站回环。
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public TaskDto patch(String id, PatchTaskRequest req, String memberId, TaskMutationSource source) {
         requireVisible(id, memberId);
         TaskEntity e = taskMapper.lockById(id);
         if (e == null || !visibleTo(e, memberId)) throw new NotFoundException("任务不存在");
         TaskEntity before = historyCopy(e);
+        String previousTitle = e.getTitle();
+        String previousDesc = e.getDescription();
         String previousStatus = e.getStatus();
+        String previousPr = e.getPr();
+        String previousDue = e.getDueDate();
+        LocalDateTime previousCompletedAt = e.getCompletedAt();
         TaskDetail d = parse(e.getDetailJson());
         List<Activity> activity = new ArrayList<>(nn(d.activity()));
 
@@ -446,6 +468,10 @@ public class TaskService {
         announceCollecting(e, previousStatus, memberId);
         announceStatusChanged(e, previousStatus, memberId);
         notifySharedMembers(sharedMembersOf(e.getId()), memberId, e.getId(), "upsert");
+        if (hasSyncableFieldChanged(previousTitle, previousDesc, previousStatus, previousPr, previousDue, previousCompletedAt, e)) {
+            publishExternalSyncChanged(e.getId(), e.getProjectId(),
+                    TaskExternalSyncChangedEvent.EVENT_TASK_UPDATED, source);
+        }
         if (events != null && DONE.equals(e.getStatus()) && !DONE.equals(previousStatus)) events.publishEvent(new TaskCompletedEvent(e.getId()));
         return toDto(e);
     }
@@ -547,6 +573,17 @@ public class TaskService {
                 conversationConversions.notifyTaskChanged(e.getId());
             }
             announceNewSubs(e, previous, dto.subs(), memberId);
+            boolean syncFieldChanged = hasSyncableFieldChanged(
+                    previous.getTitle(), previous.getDescription(), previous.getStatus(),
+                    previous.getPr(), previous.getDueDate(), previous.getCompletedAt(), e);
+            boolean commentsChanged = !nn(previousDetail == null ? null : previousDetail.comments())
+                    .equals(nn(detail.comments()));
+            if (syncFieldChanged || commentsChanged) {
+                publishExternalSyncChanged(e.getId(), e.getProjectId(),
+                        syncFieldChanged ? TaskExternalSyncChangedEvent.EVENT_TASK_UPDATED
+                                : TaskExternalSyncChangedEvent.EVENT_COMMENT_UPDATED,
+                        TaskMutationSource.NATIVE);
+            }
         }
         deliverNewCommentMentions(e, previousDetail, detail, memberId);
         announceCollecting(e, previousStatus, memberId);
@@ -751,6 +788,8 @@ public class TaskService {
         taskMapper.updateChatSourceFields(id, nextTitle, nextDescription);
         TaskEntity updated = require(id);
         recordTodo(before, updated, ownerId, "TASK_CHANGED", null);
+        publishExternalSyncChanged(updated.getId(), updated.getProjectId(),
+                TaskExternalSyncChangedEvent.EVENT_TASK_UPDATED, TaskMutationSource.NATIVE);
         return toDto(updated);
     }
 
@@ -996,6 +1035,30 @@ public class TaskService {
         taskMapper.updateDetail(entity.getId(), entity.getDetailJson());
         syncMentions(entity.getId(), updated);
         notifySharedMembers(sharedMembersOf(entity.getId()), memberId, entity.getId(), "upsert");
+        publishExternalSyncChanged(entity.getId(), entity.getProjectId(),
+                TaskExternalSyncChangedEvent.EVENT_COMMENT_UPDATED, TaskMutationSource.NATIVE);
+    }
+
+    private void publishExternalSyncChanged(String taskId, String projectId, String eventType, TaskMutationSource source) {
+        if (events == null || source == TaskMutationSource.EXTERNAL_SYNC_INBOUND) {
+            return;
+        }
+        if (!StringUtils.hasText(taskId) || !StringUtils.hasText(projectId)) {
+            return;
+        }
+        events.publishEvent(new TaskExternalSyncChangedEvent(taskId, projectId, eventType,
+                source == null ? TaskMutationSource.NATIVE : source));
+    }
+
+    private static boolean hasSyncableFieldChanged(
+            String prevTitle, String prevDesc, String prevStatus, String prevPr,
+            String prevDue, LocalDateTime prevCompletedAt, TaskEntity after) {
+        return !java.util.Objects.equals(nz(prevTitle), nz(after.getTitle()))
+                || !java.util.Objects.equals(nz(prevDesc), nz(after.getDescription()))
+                || !java.util.Objects.equals(nz(prevStatus), nz(after.getStatus()))
+                || !java.util.Objects.equals(nz(prevPr), nz(after.getPr()))
+                || !java.util.Objects.equals(nz(prevDue), nz(after.getDueDate()))
+                || !java.util.Objects.equals(prevCompletedAt, after.getCompletedAt());
     }
 
     private void syncMentions(String taskId, TaskDetail detail) {
