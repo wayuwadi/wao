@@ -41,7 +41,6 @@ function onVolumeCommit(event: Event) {
         <i class="ri-music-2-line" aria-hidden="true"></i>
         <span>通知声音</span>
       </h3>
-      <p class="sound-desc">选择发送桌面通知或收到新提醒时 WAO 播放的提示音，当前设备立即生效。</p>
     </div>
 
     <div class="sound-picker-row">
@@ -102,8 +101,9 @@ function onVolumeCommit(event: Event) {
 
 .sound-head {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
 }
 
 .sound-title {
@@ -122,13 +122,6 @@ function onVolumeCommit(event: Event) {
   color: var(--wao-text-2);
 }
 
-.sound-desc {
-  margin: 0;
-  font-size: var(--wao-font-help);
-  line-height: 1.6;
-  color: var(--wao-text-3);
-}
-
 .sound-picker-row {
   display: flex;
   align-items: center;
@@ -143,13 +136,21 @@ function onVolumeCommit(event: Event) {
 
 .sound-preview-btn {
   flex: none;
+  border-color: transparent;
+  background: transparent;
+  color: var(--wao-text-2);
+}
+
+.sound-preview-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 
 .sound-volume-row {
   display: flex;
   align-items: center;
   gap: var(--wao-space-2);
-  max-width: 650px;
+  max-width: 480px;
 }
 
 .sound-volume-row.muted {
@@ -175,8 +176,8 @@ function onVolumeCommit(event: Event) {
   border-radius: var(--wao-radius-pill);
   background: linear-gradient(
     to right,
-    var(--wao-primary) 0%,
-    var(--wao-primary) var(--wao-slider-progress, 100%),
+    var(--wao-text-2) 0%,
+    var(--wao-text-2) var(--wao-slider-progress, 100%),
     var(--wao-line-control) var(--wao-slider-progress, 100%),
     var(--wao-line-control) 100%
   );
@@ -190,20 +191,20 @@ function onVolumeCommit(event: Event) {
 .volume-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-card);
-  border: 1.5px solid var(--wao-primary);
+  border: 1.5px solid var(--wao-text-2);
   cursor: pointer;
 }
 
 .volume-slider::-moz-range-thumb {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-card);
-  border: 1.5px solid var(--wao-primary);
+  border: 1.5px solid var(--wao-text-2);
   cursor: pointer;
 }
 

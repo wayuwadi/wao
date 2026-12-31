@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   createOrcaRelayToken,
   deleteOrcaRelayNode,
@@ -29,6 +29,11 @@ const pendingRevokeId = ref('')
 const revokingId = ref('')
 const pendingDeleteNodeId = ref('')
 const deletingNodeId = ref('')
+const copiedSecret = ref(false)
+const copiedCommands = ref(false)
+
+let copiedSecretTimer: ReturnType<typeof setTimeout> | null = null
+let copiedCommandsTimer: ReturnType<typeof setTimeout> | null = null
 
 const origin = typeof window !== 'undefined' ? window.location.origin : 'https://wao.wayuwa.cn'
 
@@ -53,6 +58,16 @@ function platformLabel(platform: string): string {
 function errorMessage(cause: unknown, fallback: string): string {
   const err = cause as { response?: { data?: { message?: string } }; message?: string }
   return err?.response?.data?.message || err?.message || fallback
+}
+
+function handleEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (pendingRevokeId.value && !revokingId.value) {
+    pendingRevokeId.value = ''
+  }
+  if (pendingDeleteNodeId.value && !deletingNodeId.value) {
+    pendingDeleteNodeId.value = ''
+  }
 }
 
 async function load() {
@@ -87,7 +102,7 @@ async function submitCreate() {
     issued.value = created
     tokenName.value = ''
     tokens.value = [created.token, ...tokens.value.filter((item) => item.id !== created.token.id)]
-    notice.value = '接力令牌已签发。完整明文仅本次显示，请在离开页面前完成本机登录。'
+    notice.value = '令牌已签发，仅显示一次，请妥善保存。'
   } catch (cause) {
     actionError.value = errorMessage(cause, '签发接力令牌失败，请重试。')
   } finally {
@@ -105,7 +120,7 @@ async function confirmRevoke(id: string) {
     tokens.value = tokens.value.filter((item) => item.id !== id)
     if (issued.value?.token.id === id) issued.value = null
     pendingRevokeId.value = ''
-    notice.value = '已吊销该接力令牌，对应节点将无法继续上报心跳或认领任务。'
+    notice.value = '已吊销该接力令牌。'
   } catch (cause) {
     actionError.value = errorMessage(cause, '吊销接力令牌失败，请重试。')
   } finally {
@@ -122,7 +137,7 @@ async function confirmDeleteNode(deviceId: string) {
     await deleteOrcaRelayNode(deviceId)
     nodes.value = nodes.value.filter((item) => item.deviceId !== deviceId)
     pendingDeleteNodeId.value = ''
-    notice.value = '已移除该执行节点记录。如目标电脑仍在运行守护进程，下次心跳时将自动重新注册。'
+    notice.value = '已移除该执行节点记录。'
   } catch (cause) {
     actionError.value = errorMessage(cause, '移除执行节点失败，请重试。')
   } finally {
@@ -133,14 +148,43 @@ async function confirmDeleteNode(deviceId: string) {
 async function copySecret() {
   if (!issued.value) return
   await copyText(issued.value.secret, '已复制接力令牌')
+  copiedSecret.value = true
+  if (copiedSecretTimer) clearTimeout(copiedSecretTimer)
+  copiedSecretTimer = setTimeout(() => {
+    copiedSecret.value = false
+    copiedSecretTimer = null
+  }, 1800)
 }
 
 async function copyCommands() {
   await copyText(cliCommands.value, '已复制接入命令')
+  copiedCommands.value = true
+  if (copiedCommandsTimer) clearTimeout(copiedCommandsTimer)
+  copiedCommandsTimer = setTimeout(() => {
+    copiedCommands.value = false
+    copiedCommandsTimer = null
+  }, 1800)
 }
 
 onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleEscape)
+  }
   void load()
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleEscape)
+  }
+  if (copiedSecretTimer) {
+    clearTimeout(copiedSecretTimer)
+    copiedSecretTimer = null
+  }
+  if (copiedCommandsTimer) {
+    clearTimeout(copiedCommandsTimer)
+    copiedCommandsTimer = null
+  }
 })
 </script>
 
@@ -149,15 +193,9 @@ onMounted(() => {
     <div class="cap-detail-heading">
       <span class="cap-icon"><i class="ri-cpu-line" aria-hidden="true" /></span>
       <div>
-        <small>Orca 远程接力 · 仅限 relay:node 权限</small>
         <h2>Orca 远程接力节点</h2>
       </div>
     </div>
-
-    <p class="cap-muted">
-      用于 Windows / Linux / Mac 无头守护进程（<code>wao relay start</code>）向 WAO 上报本机 Orca
-      在线状态与本机托管 Bot，并认领「转到 Orca」远程派发。旧工作区令牌与话题连接器令牌均无此权限。
-    </p>
 
     <div v-if="loadError" class="cap-error" role="alert">
       {{ loadError }}
@@ -167,7 +205,6 @@ onMounted(() => {
     <section class="relay-card" aria-labelledby="relay-issue-heading">
       <div class="relay-card-head">
         <h3 id="relay-issue-heading">签发专用接力令牌</h3>
-        <span class="cap-badge">独立作用域：relay:node</span>
       </div>
       <form class="relay-form" @submit.prevent="submitCreate">
         <label class="relay-label" for="orca-relay-token-name">节点令牌名称</label>
@@ -178,7 +215,7 @@ onMounted(() => {
             type="text"
             maxlength="80"
             class="relay-input"
-            placeholder="例如：Home-Win32G · 24h 节点"
+            placeholder="例如：Home-Win32G 24h"
             :disabled="busy"
           />
           <button type="submit" class="cap-button primary" :disabled="busy || !tokenName.trim()">
@@ -187,17 +224,21 @@ onMounted(() => {
         </div>
       </form>
       <p v-if="actionError" class="cap-error" role="alert">{{ actionError }}</p>
-      <p v-if="notice" class="cap-info" role="status">{{ notice }}</p>
+      <p v-if="notice && !issued" class="cap-info" role="status">{{ notice }}</p>
 
       <div v-if="issued" class="relay-issued" role="region" aria-label="新签发接力令牌">
         <div class="relay-issued-head">
-          <strong>仅本次显示完整令牌（{{ issued.token.name }}）</strong>
-          <button type="button" class="cap-button primary" @click="copySecret">复制令牌</button>
+          <span class="relay-security-note">仅显示一次，请妥善保存（{{ issued.token.name }}）</span>
+          <button type="button" class="cap-button relay-copy-btn" @click="copySecret">
+            {{ copiedSecret ? '已复制' : '复制令牌' }}
+          </button>
         </div>
         <code class="relay-secret">{{ issued.secret }}</code>
         <div class="relay-issued-head">
-          <small class="cap-muted">在目标电脑运行以下命令完成接入（勿将令牌写入脚本或 Git）：</small>
-          <button type="button" class="cap-button" @click="copyCommands">复制命令</button>
+          <small class="cap-muted">在目标设备运行以下命令完成接入：</small>
+          <button type="button" class="cap-button relay-copy-btn" @click="copyCommands">
+            {{ copiedCommands ? '已复制' : '复制命令' }}
+          </button>
         </div>
         <pre class="relay-cmd"><code>{{ cliCommands }}</code></pre>
       </div>
@@ -210,14 +251,14 @@ onMounted(() => {
       </div>
       <p v-if="loading" class="cap-muted" aria-busy="true">正在读取接力令牌…</p>
       <p v-else-if="!tokens.length" class="cap-muted">
-        暂无接力令牌。签发后可在 Windows 24h 电脑运行 <code>wao relay login</code> 接入。
+        暂无接力令牌。签发后可在目标设备运行 <code>wao relay login</code> 接入。
       </p>
       <ul v-else class="relay-list">
         <li v-for="item in tokens" :key="item.id" class="relay-item">
           <div class="relay-item-main">
             <strong>{{ item.name }}</strong>
             <small class="cap-muted">
-              {{ item.tokenPrefix }}•••• · 权限：{{ item.scopes.join(', ') }} · 最近使用：{{
+              <code class="relay-prefix">{{ item.tokenPrefix }}••••</code> · 最近使用：{{
                 formatTime(item.lastUsedAt)
               }}
             </small>
@@ -244,7 +285,7 @@ onMounted(() => {
             <button
               v-else
               type="button"
-              class="cap-button"
+              class="cap-button relay-danger-ghost"
               @click="pendingRevokeId = item.id"
             >
               吊销
@@ -265,8 +306,8 @@ onMounted(() => {
           <div class="relay-item-main">
             <div class="relay-node-title-row">
               <strong>{{ node.deviceLabel }}</strong>
-              <span class="cap-badge">{{ platformLabel(node.platform) }}</span>
-              <span class="cap-badge" :class="{ warm: node.onlineState !== 'online' }">
+              <span class="relay-tag">{{ platformLabel(node.platform) }}</span>
+              <span class="relay-tag" :class="{ muted: node.onlineState !== 'online' }">
                 {{ STATE_LABELS[node.onlineState] }}
               </span>
             </div>
@@ -298,7 +339,7 @@ onMounted(() => {
             <button
               v-else
               type="button"
-              class="cap-button"
+              class="cap-button relay-danger-ghost"
               @click="pendingDeleteNodeId = node.deviceId"
             >
               移除节点
@@ -338,6 +379,8 @@ onMounted(() => {
 .relay-card-head h3 {
   margin: 0;
   font-size: var(--wao-font-section);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
 }
 
 .relay-form {
@@ -379,10 +422,9 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: var(--wao-space-1);
-  padding: var(--wao-space-2);
-  border: 1px solid var(--wao-primary-line);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-primary-tint);
+  margin-top: var(--wao-space-1);
+  padding-top: var(--wao-space-2);
+  border-top: 1px solid var(--wao-divider);
 }
 
 .relay-issued-head {
@@ -393,6 +435,16 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
+.relay-security-note {
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+
+.relay-copy-btn {
+  min-width: 76px;
+}
+
 .relay-secret,
 .relay-cmd {
   display: block;
@@ -400,8 +452,9 @@ onMounted(() => {
   padding: var(--wao-space-1) 12px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
+  background: var(--wao-bg-sub);
   color: var(--wao-text);
+  font-family: var(--wao-font-mono);
   font-size: var(--wao-font-help);
   overflow-x: auto;
   word-break: break-all;
@@ -412,13 +465,19 @@ onMounted(() => {
   word-break: break-word;
 }
 
+.relay-prefix {
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
+}
+
 .relay-list {
   display: flex;
   flex-direction: column;
-  gap: var(--wao-space-1);
   margin: 0;
   padding: 0;
   list-style: none;
+  border-top: 1px solid var(--wao-divider);
 }
 
 .relay-item {
@@ -426,11 +485,14 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-1);
-  padding: var(--wao-space-1) 12px;
-  border: 1px solid var(--wao-line);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
+  padding: 10px 0;
+  border-bottom: 1px solid var(--wao-divider);
   flex-wrap: wrap;
+}
+
+.relay-item:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 
 .relay-item-main {
@@ -447,10 +509,37 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
+.relay-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--wao-line-strong);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+
+.relay-tag.muted {
+  border-color: var(--wao-line);
+  color: var(--wao-text-3);
+}
+
 .relay-item-actions {
   display: flex;
   align-items: center;
   gap: var(--wao-space-1);
+}
+
+.relay-danger-ghost {
+  border-color: var(--wao-danger-line);
+  color: var(--wao-danger-strong);
+  background: transparent;
+}
+
+.relay-danger-ghost:hover:not(:disabled) {
+  background: var(--wao-danger-bg);
 }
 
 .relay-danger {
