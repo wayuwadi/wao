@@ -71,11 +71,11 @@ struct ConversationView: View {
     @State private var reactionRevision = 0
     @State private var preparing = false
     @State private var atEnd = true
-    @State private var bottomMetrics: ConversationTimelineLayout.ScrollViewportMetrics?
     @State private var latestVisibleSeq: Int?
-    @State private var scrollID: Int?
     @State private var lastRead: Int
-    @State private var jump = 0
+    @State private var scrollToBottomCommand = ChatScrollToBottomCommand(token: 0, animated: false)
+    @State private var jumpToSeqCommand: ChatJumpToSeqCommand?
+    @State private var jumpToSeqToken = 0
     @State private var focused = false
     @State private var composing = false
     @State private var caretUTF16 = 0
@@ -714,18 +714,6 @@ struct ConversationView: View {
         .onChange(of: focused) { if focused { emojis = false } }
     }
 
-    private func pendingRows(_ entries: [OutgoingMessage]) -> some View {
-        ForEach(entries) { entry in
-            PendingBubble(room: chat.id, entry: entry, retry: {
-                space.retry(entry.id, in: chat.id)
-                jump += 1
-            }) {
-                do { try space.discardFailed(entry.id, in: chat.id) }
-                catch { storageError = "无法删除本机消息" }
-            }
-        }
-    }
-
     private func messageBubbleRow(
         _ message: Message,
         current: ChatStatus,
@@ -795,177 +783,248 @@ struct ConversationView: View {
         .id(message.seq)
     }
 
-    private var history: some View {
-        let current = status
-        let botVersions = Dictionary(bots.map { ("bot:" + $0.id, $0.avatarVersion) }, uniquingKeysWith: { first, _ in first })
+    private func requestScrollToBottom(animated: Bool) {
+        scrollToBottomCommand = ChatScrollToBottomCommand(
+            token: scrollToBottomCommand.token + 1,
+            animated: animated
+        )
+    }
+
+    private func buildTimelineRows(
+        current: ChatStatus,
+        botVersions: [String: Int]
+    ) -> [ChatTimelineRow] {
         let grouped = Dictionary(grouping: pending) { entry -> Int? in
             guard let seq = entry.beforeSequence, timeline.messages.contains(where: { $0.seq == seq }) else { return nil }
             return seq
         }
-        let partitioned = ConversationTimelineLayout.partition(timeline.messages)
-        return ScrollViewReader { proxy in
-            ScrollView {
-                // Keep a single stable VStack for the latest page (<= 60 messages) so
-                // defaultScrollAnchor(.bottom) always sees exact heights without structural
-                // VStack <-> LazyVStack swaps or LazyVStack bottom-anchor blanking on iOS 27/18+.
-                // Older pages loaded via "加载更早的消息" stay virtualized in a nested LazyVStack.
-                VStack(spacing: 16) {
-                    if timeline.hasEarlier {
-                        Button {
-                            Task { await refresh(earlier: true) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if loadingEarlier { ProgressView().controlSize(.small) }
-                                Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
-                            }
-                        }
-                        .font(.footnote).disabled(loading)
-                    }
-                    if !partitioned.older.isEmpty {
-                        LazyVStack(spacing: 16) {
-                            ForEach(partitioned.older) { message in
-                                if let rows = grouped[message.seq] { pendingRows(rows) }
-                                messageBubbleRow(message, current: current, botVersions: botVersions)
-                            }
-                        }
-                    }
-                    let latestSeq = timeline.messages.last?.seq
-                    ForEach(partitioned.recent) { message in
-                        let isLatest = message.seq == latestSeq
-                        if let rows = grouped[message.seq] { pendingRows(rows) }
-                        messageBubbleRow(message, current: current, botVersions: botVersions)
-                            .onGeometryChange(for: Bool.self) { row in
-                                guard isLatest else { return false }
-                                guard let viewport = row.bounds(of: .scrollView) else { return true }
-                                return ConversationTimelineLayout.isLatestMessageVisible(
-                                    viewportMinY: Double(viewport.minY),
-                                    viewportMaxY: Double(viewport.maxY),
-                                    rowHeight: Double(row.size.height)
-                                )
-                            } action: { isVisible in
-                                guard isLatest else { return }
-                                let nextVisibleSeq = ConversationTimelineLayout.updatedLatestVisibleSeq(
-                                    current: latestVisibleSeq,
-                                    messageSeq: message.seq,
-                                    isVisible: isVisible
-                                )
-                                if latestVisibleSeq != nextVisibleSeq {
-                                    latestVisibleSeq = nextVisibleSeq
-                                }
-                            }
-                    }
-                    pendingRows(grouped[nil] ?? [])
-                    Color.clear.frame(height: 2).id("end")
-                }
-                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 12)
-                // Lazy rows can appear and disappear during a keyboard relayout.
-                // Read the padded content viewport instead of changing state from row lifecycle callbacks.
-                .onGeometryChange(for: ConversationTimelineLayout.ScrollViewportMetrics?.self) { content in
-                    guard let viewport = content.bounds(of: .scrollView) else { return nil }
-                    return ConversationTimelineLayout.ScrollViewportMetrics(
-                        viewportMaxY: Double(viewport.maxY),
-                        contentHeight: Double(content.size.height)
-                    )
-                } action: { metrics in
-                    guard let metrics else { return }
-                    let update = ConversationTimelineLayout.evaluateBottomScroll(
-                        previous: bottomMetrics,
-                        current: metrics,
-                        wasAtEnd: atEnd,
-                        allowAutoFollow: ready
-                            && !loadingEarlier
-                            && highlightedJumpSeq == nil
-                            && space.pendingChatJump?.roomId != chat.id
-                    )
-                    bottomMetrics = metrics
-                    if atEnd != update.atEnd {
-                        atEnd = update.atEnd
-                    }
-                    if update.shouldAutoScrollToBottom {
-                        proxy.scrollTo("end", anchor: .bottom)
-                    }
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    // Start dismissal in the tap event, before SwiftUI updates the text view.
-                    if focused {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
-                                                        to: nil, from: nil, for: nil)
-                        focused = false
-                    }
-                    emojis = false
-                },
-                including: (focused || emojis) ? .all : .subviews
+        var rows: [ChatTimelineRow] = []
+        rows.reserveCapacity(timeline.messages.count + pending.count + (timeline.hasEarlier ? 1 : 0))
+
+        if timeline.hasEarlier {
+            var h = Hasher()
+            h.combine(loadingEarlier)
+            h.combine(loading)
+            rows.append(
+                ChatTimelineRow(
+                    id: .loadEarlier,
+                    cacheRowId: "\(chat.id):earlier",
+                    fingerprint: h.finalize(),
+                    estimatedHeight: 44,
+                    kind: .loadEarlier
+                )
             )
-            .defaultScrollAnchor(.bottom)
-            .overlay {
-                if timeline.messages.isEmpty && pending.isEmpty && error == nil {
-                    if ready { Text("发条消息，聊一聊").foregroundStyle(.secondary) }
-                    else { ProgressView() }
+        }
+
+        let estimatedWidth = 390.0
+
+        func appendPending(_ entries: [OutgoingMessage]) {
+            for entry in entries {
+                var h = Hasher()
+                h.combine(entry.id)
+                h.combine(entry.draft.nonce)
+                h.combine(entry.draft.text)
+                h.combine(entry.draft.media.count)
+                h.combine(entry.draft.voiceSeconds)
+                h.combine(entry.failure)
+                switch entry.state {
+                case .waiting: h.combine(0)
+                case .uploading(let p): h.combine(1); h.combine(p)
+                case .failed: h.combine(2)
+                case .accepted(let seq): h.combine(3); h.combine(seq)
                 }
+                rows.append(
+                    ChatTimelineRow(
+                        id: .pending(entry.id),
+                        cacheRowId: "\(chat.id):p:\(entry.id)",
+                        fingerprint: h.finalize(),
+                        estimatedHeight: entry.draft.media.isEmpty ? 76 : 168,
+                        kind: .pending(entry)
+                    )
+                )
             }
-            .overlay(alignment: .bottomTrailing) {
-                if ConversationTimelineLayout.shouldShowJumpToBottom(
-                    atEnd: atEnd,
-                    ready: ready,
-                    hasMessages: !timeline.messages.isEmpty || !pending.isEmpty
-                ) {
-                    Button { withAnimation { proxy.scrollTo("end", anchor: .bottom) } } label: {
-                        Image(systemName: "arrow.down").padding(12).background(.regularMaterial, in: Circle())
-                    }.accessibilityLabel("回到最新消息").padding(12)
+        }
+
+        for message in timeline.messages {
+            if let beforeRows = grouped[message.seq] {
+                appendPending(beforeRows)
+            }
+            let files = timeline.files[message.seq] ?? []
+            let reactions = timeline.reactions[message.seq] ?? []
+            let serverConversions = timeline.conversions[message.seq] ?? []
+            let effectiveConvs = space.effectiveConversions(in: chat.id, seq: message.seq, server: serverConversions)
+            let ownTodo = space.hasOwnTodo(in: chat.id, seq: message.seq, server: serverConversions)
+            let receipt = message.senderId == space.me ? current.receipt(for: message.seq) : nil
+            let isSelected = selectedSeqs.contains(message.seq)
+            let isActionHighlighted = actionTarget?.seq == message.seq
+            let isJumpHighlighted = highlightedJumpSeq == message.seq
+            let canRestore = recovered[message.seq] != nil
+            let collectingQuote = processing.contains(message.seq)
+
+            var h = Hasher()
+            h.combine(message.seq)
+            h.combine(message.revision)
+            h.combine(message.recalled)
+            h.combine(message.body)
+            h.combine(message.richBody)
+            h.combine(message.quotePreview)
+            h.combine(message.isQuoteDeleted)
+            h.combine(message.meta?.state?.rawValue)
+            h.combine(message.meta?.dispatchId)
+            h.combine(message.threadSummary?.replyCount)
+            h.combine(message.threadSummary?.latestReplyAt)
+            h.combine(receipt?.label)
+            h.combine(receipt?.unread)
+            h.combine(files.count)
+            for f in files { h.combine(f.idx); h.combine(f.fileName) }
+            h.combine(reactions.count)
+            for r in reactions { h.combine(r.emoji); h.combine(r.memberId) }
+            h.combine(effectiveConvs.count)
+            for c in effectiveConvs { h.combine(c.kind.rawValue); h.combine(c.status); h.combine(c.targetId) }
+            h.combine(ownTodo)
+            h.combine(selecting)
+            h.combine(isSelected)
+            h.combine(isActionHighlighted)
+            h.combine(isJumpHighlighted)
+            h.combine(canRestore)
+            h.combine(twinActionBusy)
+            h.combine(collectingQuote)
+            h.combine(botVersions[message.senderId])
+
+            let estimate = ChatRowHeightEstimator.estimateMessageHeight(
+                message: message,
+                files: files,
+                reactionsCount: reactions.count,
+                conversionsCount: effectiveConvs.count,
+                containerWidth: estimatedWidth
+            )
+            rows.append(
+                ChatTimelineRow(
+                    id: .message(message.seq),
+                    cacheRowId: "\(chat.id):m:\(message.seq)",
+                    fingerprint: h.finalize(),
+                    estimatedHeight: estimate,
+                    kind: .message(message)
+                )
+            )
+        }
+
+        appendPending(grouped[nil] ?? [])
+        return rows
+    }
+
+    private var history: some View {
+        let current = status
+        let botVersions = Dictionary(bots.map { ("bot:" + $0.id, $0.avatarVersion) }, uniquingKeysWith: { first, _ in first })
+        let rows = buildTimelineRows(current: current, botVersions: botVersions)
+        let latestSeq = timeline.messages.last?.seq
+        let isJumpingToHistory = highlightedJumpSeq != nil || space.pendingChatJump?.roomId == chat.id
+
+        return ChatTimelineTableView(
+            roomId: chat.id,
+            rows: rows,
+            latestMessageSeq: latestSeq,
+            ready: ready,
+            isLoadingEarlier: loadingEarlier,
+            isJumpingToHistory: isJumpingToHistory,
+            dismissKeyboardOnTap: focused || emojis,
+            scrollToBottomCommand: scrollToBottomCommand,
+            jumpToSeqCommand: jumpToSeqCommand,
+            onViewportStateChanged: { nextAtEnd, nextLatestVisibleSeq in
+                if atEnd != nextAtEnd {
+                    atEnd = nextAtEnd
                 }
+                if latestVisibleSeq != nextLatestVisibleSeq {
+                    latestVisibleSeq = nextLatestVisibleSeq
+                }
+            },
+            onBackgroundTap: {
+                if focused {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                    to: nil, from: nil, for: nil)
+                    focused = false
+                }
+                emojis = false
             }
-            .onChange(of: jump) { proxy.scrollTo("end", anchor: .bottom) }
-            .onChange(of: ready) {
-                guard ready else { return }
-                Task { @MainActor in
-                    await Task.yield()
-                    if let target = space.pendingChatJump, target.roomId == chat.id {
-                        applyPendingChatJump(target, proxy: proxy)
-                        return
+        ) { row in
+            switch row.kind {
+            case .loadEarlier:
+                HStack {
+                    Spacer(minLength: 0)
+                    Button {
+                        Task { await refresh(earlier: true) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if loadingEarlier { ProgressView().controlSize(.small) }
+                            Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
+                        }
                     }
-                    proxy.scrollTo("end", anchor: .bottom)
-                    try? await Task.sleep(for: .milliseconds(200))
-                    if atEnd && highlightedJumpSeq == nil {
-                        proxy.scrollTo("end", anchor: .bottom)
-                    }
+                    .font(.footnote)
+                    .disabled(loading)
+                    Spacer(minLength: 0)
+                }
+            case .message(let message):
+                messageBubbleRow(message, current: current, botVersions: botVersions)
+            case .pending(let entry):
+                PendingBubble(room: chat.id, entry: entry, retry: {
+                    space.retry(entry.id, in: chat.id)
+                    requestScrollToBottom(animated: true)
+                }) {
+                    do { try space.discardFailed(entry.id, in: chat.id) }
+                    catch { storageError = "无法删除本机消息" }
                 }
             }
-            .onChange(of: space.pendingChatJump) { _, target in
-                guard ready, let target, target.roomId == chat.id else { return }
-                applyPendingChatJump(target, proxy: proxy)
+        }
+        .overlay {
+            if timeline.messages.isEmpty && pending.isEmpty && error == nil {
+                if ready { Text("发条消息，聊一聊").foregroundStyle(.secondary) }
+                else { ProgressView() }
             }
-            .onAppear {
-                if ready, let target = space.pendingChatJump, target.roomId == chat.id {
-                    applyPendingChatJump(target, proxy: proxy)
-                }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if ConversationTimelineLayout.shouldShowJumpToBottom(
+                atEnd: atEnd,
+                ready: ready,
+                hasMessages: !timeline.messages.isEmpty || !pending.isEmpty
+            ) {
+                Button {
+                    requestScrollToBottom(animated: true)
+                } label: {
+                    Image(systemName: "arrow.down").padding(12).background(.regularMaterial, in: Circle())
+                }.accessibilityLabel("回到最新消息").padding(12)
             }
-            .onChange(of: scrollID) {
-                if let scrollID { proxy.scrollTo(scrollID, anchor: .top); self.scrollID = nil }
+        }
+        .onChange(of: ready) {
+            guard ready else { return }
+            if let target = space.pendingChatJump, target.roomId == chat.id {
+                applyPendingChatJump(target)
             }
-            .onChange(of: focused) { if focused && atEnd { jump += 1 } }
-            .onChange(of: activeMention != nil) {
-                if activeMention != nil { jump += 1 }
+        }
+        .onChange(of: space.pendingChatJump) { _, target in
+            guard ready, let target, target.roomId == chat.id else { return }
+            applyPendingChatJump(target)
+        }
+        .onAppear {
+            if ready, let target = space.pendingChatJump, target.roomId == chat.id {
+                applyPendingChatJump(target)
             }
+        }
+        .onChange(of: focused) { if focused && atEnd { requestScrollToBottom(animated: true) } }
+        .onChange(of: activeMention != nil) {
+            if activeMention != nil && atEnd { requestScrollToBottom(animated: true) }
         }
     }
 
-    private func applyPendingChatJump(_ target: Workspace.ChatJumpTarget, proxy: ScrollViewProxy) {
+    private func applyPendingChatJump(_ target: Workspace.ChatJumpTarget) {
         space.pendingChatJump = nil
         let targetSeq = target.seq
+        jumpToSeqToken += 1
+        jumpToSeqCommand = ChatJumpToSeqCommand(token: jumpToSeqToken, seq: targetSeq)
         withAnimation(.easeInOut(duration: 0.25)) {
-            proxy.scrollTo(targetSeq, anchor: .center)
             highlightedJumpSeq = targetSeq
         }
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(250))
-            withAnimation(.easeInOut(duration: 0.2)) {
-                proxy.scrollTo(targetSeq, anchor: .center)
-            }
-            try? await Task.sleep(for: .seconds(2.2))
+            try? await Task.sleep(for: .seconds(2.4))
             if highlightedJumpSeq == targetSeq {
                 withAnimation(.easeOut(duration: 0.35)) {
                     highlightedJumpSeq = nil
@@ -1535,11 +1594,7 @@ struct ConversationView: View {
             draft.revise()
         }
         if atEnd || message.seq == timeline.messages.last?.seq {
-            jump += 1
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(350))
-                jump += 1
-            }
+            requestScrollToBottom(animated: false)
         }
         Task { await space.refreshInbox() }
     }
@@ -1969,7 +2024,7 @@ struct ConversationView: View {
                     }
                     emojis = opening
                     focused = !opening
-                    if atEnd { jump += 1 }
+                    if atEnd { requestScrollToBottom(animated: true) }
                 } label: {
                     Image(systemName: emojis ? "keyboard" : "face.smiling").frame(width: 44, height: 44)
                 }.accessibilityLabel("表情").accessibilityIdentifier("emojiPicker")
@@ -2176,7 +2231,7 @@ struct ConversationView: View {
             lastStoredNonce = draft.nonce
             sendError = nil
             storageError = nil
-            jump += 1
+            requestScrollToBottom(animated: true)
             Task { await space.thumbnails.prepareSent(outbound.media, nonce: outbound.nonce) }
         } catch {
             storageError = "无法在本机保存待发消息，内容已保留，请检查存储空间后重试"
@@ -2252,8 +2307,6 @@ struct ConversationView: View {
                 sendError = nil
             }
             if error != nil { error = nil }
-            if earlier { scrollID = first }
-            else if !ready || isGapReset || (atEnd && latest != timeline.messages.last?.seq) { jump += 1 }
             if !ready { ready = true }
             if !earlier { markReadIfEligible() }
             return changed

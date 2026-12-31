@@ -521,6 +521,9 @@ struct FileView: View {
                     else { requestingPreview = true }
                 } label: {
                     if file.isVideo {
+                        let box = ChatMediaPlaceholderSizing.classicMediaSize(
+                            cachedNaturalSize: ChatImageSizeCache.shared.size(for: imageKey)
+                        )
                         if let poster = pictures.cached(imageKey) {
                             Image(uiImage: poster).resizable().scaledToFit()
                                 .frame(maxWidth: 218, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 10))
@@ -528,18 +531,37 @@ struct FileView: View {
                                     if loading { ProgressView().tint(.white) }
                                     else { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white).shadow(radius: 4) }
                                 }
-                        } else if loading { ProgressView("正在加载视频") }
-                        else { Label("播放视频", systemImage: "play.circle.fill").padding(8) }
+                        } else {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.black.opacity(0.06))
+                                if loading {
+                                    ProgressView("正在加载视频").font(.caption)
+                                } else {
+                                    Label("播放视频", systemImage: "play.circle.fill")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(Color.wao)
+                                        .padding(8)
+                                }
+                            }
+                            .frame(width: box.width, height: box.height)
+                        }
                     } else if let image = image ?? pictures.cached(imageKey) {
+                        let box = ChatMediaPlaceholderSizing.classicMediaSize(
+                            cachedNaturalSize: ChatMediaSize(width: Double(image.size.width), height: Double(image.size.height))
+                        )
                         Image(uiImage: image).resizable().scaledToFit()
+                            .frame(width: box.width, height: box.height)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .frame(maxWidth: 218, maxHeight: 240)
                     } else if isImage {
+                        let box = ChatMediaPlaceholderSizing.classicMediaSize(
+                            cachedNaturalSize: ChatImageSizeCache.shared.size(for: imageKey)
+                        )
                         ZStack {
                             RoundedRectangle(cornerRadius: 10).fill(.secondary.opacity(0.08))
                             if problem != nil { Label("重新加载", systemImage: "arrow.clockwise") }
                             else { ProgressView("加载图片").font(.caption) }
-                        }.frame(width: 174, height: 112)
+                        }.frame(width: box.width, height: box.height)
                     } else if loading { ProgressView() }
                     else { FileLabel(name: file.fileName) }
                 }
@@ -739,15 +761,13 @@ private struct CompactThumbnailTile: View {
                             }
                             .clipped()
                     case .single:
-                        let rawW = max(loaded.size.width, 1)
-                        let rawH = max(loaded.size.height, 1)
-                        let scale = min(210 / rawW, 120 / rawH)
-                        let fitW = max(44, (rawW * scale).rounded())
-                        let fitH = max(44, (rawH * scale).rounded())
+                        let box = ChatMediaPlaceholderSizing.compactSingleSize(
+                            cachedNaturalSize: ChatMediaSize(width: Double(loaded.size.width), height: Double(loaded.size.height))
+                        )
                         Image(uiImage: loaded)
                             .resizable()
                             .scaledToFill()
-                            .frame(width: fitW, height: fitH)
+                            .frame(width: box.width, height: box.height)
                             .clipped()
                     }
                 } else {
@@ -767,7 +787,10 @@ private struct CompactThumbnailTile: View {
                     case .flexibleSquare:
                         placeholder.aspectRatio(1, contentMode: .fit)
                     case .single:
-                        placeholder.frame(width: 152, height: 100)
+                        let box = ChatMediaPlaceholderSizing.compactSingleSize(
+                            cachedNaturalSize: ChatImageSizeCache.shared.size(for: imageKey)
+                        )
+                        placeholder.frame(width: box.width, height: box.height)
                     }
                 }
             }

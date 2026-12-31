@@ -255,6 +255,12 @@ enum ChatRichMedia {
     // MARK: - Bubble Segments (Scheme A)
 
     static func buildBubbleSegments(message: Message, files: [Attachment]) -> [ChatBubbleSegment] {
+        ChatParsedContentCache.shared.bubbleSegments(message: message, files: files) {
+            buildBubbleSegmentsUncached(message: message, files: files)
+        }
+    }
+
+    private static func buildBubbleSegmentsUncached(message: Message, files: [Attachment]) -> [ChatBubbleSegment] {
         let attachments = mergedAttachments(for: message, files: files)
         guard let rich = message.richBody,
               rich.utf16.count <= maxRichBodyUTF16Length,

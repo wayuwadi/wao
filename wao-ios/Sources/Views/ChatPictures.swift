@@ -16,7 +16,11 @@ final class ChatPictures: ObservableObject {
         cache.countLimit = 160
     }
 
-    func cached(_ key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+    func cached(_ key: String) -> UIImage? {
+        guard let image = cache.object(forKey: key as NSString) else { return nil }
+        ChatImageSizeCache.shared.store(width: Double(image.size.width), height: Double(image.size.height), for: key)
+        return image
+    }
 
     func clearMemory() { cache.removeAllObjects() }
 
@@ -25,6 +29,7 @@ final class ChatPictures: ObservableObject {
     }
 
     private func store(_ image: UIImage, key: String) {
+        ChatImageSizeCache.shared.store(width: Double(image.size.width), height: Double(image.size.height), for: key)
         guard let pixels = image.cgImage else { return }
         cache.setObject(image, forKey: key as NSString, cost: pixels.bytesPerRow * pixels.height)
     }

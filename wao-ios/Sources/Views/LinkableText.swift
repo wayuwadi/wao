@@ -1073,7 +1073,8 @@ final class RichParagraphContainerView: UIView {
 
         let fullRange = NSRange(location: 0, length: attributed.length)
         let nsText = attributed.string as NSString
-        var axElements: [Any] = [textView]
+        var linkAxElements: [Any] = []
+        var badgeAxElements: [Any] = []
 
         let inset = textView.textContainerInset
         let enabled = linksEnabled
@@ -1106,7 +1107,7 @@ final class RichParagraphContainerView: UIView {
                 addSubview(button)
                 overlayButtons.append(button)
                 if lineIndex == 0 {
-                    axElements.append(button)
+                    linkAxElements.append(button)
                 }
                 lineIndex += 1
             }
@@ -1136,10 +1137,12 @@ final class RichParagraphContainerView: UIView {
             }, for: .touchUpInside)
             addSubview(button)
             overlayButtons.append(button)
-            axElements.append(button)
+            badgeAxElements.append(button)
         }
 
-        accessibilityElements = axElements
+        // Place interactive overlay buttons before the full-bounds textView so UITableViewCell
+        // accessibility hit-testing resolves inline badges & links directly without occlusion.
+        accessibilityElements = badgeAxElements + linkAxElements + [textView]
     }
 }
 #endif
