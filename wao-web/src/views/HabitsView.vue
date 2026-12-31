@@ -38,7 +38,7 @@ function changeMonth(value:number){const d=new Date(store.state!.month+'-01T12:0
 async function action(item:RoutineItem,change:Partial<RoutineItem>){await store.save({...item,...change})}
 watch(()=>store.identity,()=>{selected.value='';clearFilters();editing.value=false;logging.value=false;void store.load()},{immediate:true})
 watch(()=>route.query.habit,value=>{if(typeof value==='string')selected.value=value},{immediate:true})
-let timer:ReturnType<typeof setInterval>;function refresh(){void store.load()}
+let timer:ReturnType<typeof setInterval>;function refresh(){if(!document.hidden)void store.load()}
 onMounted(()=>{timer=setInterval(refresh,60_000);window.addEventListener('focus',refresh)});onBeforeUnmount(()=>{clearInterval(timer);window.removeEventListener('focus',refresh)})
 </script>
 <template><div class="routine-page">

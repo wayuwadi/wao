@@ -5,7 +5,7 @@ import { useFocusStore } from '@/stores/focus'
 const focus = useFocusStore(), route = useRoute()
 let timer: ReturnType<typeof setInterval>, sync: ReturnType<typeof setInterval>
 function refresh() { focus.tick(); if (document.visibilityState === 'visible') void focus.load() }
-onMounted(() => { timer = setInterval(focus.tick, 1000); sync = setInterval(() => void focus.load(), 30_000); window.addEventListener('focus', refresh); document.addEventListener('visibilitychange', refresh) })
+onMounted(() => { timer = setInterval(() => { if (focus.active) focus.tick() }, 1000); sync = setInterval(() => { if (!document.hidden) void focus.load() }, 30_000); window.addEventListener('focus', refresh); document.addEventListener('visibilitychange', refresh) })
 onBeforeUnmount(() => { clearInterval(timer); clearInterval(sync); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh) })
 </script>
 <template><RouterLink v-if="focus.active && route.path !== '/focus'" class="focus-dock" to="/focus" aria-label="返回番茄专注"><i class="ri-timer-line" aria-hidden="true"></i><span>{{ focus.active.mode === 'break' ? '休息' : '专注' }} · {{ focus.display }}</span><small>{{ focus.error ? '待重试' : focus.active.status === 'paused' ? '已暂停' : '进行中' }}</small></RouterLink></template>

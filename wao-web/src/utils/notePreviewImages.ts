@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import { marked } from 'marked'
 import type { RichDocContent, RichDocNode } from '@/types'
 
@@ -16,14 +17,19 @@ function imageSource(value: unknown): value is string {
 /** 富文本结构是主数据；旧小记没有结构时再从 Markdown 提取图片。 */
 export function notePreviewImages(content: RichDocContent): NotePreviewImage[] {
   const images: NotePreviewImage[] = []
-  if (content.document?.type === 'doc') {
+  const rawContent = toRaw(content)
+  const rawDoc = rawContent.document ? toRaw(rawContent.document) : null
+  if (rawDoc?.type === 'doc') {
     const visit = (node: RichDocNode) => {
-      if (node.type === 'image' && imageSource(node.attrs?.src)) {
-        images.push({ src: node.attrs.src, alt: typeof node.attrs.alt === 'string' ? node.attrs.alt : '' })
+      const rawNode = toRaw(node)
+      const attrs = rawNode.attrs ? toRaw(rawNode.attrs) : undefined
+      if (rawNode.type === 'image' && imageSource(attrs?.src)) {
+        images.push({ src: attrs.src, alt: typeof attrs.alt === 'string' ? attrs.alt : '' })
       }
-      node.content?.forEach(visit)
+      const children = rawNode.content ? toRaw(rawNode.content) : undefined
+      children?.forEach(visit)
     }
-    visit(content.document)
+    visit(rawDoc)
     return images
   }
 
@@ -38,6 +44,6 @@ export function notePreviewImages(content: RichDocContent): NotePreviewImage[] {
     }
     for (const key of ['tokens', 'items', 'header', 'rows']) visit(token[key])
   }
-  visit(marked.lexer(content.markdown))
+  visit(marked.lexer(rawContent.markdown))
   return images
 }

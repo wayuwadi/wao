@@ -21,7 +21,8 @@ import WaoSelect from '@/components/ui/WaoSelect.vue'
  * 传入 `peers` 时会在左侧落一条协作者轨道：每个人的头像贴在他光标所在的那一行，
  * 正在输入的还会给那一行加一道颜色条（见 ADR-017）。不传就是普通编辑器，行为不变。
  */
-import { computed, defineAsyncComponent, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
+import { sameJson } from '@/utils/mergeServerList'
 import { EditorContent, useEditor, VueNodeViewRenderer } from '@tiptap/vue-3'
 import { BubbleMenu } from '@tiptap/vue-3/menus'
 import { DragHandle } from '@tiptap/extension-drag-handle-vue-3'
@@ -1292,7 +1293,7 @@ const DocumentMarkdown = Markdown.extend({
 })
 
 const editor = useEditor({
-  content: props.document ? editorBlockImages(props.document) : props.modelValue,
+  content: props.document ? editorBlockImages(toRaw(props.document)) : props.modelValue,
   contentType: props.document ? 'json' : 'markdown',
   editable: !props.readonly,
   extensions: [
@@ -1488,6 +1489,7 @@ const editor = useEditor({
     // 后续输入已经推进正文，不能在失焦时恢复输入前暂存的外部快照。
     pendingExternal = null
     pendingExternalDocument = null
+    lastAppliedRawDocument = null
     scheduleSerialize()
     syncSelectionControls(e)
     scheduleMeasure()
@@ -3848,8 +3850,8 @@ const wikiLinkCandidates = computed<WikiLinkCandidate[]>(() => {
   const kbNames = new Map(data.kbs.map(kb => [kb.id, kb.name]))
   const projectNames = new Map(data.projects.map(project => [project.id, project.name]))
   return searchWikiLinkCandidates(wikiLinkQuery.value, {
-    docs: Object.values(data.docs),
-    tasks: data.tasks,
+    docs: Object.values(toRaw(data.docs)),
+    tasks: toRaw(data.tasks),
     noteKbIds,
     kbNames,
     projectNames,
@@ -4573,6 +4575,7 @@ function articleText(): string { return editor.value?.state.doc.textContent ?? '
  */
 let pendingExternal: string | null = null
 let pendingExternalDocument: RichDocNode | null = null
+let lastAppliedRawDocument: RichDocNode | null = props.document ? toRaw(props.document) : null
 function setExternalContent(e: Editor, content: string | RichDocNode, options?: { contentType?: 'markdown' }) {
   if (serializeTimer != null) { clearTimeout(serializeTimer); serializeTimer = null }
   hasPendingEmit = false
@@ -4597,26 +4600,35 @@ function applyExternal(next: string) {
     return
   }
   invalidateExternalUploads()
+  lastAppliedRawDocument = null
   setExternalContent(e, next, { contentType: 'markdown' })
 }
 function applyExternalDocument(next: RichDocNode | null) {
   const e = editor.value
   pendingExternalDocument = null
-  if (!e || !next || JSON.stringify(next) === JSON.stringify(e.getJSON())) return
+  const rawNext = next ? toRaw(next) : null
+  if (!e || !rawNext || rawNext === lastAppliedRawDocument) return
+  if (sameJson(rawNext, e.getJSON())) {
+    lastAppliedRawDocument = rawNext
+    return
+  }
   if (e.isFocused) {
-    pendingExternalDocument = next
+    pendingExternalDocument = rawNext
     return
   }
   invalidateExternalUploads()
-  setExternalContent(e, repairFilePathLinks(editorBlockImages(next)))
+  lastAppliedRawDocument = rawNext
+  setExternalContent(e, repairFilePathLinks(editorBlockImages(rawNext)))
 }
 /** 失焦时把输入期间错过的外部更新补灌回来。 */
 function flushExternal() {
   const nextDocument = pendingExternalDocument
   pendingExternalDocument = null
-  if (nextDocument && editor.value && JSON.stringify(nextDocument) === JSON.stringify(props.document)
-    && JSON.stringify(nextDocument) !== JSON.stringify(editor.value.getJSON())) {
+  const currentRawDoc = props.document ? toRaw(props.document) : null
+  if (nextDocument && editor.value && sameJson(nextDocument, currentRawDoc)
+    && !sameJson(nextDocument, editor.value.getJSON())) {
     invalidateExternalUploads()
+    lastAppliedRawDocument = nextDocument
     setExternalContent(editor.value, repairFilePathLinks(editorBlockImages(nextDocument)))
     pendingExternal = null
     return
@@ -4625,6 +4637,7 @@ function flushExternal() {
   pendingExternal = null
   if (next != null && next === props.modelValue && editor.value && next !== editor.value.getMarkdown()) {
     invalidateExternalUploads()
+    lastAppliedRawDocument = null
     setExternalContent(editor.value, next, { contentType: 'markdown' })
   }
 }
@@ -4636,6 +4649,7 @@ function clearSentContent(expected: string): boolean {
   hasPendingEmit = false
   pendingExternal = null
   pendingExternalDocument = null
+  lastAppliedRawDocument = null
   invalidateExternalUploads()
   e.commands.clearContent(true)
   return true
@@ -4701,7 +4715,7 @@ function toggleTaskList() {
 }
 defineExpose({ flush, toggleTaskList, chooseImage, chooseAttachment: () => filePicker.value?.click(), finishNoteUploads, hasNoteUploads: () => pendingUploads.value.length > 0, drawingPosition, insertNoteDrawing, focusNoteBody, currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt, insertImages })
 watch(() => props.modelValue, applyExternal)
-watch(() => props.document, applyExternalDocument, { deep: true })
+watch(() => props.document, applyExternalDocument)
 watch(
   () => props.readonly,
   // 只读切换不是正文修改；不能回发 content-change 把父组件的保存中状态重置为 idle。

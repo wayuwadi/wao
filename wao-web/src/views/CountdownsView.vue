@@ -15,7 +15,7 @@ const items=computed(()=>(store.state?.items||[]).filter(i=>i.kind==='countdown'
 function edit(item?:RoutineItem){if(!store.drafts.countdown)store.edit(item??newRoutine('countdown',store.state!.today));editing.value=true}
 async function action(item:RoutineItem,change:Partial<RoutineItem>){await store.save({...item,...change})}
 watch(()=>store.identity,()=>{editing.value=false;clearFilters();void store.load()},{immediate:true})
-let timer:ReturnType<typeof setInterval>;function refresh(){void store.load()}
+let timer:ReturnType<typeof setInterval>;function refresh(){if(!document.hidden)void store.load()}
 onMounted(()=>{timer=setInterval(refresh,60_000);window.addEventListener('focus',refresh)});onBeforeUnmount(()=>{clearInterval(timer);window.removeEventListener('focus',refresh)})
 </script>
 <template><div class="routine-page">

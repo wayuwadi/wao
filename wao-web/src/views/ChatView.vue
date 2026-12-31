@@ -54,7 +54,7 @@ async function openSharedLink(event: MouseEvent) {
     try {
       doc = await fetchDoc(documentTarget!.docId)
       if (!isCurrent(ticket)) return
-      data.docs[doc.id] = doc
+      data.cacheDoc(doc)
     } catch {
       if (!isCurrent(ticket)) return
       ui.closeChat()

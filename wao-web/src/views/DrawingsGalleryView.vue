@@ -1622,10 +1622,6 @@ onMounted(() => {
   window.addEventListener('wao-drawing-revisions', onDrawingRevisions)
   window.addEventListener('keydown', onGlobalKeydown, true)
   void loadAll()
-  // 后台静默预热画布引擎分包，首次点开任意画板即可毫秒级进入编辑
-  window.setTimeout(() => {
-    if (!disposed) void import('@/components/drawings/DrawingCanvas.vue').catch(() => undefined)
-  }, 150)
 })
 
 onBeforeUnmount(() => {

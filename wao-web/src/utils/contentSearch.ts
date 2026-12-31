@@ -1,15 +1,21 @@
+import { toRaw } from 'vue'
 import type { Doc, RichDocNode } from '@/types'
 import { resolvedRichContent } from './richDoc'
 import { renderMarkdown } from './markdown'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 
-const textOf = (node: RichDocNode): string => node.text ?? (node.type === 'hardBreak' ? '\n'
-  : (node.content ?? []).map(textOf).join(['paragraph', 'heading'].includes(node.type) ? '' : '\n'))
+const textOf = (node: RichDocNode): string => {
+  const raw = node && typeof node === 'object' ? toRaw(node) : node
+  if (raw.text !== undefined) return raw.text
+  if (raw.type === 'hardBreak') return '\n'
+  const children = raw.content ? toRaw(raw.content) : undefined
+  return (children ?? []).map(textOf).join(['paragraph', 'heading'].includes(raw.type) ? '' : '\n')
+}
 
 /** Search readable text, including adjacent formatting runs, without image URLs or markup. */
 export function documentSearchText(doc: Pick<Doc, 'blocks' | 'content'>): string {
-  const content = resolvedRichContent(doc)
-  if (content.document) return textOf(content.document)
+  const content = resolvedRichContent(toRaw(doc))
+  if (content.document) return textOf(toRaw(content.document))
   const parsed = new DOMParser().parseFromString(renderMarkdown(content.markdown), 'text/html')
   parsed.querySelectorAll('br').forEach(node => node.replaceWith('\n'))
   parsed.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,pre').forEach(node => node.append('\n'))

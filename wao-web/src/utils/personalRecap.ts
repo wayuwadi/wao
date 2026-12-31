@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import type { AutoEvolveDeliveredPr, AutoEvolveRun } from '@/api/autoEvolve'
 import type { VoiceRecordingSummary } from '@/api/voiceRecordings'
 import { formatWeReadHoursShort, type WeReadOverview } from '@/api/weread'
@@ -233,18 +234,19 @@ export function buildPersonalRecap(input: BuildPersonalRecapInput): PersonalReca
 
   // 1. 已完成待办
   const taskItems: RecapTaskItem[] = []
-  for (const task of input.tasks ?? []) {
-    if (task.status !== '已完成') continue
-    if (memberId && task.owner && task.owner !== memberId && !task.parts?.includes(memberId)) {
+  for (const task of toRaw(input.tasks ?? [])) {
+    const rawTask = toRaw(task)
+    if (rawTask.status !== '已完成') continue
+    if (memberId && rawTask.owner && rawTask.owner !== memberId && !toRaw(rawTask.parts)?.includes(memberId)) {
       continue
     }
-    const ts = parseRecapTimestamp(task.completedAt ?? task.updatedAt)
+    const ts = parseRecapTimestamp(rawTask.completedAt ?? rawTask.updatedAt)
     if (!inWindow(ts, window)) continue
     taskItems.push({
-      id: task.id,
-      title: task.title.trim() || '未命名待办',
-      pr: task.pr || 'P2',
-      project: task.project || '',
+      id: rawTask.id,
+      title: rawTask.title.trim() || '未命名待办',
+      pr: rawTask.pr || 'P2',
+      project: rawTask.project || '',
       completedAtMs: ts,
     })
   }
@@ -252,27 +254,29 @@ export function buildPersonalRecap(input: BuildPersonalRecapInput): PersonalReca
 
   // 2. 新增 / 更新小记与知识库文档
   const kbMap = new Map<string, KnowledgeBase>()
-  for (const kb of input.kbs ?? []) {
-    kbMap.set(kb.id, kb)
+  for (const kb of toRaw(input.kbs ?? [])) {
+    const rawKb = toRaw(kb)
+    kbMap.set(rawKb.id, rawKb)
   }
   const docItems: RecapDocItem[] = []
   let noteCount = 0
   let docCount = 0
-  for (const doc of Object.values(input.docs ?? {})) {
-    if (!doc) continue
-    const kb = doc.kbId ? kbMap.get(doc.kbId) : undefined
-    const isNote = doc.kbId === 'kb-notes' || Boolean(kb?.notes)
-    if (isNote && memberId && doc.author && doc.author !== memberId) continue
-    const createdMs = parseRecapTimestamp(doc.created)
-    const updatedMs = parseRecapTimestamp(doc.updated)
+  for (const doc of Object.values(toRaw(input.docs ?? {}))) {
+    const rawDoc = doc ? toRaw(doc) : null
+    if (!rawDoc) continue
+    const kb = rawDoc.kbId ? kbMap.get(rawDoc.kbId) : undefined
+    const isNote = rawDoc.kbId === 'kb-notes' || Boolean(kb?.notes)
+    if (isNote && memberId && rawDoc.author && rawDoc.author !== memberId) continue
+    const createdMs = parseRecapTimestamp(rawDoc.created)
+    const updatedMs = parseRecapTimestamp(rawDoc.updated)
     const createdIn = inWindow(createdMs, window)
     const updatedIn = inWindow(updatedMs, window)
     if (!createdIn && !updatedIn) continue
-    const title = doc.title?.trim() || (isNote ? '未命名小记' : '未命名文档')
+    const title = rawDoc.title?.trim() || (isNote ? '未命名小记' : '未命名文档')
     if (isNote) noteCount += 1
     else docCount += 1
     docItems.push({
-      id: doc.id,
+      id: rawDoc.id,
       title,
       kind: isNote ? 'note' : 'doc',
       action: createdIn ? 'created' : 'updated',
@@ -319,7 +323,7 @@ export function buildPersonalRecap(input: BuildPersonalRecapInput): PersonalReca
   const voiceItems: RecapVoiceItem[] = []
   let voiceTotalDurationMs = 0
   const voiceActionItems: string[] = []
-  for (const rec of input.voiceRecordings ?? []) {
+  for (const rec of toRaw(input.voiceRecordings ?? [])) {
     const ts =
       parseRecapTimestamp(rec.recordedAt) ??
       parseRecapTimestamp(rec.updatedAt) ??
@@ -345,9 +349,13 @@ export function buildPersonalRecap(input: BuildPersonalRecapInput): PersonalReca
 
   // 5. 自进化交付战报（0 记录静默隐藏）
   const runMap = new Map<string, AutoEvolveRun>()
-  if (input.autoEvolveActive) runMap.set(input.autoEvolveActive.id, input.autoEvolveActive)
-  for (const run of input.autoEvolveRecent ?? []) {
-    if (run?.id && !runMap.has(run.id)) runMap.set(run.id, run)
+  if (input.autoEvolveActive) {
+    const rawActive = toRaw(input.autoEvolveActive)
+    runMap.set(rawActive.id, rawActive)
+  }
+  for (const run of toRaw(input.autoEvolveRecent ?? [])) {
+    const rawRun = run ? toRaw(run) : null
+    if (rawRun?.id && !runMap.has(rawRun.id)) runMap.set(rawRun.id, rawRun)
   }
   const matchedRuns: RecapAutoEvolveRunItem[] = []
   const deliveredPrMap = new Map<string, AutoEvolveDeliveredPr>()

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { projectStatusLabel } from '@/utils/projectStatusPresentation'
 import TaskProgressCircle from '@/components/task/TaskProgressCircle.vue'
-import { computed, watch } from 'vue'
+import { computed, toRaw, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
@@ -79,11 +79,13 @@ watch(
   { immediate: true },
 )
 function nodeText(node: RichDocNode): string {
-  return node.text ?? (node.content ?? []).map(nodeText).join(node.type === 'doc' ? '\n' : '')
+  const raw = node && typeof node === 'object' ? toRaw(node) : node
+  const children = raw.content ? toRaw(raw.content) : undefined
+  return raw.text ?? (children ?? []).map(nodeText).join(raw.type === 'doc' ? '\n' : '')
 }
 function docText(doc: Doc): string {
-  const content = resolvedRichContent(doc)
-  if (content.document) return nodeText(content.document)
+  const content = resolvedRichContent(toRaw(doc))
+  if (content.document) return nodeText(toRaw(content.document))
   return (
     new DOMParser().parseFromString(renderMarkdown(content.markdown), 'text/html').body
       .textContent ?? ''

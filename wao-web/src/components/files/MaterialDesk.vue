@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, toRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
@@ -389,14 +389,23 @@ const references = computed(() => {
   const tasks = data.tasks
     .filter((t) => has(t.desc || ''))
     .map((t) => ({ label: '待办 · ' + t.title, to: { name: 'todo', query: { task: t.id } } }))
-  const docs = Object.values(data.docs)
-    .filter((d) => d.bodyLoaded !== false && has(JSON.stringify([d.blocks, d.content, d.links])))
-    .map((d) => ({
-      label: (d.kbId ? '知识库 · ' : '小记 · ') + d.title,
-      to: d.kbId
-        ? { path: '/kb/' + encodeURIComponent(d.kbId), query: { doc: d.id } }
-        : { name: 'notes', query: { note: d.id } },
-    }))
+  const docs = Object.values(toRaw(data.docs))
+    .filter((d) => {
+      const raw = toRaw(d)
+      if (raw.bodyLoaded === false) return false
+      const rawContent = raw.content ? toRaw(raw.content) : null
+      if (rawContent?.markdown && has(rawContent.markdown)) return true
+      return has(JSON.stringify([toRaw(raw.blocks), rawContent, toRaw(raw.links)]))
+    })
+    .map((d) => {
+      const raw = toRaw(d)
+      return {
+        label: (raw.kbId ? '知识库 · ' : '小记 · ') + raw.title,
+        to: raw.kbId
+          ? { path: '/kb/' + encodeURIComponent(raw.kbId), query: { doc: raw.id } }
+          : { name: 'notes', query: { note: raw.id } },
+      }
+    })
   return [...tasks, ...docs]
 })
 const selected = computed(() =>

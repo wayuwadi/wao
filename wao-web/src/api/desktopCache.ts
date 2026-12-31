@@ -19,7 +19,22 @@ const TTL: Record<string, number> = {
 }
 let memberId = ''
 let generation = 0
-const pending = new Map<string, Promise<unknown>>()
+interface PendingEntry {
+  promise: Promise<unknown>
+  callers: number
+}
+const pending = new Map<string, PendingEntry>()
+function cloneValue<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(value)
+    } catch {
+      /* 回退 JSON 深拷贝以兼容特殊代理或对象 */
+    }
+  }
+  return JSON.parse(JSON.stringify(value)) as T
+}
 export function setDesktopCacheMember(id: string) {
   if (id !== memberId) {
     if (memberId || !id) invalidateDesktopCache()
@@ -53,11 +68,12 @@ export async function desktopCachedRead<T>(url: string, read: () => Promise<T>):
   } catch {
     /* Invalid cache falls back to the server. */
   }
-  let request = pending.get(key) as Promise<T> | undefined
-  if (!request) {
+  let entry = pending.get(key)
+  let isAdditionalCaller = false
+  if (!entry) {
     const started = generation
     const startedRevision = revision()
-    request = read()
+    const promise = read()
       .then((data) => {
         if (generation === started && revision() === startedRevision) {
           try {
@@ -69,10 +85,16 @@ export async function desktopCachedRead<T>(url: string, read: () => Promise<T>):
         return data
       })
       .finally(() => {
-        if (pending.get(key) === request) pending.delete(key)
+        if (pending.get(key) === entry) pending.delete(key)
       })
-    pending.set(key, request)
+    entry = { promise, callers: 1 }
+    pending.set(key, entry)
+  } else {
+    entry.callers++
+    isAdditionalCaller = true
   }
-  // Consumers own their copy; optimistic edits must never mutate shared cached results.
-  return JSON.parse(JSON.stringify(await request)) as T
+  const result = (await entry.promise) as T
+  // 单调用方直接拿到 freshly parsed 响应对象，避免无意义的整库 JSON 序列化/反序列化脉冲；
+  // 并发复用同一在途请求时仍为额外调用方返回独立副本，防止乐观更新相互污染。
+  return isAdditionalCaller ? cloneValue(result) : result
 }

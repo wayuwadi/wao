@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, toRaw, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { fetchKbs, fetchSearchDocuments } from '@/api/board'
 import { documentSearchText } from '@/utils/contentSearch'
@@ -21,25 +21,36 @@ export const useSearchDocumentsStore = defineStore('search-documents', () => {
     [kb.id, kb.name, kb.folders.map(folder => [...folder.docs])])
   // Watch metadata only, batched per Vue update. A synchronous whole-catalog watcher turns
   // each of N catalog writes into another N-document scan and blocks large workspaces.
+  // 短路：搜索索引从未加载过时返回 null，避免首屏或后台刷新无意义遍历全量 data.docs。
   watch(
-    () => [
-        Object.values(data.docs).map((doc) => [doc.id, doc.rev, doc.updated]),
+    () => {
+      if (!documents.value.length && !loadedAt) return null
+      return [
+        Object.values(data.docs).map((doc) => {
+          const raw = toRaw(doc)
+          return [raw.id, raw.rev, raw.updated]
+        }),
         directoryMetadata(),
         data.loadStates.knowledge,
-      ],
+      ]
+    },
     reconcileMetadata,
   )
   function reconcileMetadata() {
     if (!documents.value.length && !loadedAt) return
     const cached = new Map(documents.value.map((entry) => [entry.doc.id, entry]))
     const locations = new Map(
-      data.kbs.flatMap((kb) =>
-        kb.folders.flatMap((folder) => folder.docs.map((id) => [id, kb] as const)),
-      ),
+      toRaw(data.kbs).flatMap((kb) => {
+        const rawKb = toRaw(kb)
+        return toRaw(rawKb.folders).flatMap((folder) => toRaw(toRaw(folder).docs).map((id) => [id, rawKb] as const))
+      }),
     )
-    const changedDocument = Object.values(data.docs).some(
-      (doc) => locations.has(doc.id) &&
-        (!cached.has(doc.id) || (doc.rev ?? 0) > (cached.get(doc.id)?.doc.rev ?? 0)),
+    const changedDocument = Object.values(toRaw(data.docs)).some(
+      (doc) => {
+        const raw = toRaw(doc)
+        return locations.has(raw.id) &&
+          (!cached.has(raw.id) || (raw.rev ?? 0) > (cached.get(raw.id)?.doc.rev ?? 0))
+      },
     )
     if (changedDocument) loadedAt = 0
     if (data.loadStates.knowledge !== 'loaded') return

@@ -20,6 +20,7 @@ let clockTimer: ReturnType<typeof setInterval> | undefined
 
 onMounted(() => {
   clockTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return
     nowMs.value = Date.now()
   }, 30_000)
 })
@@ -489,13 +490,25 @@ function handleOpenAutoEvolve() {
 }
 
 .orca-evolve-pulse {
+  position: relative;
+  isolation: isolate;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--wao-orca-working-dot);
-  box-shadow: var(--wao-orca-working-pulse-rest);
-  animation: orcaWorkingPulse 2s ease-in-out infinite;
   flex: none;
+}
+
+.orca-evolve-pulse::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--wao-orca-working-dot);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: orcaWorkingPulse 2s ease-in-out infinite;
 }
 
 .orca-inline-error {
@@ -810,18 +823,32 @@ function handleOpenAutoEvolve() {
 }
 
 .orca-state-pill.is-working .orca-state-dot {
+  position: relative;
+  isolation: isolate;
   background: var(--wao-orca-working-dot);
-  box-shadow: var(--wao-orca-working-pulse-rest);
+}
+
+.orca-state-pill.is-working .orca-state-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--wao-orca-working-dot);
+  pointer-events: none;
+  will-change: transform, opacity;
   animation: orcaWorkingPulse 2s ease-in-out infinite;
 }
 
 @keyframes orcaWorkingPulse {
-  0%,
-  100% {
-    box-shadow: var(--wao-orca-working-pulse-rest);
+  0% {
+    transform: scale(1);
+    opacity: 0.48;
   }
-  50% {
-    box-shadow: var(--wao-orca-working-pulse-peak);
+  50%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
   }
 }
 

@@ -89,9 +89,10 @@ export const useFocusStore = defineStore('focus', () => {
     finally { if (generation === epoch) { busy.value = false; await load() } }
   }
   function tick() {
+    if (!active.value) return
     now.value = Date.now() + offset.value
     const current = active.value
-    if (current?.status === 'running' && current.plannedMs && elapsed.value >= current.plannedMs && !busy.value && !conflict.value && !error.value && !draftError.value && attemptedFinish !== current.id) {
+    if (current.status === 'running' && current.plannedMs && elapsed.value >= current.plannedMs && !busy.value && !conflict.value && !error.value && !draftError.value && attemptedFinish !== current.id) {
       attemptedFinish = current.id; void act('finish')
     }
   }

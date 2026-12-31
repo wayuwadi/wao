@@ -35,6 +35,8 @@ export function connectTaskChanges(refresh: (hint?: TaskChangeHint) => void) {
   const stream = new EventSource('/api/task-changes', { withCredentials: true })
   let timer: ReturnType<typeof setTimeout> | undefined
   let needFull = false
+  let receivedInitialReady = false
+  let hadChangeOrError = false
   const pending = new Map<string, 'upsert' | 'delete'>()
 
   const flush = () => {
@@ -52,6 +54,7 @@ export function connectTaskChanges(refresh: (hint?: TaskChangeHint) => void) {
   }
 
   const onChanged = (event?: Event) => {
+    hadChangeOrError = true
     const item = parseChangeEvent(event)
     if (!item) {
       needFull = true
@@ -63,11 +66,23 @@ export function connectTaskChanges(refresh: (hint?: TaskChangeHint) => void) {
   }
 
   const onReady = () => {
+    // 首次建连紧跟启动 hydrate()，无错误且无待处理增量时无需重复把同步退避归零强拉全量 tasks+projects；
+    // 断线重连或已有待处理事件时仍补一次全量刷新。
+    if (!receivedInitialReady && !hadChangeOrError && pending.size === 0) {
+      receivedInitialReady = true
+      return
+    }
+    receivedInitialReady = true
     needFull = true
     schedule()
   }
 
+  const onError = () => {
+    hadChangeOrError = true
+  }
+
   stream.addEventListener('changed', onChanged)
+  stream.addEventListener('error', onError)
   // Recover writes missed while reconnecting; ordinary polling remains the fallback.
   stream.addEventListener('ready', onReady)
   return () => {
@@ -75,6 +90,8 @@ export function connectTaskChanges(refresh: (hint?: TaskChangeHint) => void) {
     clearTimeout(timer)
     timer = undefined
     needFull = false
+    receivedInitialReady = false
+    hadChangeOrError = false
     pending.clear()
   }
 }

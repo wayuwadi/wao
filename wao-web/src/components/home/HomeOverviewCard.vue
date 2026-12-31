@@ -552,10 +552,51 @@ function onAgySynced() {
 watch([codexReady, agyReady, error, agyError, () => weread.bound, () => weread.overview], () => {
   void nextTick(syncStripFade)
 })
-let clock: ReturnType<typeof setInterval>
+let clock: ReturnType<typeof setInterval> | undefined
+let windowBlurred = false
+const anyDetailOpen = computed(() => open.value || agyOpen.value || wereadOpen.value)
+const needsFastClock = computed(() => anyDetailOpen.value || weread.cooldownUntil > now.value)
+function stopClock() {
+  if (clock) {
+    clearInterval(clock)
+    clock = undefined
+  }
+}
+function syncClock() {
+  stopClock()
+  if ((typeof document !== 'undefined' && document.hidden) || (windowBlurred && !needsFastClock.value)) return
+  const period = needsFastClock.value ? 1000 : 60_000
+  clock = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return
+    if (windowBlurred && !needsFastClock.value) return
+    now.value = Date.now()
+  }, period)
+}
+function onClockVisibility() {
+  if (typeof document !== 'undefined' && !document.hidden) {
+    now.value = Date.now()
+  }
+  syncClock()
+}
+function onClockBlur() {
+  windowBlurred = true
+  syncClock()
+}
+function onClockFocus() {
+  windowBlurred = false
+  now.value = Date.now()
+  syncClock()
+}
+watch(needsFastClock, (fast) => {
+  if (fast) now.value = Date.now()
+  syncClock()
+})
 onMounted(() => {
   poller.start(false)
-  clock = setInterval(() => { now.value = Date.now() }, 1000)
+  syncClock()
+  document.addEventListener('visibilitychange', onClockVisibility)
+  window.addEventListener('blur', onClockBlur)
+  window.addEventListener('focus', onClockFocus)
   document.addEventListener('pointerdown', onPointer)
   document.addEventListener('keydown', onKey, true)
   window.addEventListener('wao-agy-quota-synced', onAgySynced)
@@ -570,9 +611,12 @@ onBeforeUnmount(() => {
   version++
   agyVersion++
   poller.stop()
-  clearInterval(clock)
+  stopClock()
   stripResizeObserver?.disconnect()
   stripResizeObserver = null
+  document.removeEventListener('visibilitychange', onClockVisibility)
+  window.removeEventListener('blur', onClockBlur)
+  window.removeEventListener('focus', onClockFocus)
   document.removeEventListener('pointerdown', onPointer)
   document.removeEventListener('keydown', onKey, true)
   window.removeEventListener('wao-agy-quota-synced', onAgySynced)

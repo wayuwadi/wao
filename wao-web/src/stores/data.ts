@@ -4,7 +4,7 @@ import { saveTaskMenuOperation, type TaskMenuAction, type TaskMenuRequest } from
 import { useTaskLabelsStore } from '@/stores/taskLabels'
 import { quickDraftRecoveryId, isRecoveredQuickDraft, sameQuickDraftContent } from '@/utils/quickDraftRecovery'
 import type { IdentitySelection } from '@/api/digitalMembers'
-import { computed, reactive, ref, watch, onScopeDispose, toRaw } from 'vue'
+import { computed, markRaw, reactive, ref, shallowReactive, watch, onScopeDispose, toRaw } from 'vue'
 import { connectTaskChanges, type TaskChangeHint, type TaskChangeItem } from '@/api/taskChanges'
 import { PreviousTodoWriteRecovered } from '@/api/dayWorkspace'
 import { cancelCompanionResponse, captureCompanionTicket, respondWithCompanion, type CompanionTicket } from '@/composables/quietCompanions'
@@ -145,6 +145,99 @@ function emptyDoc(id: string): Doc {
   return { id, title: '', author: 'wg', created: '—', updated: '—', links: [], blocks: [], backlinks: [] }
 }
 
+function unwrapRaw<T>(value: T): T {
+  return value && typeof value === 'object' ? toRaw(value) : value
+}
+
+/** 仅对重型只读 AST/块数组标记 markRaw，避免 Vue 3 为整棵文档树创建深层 Proxy 与 targetMap。 */
+function markRawRichContent(content: RichDocContent): RichDocContent
+function markRawRichContent(content: RichDocContent | null | undefined): RichDocContent | null | undefined
+function markRawRichContent(content: RichDocContent | null | undefined): RichDocContent | null | undefined {
+  if (content === null || content === undefined || typeof content !== 'object') return content
+  const raw = unwrapRaw(content)
+  const rawDocument = raw.document && typeof raw.document === 'object' ? markRaw(unwrapRaw(raw.document)) : raw.document
+  if (Object.isFrozen(raw)) {
+    return markRaw({ ...raw, document: rawDocument })
+  }
+  if (raw.document !== rawDocument) raw.document = rawDocument
+  return markRaw(raw)
+}
+
+function prepareDocForStore(doc: Doc): Doc {
+  const raw = unwrapRaw(doc)
+  const nextContent = raw.content ? markRawRichContent(raw.content) : raw.content
+  const nextBlocks = Array.isArray(raw.blocks) ? markRaw(unwrapRaw(raw.blocks)) : raw.blocks
+  const nextBacklinks = Array.isArray(raw.backlinks) ? markRaw(unwrapRaw(raw.backlinks)) : raw.backlinks
+  const nextLinks = Array.isArray(raw.links) ? markRaw(unwrapRaw(raw.links)) : raw.links
+  if (
+    nextContent === raw.content &&
+    nextBlocks === raw.blocks &&
+    nextBacklinks === raw.backlinks &&
+    nextLinks === raw.links &&
+    !Object.isFrozen(raw)
+  ) {
+    return raw
+  }
+  return {
+    ...raw,
+    content: nextContent,
+    blocks: nextBlocks,
+    backlinks: nextBacklinks,
+    links: nextLinks,
+  }
+}
+
+function prepareDocEditForStore(edit: DocEdit): DocEdit {
+  const raw = unwrapRaw(edit)
+  if (!raw.content) return raw
+  const nextContent = markRawRichContent(raw.content)
+  return Object.isFrozen(raw) ? { ...raw, content: nextContent } : (raw.content = nextContent, raw)
+}
+
+function sameDocEdit(a: DocEdit, b: DocEdit): boolean {
+  const rawA = unwrapRaw(a)
+  const rawB = unwrapRaw(b)
+  if ((rawA.title ?? undefined) !== (rawB.title ?? undefined)) return false
+  if ((rawA.text ?? undefined) !== (rawB.text ?? undefined)) return false
+  if ((rawA.baseRev ?? undefined) !== (rawB.baseRev ?? undefined)) return false
+  const idsA = rawA.sourceInputIds ?? undefined
+  const idsB = rawB.sourceInputIds ?? undefined
+  if (!sameJson(idsA, idsB)) return false
+  return sameJson(rawA.content ?? undefined, rawB.content ?? undefined)
+}
+
+function sameDocSnapshot(a: Doc, b: Doc): boolean {
+  const rawA = unwrapRaw(a)
+  const rawB = unwrapRaw(b)
+  if (rawA === rawB) return true
+  if (
+    rawA.id !== rawB.id ||
+    rawA.rev !== rawB.rev ||
+    rawA.updated !== rawB.updated ||
+    rawA.created !== rawB.created ||
+    rawA.title !== rawB.title ||
+    rawA.kbId !== rawB.kbId ||
+    rawA.folderId !== rawB.folderId ||
+    rawA.author !== rawB.author ||
+    rawA.pageType !== rawB.pageType ||
+    rawA.bodyLoaded !== rawB.bodyLoaded ||
+    rawA.detailLoaded !== rawB.detailLoaded ||
+    rawA.auto !== rawB.auto ||
+    rawA.systemGenerated !== rawB.systemGenerated
+  ) return false
+  const contentA = rawA.content ? unwrapRaw(rawA.content) : null
+  const contentB = rawB.content ? unwrapRaw(rawB.content) : null
+  if ((contentA?.version ?? null) !== (contentB?.version ?? null)) return false
+  if ((contentA?.markdown ?? null) !== (contentB?.markdown ?? null)) return false
+  return (
+    sameJson(rawA.tags, rawB.tags) &&
+    sameJson(rawA.blocks, rawB.blocks) &&
+    sameJson(rawA.links, rawB.links) &&
+    sameJson(rawA.backlinks, rawB.backlinks) &&
+    sameJson(contentA?.document, contentB?.document)
+  )
+}
+
 /**
  * 领域数据 store —— 真实 API 数据的前端单一数据源。
  * 变更先在内存内生效；文档高级正文优先写入 IndexedDB，并保留 localStorage 兼容迁移。
@@ -221,7 +314,8 @@ export const useDataStore = defineStore('data', () => {
   const tasks = ref<Task[]>([])
   const kbs = ref<KnowledgeBase[]>([])
   const reorderingKbs = ref(false)
-  const docs = reactive<Record<string, Doc>>({})
+  const docs = shallowReactive<Record<string, Doc>>({})
+  const docsCatalogVersion = ref(0)
   let knowledgeCatalogVersion = 0
   /** 各知识库的归档文档 id；正文仍放在 docs 中，便于打开与恢复。 */
   const archivedDocIds = ref<Record<string, string[]>>({})
@@ -229,7 +323,9 @@ export const useDataStore = defineStore('data', () => {
     knowledgeCatalogVersion++
     kbs.value = list
     const visible = new Set(list.map(item => item.id))
-    for (const id of Object.keys(docs)) if (!visible.has(docs[id]!.kbId ?? '')) delete docs[id]
+    let removed = false
+    for (const id of Object.keys(docs)) if (!visible.has(docs[id]!.kbId ?? '')) { delete docs[id]; removed = true }
+    if (removed) docsCatalogVersion.value++
     archivedDocIds.value = Object.fromEntries(Object.entries(archivedDocIds.value).filter(([id]) => visible.has(id)))
   }
   // 兼容旧服务端目录和桌面预览，避免将他人小记放进全局搜索或正文缓存。
@@ -392,7 +488,7 @@ export const useDataStore = defineStore('data', () => {
         projects.value = preview.projects
         kbs.value = preview.kbs
         for (const doc of preview.docs ?? []) {
-          if (canCacheDoc(doc) && !docs[doc.id] && !docPending(doc.id)) docs[doc.id] = doc
+          if (canCacheDoc(doc) && !docs[doc.id] && !docPending(doc.id)) docs[doc.id] = prepareDocForStore(doc)
         }
         tasks.value = preview.tasks.filter(task => !taskDeletionBlocked(task.id))
         taskSnapshotReady.value = true
@@ -838,7 +934,13 @@ export const useDataStore = defineStore('data', () => {
   const docDraftErrors = reactive<Record<string, boolean>>({})
   function loadDocEdits(): Record<string, DocEdit> {
     try {
-      return JSON.parse(localStorage.getItem(docDraftStorageKey()) || '{}')
+      const parsed = JSON.parse(localStorage.getItem(docDraftStorageKey()) || '{}') as Record<string, DocEdit>
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      const out: Record<string, DocEdit> = {}
+      for (const [id, edit] of Object.entries(parsed)) {
+        if (edit && typeof edit === 'object') out[id] = prepareDocEditForStore(edit)
+      }
+      return out
     } catch {
       return {}
     }
@@ -943,6 +1045,7 @@ export const useDataStore = defineStore('data', () => {
     Object.keys(kbLifecycleVersions).forEach(id => { delete kbLifecycleVersions[id] })
     Object.keys(folderLifecycleVersions).forEach(id => { delete folderLifecycleVersions[id] })
     Object.keys(docs).forEach(id => { delete docs[id] })
+    docsCatalogVersion.value++
     loadStates.docs = 'idle'
     delete loadErrors.docs
     docRequests.clear()
@@ -1003,13 +1106,13 @@ export const useDataStore = defineStore('data', () => {
     const content = patch.content ?? (patch.text != null
       ? { version: 1 as const, document: null, markdown: patch.text }
       : previous?.content ?? resolvedRichContent(base))
-    const next: DocEdit = {
+    const next: DocEdit = prepareDocEditForStore({
       ...previous,
       ...patch,
       content,
       text: content?.markdown ?? patch.text ?? previous?.text,
       baseRev: previous?.baseRev ?? base.rev ?? 1,
-    }
+    })
     docEdits.value = { ...docEdits.value, [id]: next }
     scheduleLocalDocDraft(id, next, base)
     docDirty[id] = true
@@ -1055,10 +1158,11 @@ export const useDataStore = defineStore('data', () => {
         markSaved(`doc:${id}`, false, '文档已删除或不可访问，本机草稿已保留')
         return false
       }
-      docs[id] = saved
+      docs[id] = prepareDocForStore(saved)
+      docsCatalogVersion.value++
       markSaved(`doc:${id}`, true)
       const latest = docEdits.value[id]
-      if (latest && JSON.stringify(latest) === JSON.stringify(captured)) {
+      if (latest && sameDocEdit(latest, captured)) {
         cancelLocalDocDraft(id)
         const { [id]: _dropped, ...rest } = docEdits.value
         docEdits.value = rest
@@ -1091,9 +1195,9 @@ export const useDataStore = defineStore('data', () => {
       if (isConflictError) {
         try {
           const remote = await fetchDoc(id)
-          if (isCurrentRequest()) docConflicts[id] = remote
+          if (isCurrentRequest()) docConflicts[id] = prepareDocForStore(remote)
         } catch {
-          if (isCurrentRequest()) docConflicts[id] = docs[id] ?? null
+          if (isCurrentRequest()) docConflicts[id] = docs[id] ? prepareDocForStore(docs[id]!) : null
         }
       }
       return false
@@ -1137,7 +1241,7 @@ export const useDataStore = defineStore('data', () => {
       || editSequence !== (docEditSequences[id] ?? 0)
       || restoreSequence !== docRestoreSequences[id]
       || base !== docs[id]) return false
-    const sameAsServer = JSON.stringify(draft.content) === JSON.stringify(resolvedRichContent(base))
+    const sameAsServer = sameJson(draft.content, resolvedRichContent(unwrapRaw(base)))
       && draft.title === base.title
     if (sameAsServer) {
       cancelLocalDocDraft(id)
@@ -1151,11 +1255,11 @@ export const useDataStore = defineStore('data', () => {
     }
     docEdits.value = {
       ...docEdits.value,
-      [id]: { sourceInputIds: draft.sourceInputIds, title: draft.title, text: draft.content.markdown, content: draft.content, baseRev: draft.baseRev },
+      [id]: prepareDocEditForStore({ sourceInputIds: draft.sourceInputIds, title: draft.title, text: draft.content.markdown, content: draft.content, baseRev: draft.baseRev }),
     }
     docDirty[id] = true
     if ((base.rev ?? 1) !== draft.baseRev) {
-      docConflicts[id] = base
+      docConflicts[id] = prepareDocForStore(base)
       markSaved(`doc:${id}`, false)
     } else if (apiLive.value) {
       markSaving(`doc:${id}`)
@@ -1177,7 +1281,8 @@ export const useDataStore = defineStore('data', () => {
     if (!docs[doc.id] && docLifecycleVersions[doc.id]) return false
     if (docPending(doc.id) || (doc.rev ?? 1) < (docs[doc.id]?.rev ?? 1)) return false
     const override = docEdits.value[doc.id]
-    docs[doc.id] = doc
+    docs[doc.id] = prepareDocForStore(doc)
+    docsCatalogVersion.value++
     // 内容其实一样（多半是自己刚存的那一版转了一圈回来）就别动覆盖，
     // 否则编辑器会因为文本换了个写法而重灌一次内容，光标白跳。
     const remoteMarkdown = resolvedRichContent(doc).markdown
@@ -1214,8 +1319,9 @@ export const useDataStore = defineStore('data', () => {
     }
     const base = docs[id]
     if (base) {
-      const titleSame = (edit.title ?? base.title) === base.title
-      const contentSame = JSON.stringify(edit.content ?? resolvedRichContent(base)) === JSON.stringify(resolvedRichContent(base))
+      const rawBase = unwrapRaw(base)
+      const titleSame = (edit.title ?? rawBase.title) === rawBase.title
+      const contentSame = sameJson(edit.content ?? resolvedRichContent(rawBase), resolvedRichContent(rawBase))
       if (titleSame && contentSame && !edit.sourceInputIds?.length) {
         cancelLocalDocDraft(id)
         clearTimeout(docPersistTimers[id])
@@ -1266,6 +1372,7 @@ export const useDataStore = defineStore('data', () => {
     }
     if (current && current.rev !== rev) {
       docs[id] = { ...current, rev }
+      docsCatalogVersion.value++
     }
     if (edit && !docConflicts[id] && edit.baseRev === syncedFromRev) {
       edit.baseRev = rev
@@ -1295,12 +1402,13 @@ export const useDataStore = defineStore('data', () => {
         remote.title === latestBase.title &&
         sameJson(resolvedRichContent(remote), resolvedRichContent(latestBase))
       if (!sameContent) {
-        docConflicts[id] = remote
+        docConflicts[id] = prepareDocForStore(remote)
         return false
       }
       const nextRev = remote.rev ?? 1
       if (latestBase.rev !== nextRev) {
         docs[id] = { ...latestBase, rev: nextRev }
+        docsCatalogVersion.value++
       }
       latestEdit.baseRev = nextRev
       delete docConflicts[id]
@@ -1324,8 +1432,9 @@ export const useDataStore = defineStore('data', () => {
     )
     if (!hadAny) return false
     if (docs[localId]) {
-      if (!docs[remoteId]) docs[remoteId] = { ...docs[localId]!, id: remoteId }
+      if (!docs[remoteId]) docs[remoteId] = prepareDocForStore({ ...unwrapRaw(docs[localId]!), id: remoteId })
       delete docs[localId]
+      docsCatalogVersion.value++
     }
     for (const kb of kbs.value) {
       for (const folder of kb.folders) {
@@ -1489,7 +1598,8 @@ export const useDataStore = defineStore('data', () => {
     const remote = docConflicts[id]
     if (!remote) return false
     cancelLocalDocDraft(id)
-    docs[id] = remote
+    docs[id] = prepareDocForStore(remote)
+    docsCatalogVersion.value++
     const { [id]: _dropped, ...rest } = docEdits.value
     docEdits.value = rest
     docDirty[id] = false
@@ -1515,7 +1625,8 @@ export const useDataStore = defineStore('data', () => {
         blocks: legacyProjection(local.content),
         content: local.content,
       })
-      docs[created.id] = created
+      docs[created.id] = prepareDocForStore(created)
+      docsCatalogVersion.value++
       kbById(kbId)?.folders.find((folder) => folder.id === folderId)?.docs.push(created.id)
       await useServerDoc(id)
       return created.id
@@ -1583,7 +1694,7 @@ export const useDataStore = defineStore('data', () => {
         const d = await apiCreateDoc({ kbId, folderId, title: initial?.title ?? '', templateId, pageType, ...seed })
         const current = kbById(kbId)?.folders.find(folder => folder.id === folderId)
         if (generation !== docMemberGeneration || !current) return null
-        if (!docs[d.id] || (docs[d.id]!.rev ?? 1) <= (d.rev ?? 1)) docs[d.id] = d
+        if (!docs[d.id] || (docs[d.id]!.rev ?? 1) <= (d.rev ?? 1)) { docs[d.id] = prepareDocForStore(d); docsCatalogVersion.value++ }
         if (!current.docs.includes(d.id)) current.docs.push(d.id)
         return d.id
       } catch {
@@ -1593,11 +1704,12 @@ export const useDataStore = defineStore('data', () => {
     }
     if (pageType !== 'document') return null
     const id = uid('d')
-    docs[id] = {
+    docs[id] = prepareDocForStore({
       id, title: initial?.title ?? '', author: currentAuthor(), created: nowIso(), updated: nowIso(),
       links: [],
       blocks: [], backlinks: [], kbId, folderId, rev: 1, ...seed,
-    }
+    })
+    docsCatalogVersion.value++
     folder.docs.push(id)
     return id
   }
@@ -1649,9 +1761,9 @@ export const useDataStore = defineStore('data', () => {
       const current = docs[id]
       const nextFolderId = folderByDocId.get(id) ?? (id === docId ? saved.doc?.folderId : current?.folderId)
       if (id === docId && saved.doc) {
-        docs[id] = current
+        docs[id] = prepareDocForStore(current
           ? {
-              ...current,
+              ...unwrapRaw(current),
               ...saved.doc,
               kbId: saved.doc.kbId || targetKbId,
               folderId: nextFolderId ?? saved.doc.folderId,
@@ -1660,16 +1772,17 @@ export const useDataStore = defineStore('data', () => {
               blocks: saved.doc.blocks?.length || current.bodyLoaded === false ? saved.doc.blocks : current.blocks,
               content: saved.doc.content !== undefined ? saved.doc.content : current.content,
             }
-          : { ...saved.doc, kbId: saved.doc.kbId || targetKbId, folderId: nextFolderId ?? saved.doc.folderId }
+          : { ...saved.doc, kbId: saved.doc.kbId || targetKbId, folderId: nextFolderId ?? saved.doc.folderId })
       } else if (current) {
-        docs[id] = {
-          ...current,
+        docs[id] = prepareDocForStore({
+          ...unwrapRaw(current),
           kbId: targetKbId,
           folderId: nextFolderId ?? current.folderId,
-        }
+        })
       }
       docLifecycleVersions[id] = (docLifecycleVersions[id] ?? 0) + 1
     }
+    docsCatalogVersion.value++
     return saved
   }
 
@@ -1764,7 +1877,9 @@ export const useDataStore = defineStore('data', () => {
       kb.folders.forEach((folder) => {
         folder.docs = [...(byFolder.get(folder.id) ?? [])]
         folder.docs.forEach((id) => {
-          if (docs[id]) docs[id]!.folderId = folder.id
+          if (docs[id] && docs[id]!.folderId !== folder.id) {
+            docs[id] = { ...docs[id]!, folderId: folder.id }
+          }
         })
       })
     }
@@ -1838,7 +1953,8 @@ export const useDataStore = defineStore('data', () => {
       const { requirePersisted: _requirePersisted, ...noteAi } = ai ?? {}
       const d = await apiCreateNote(noteId ?? uid('d'), { title, blocks, content, ...(tags ? { tags } : {}), ...noteAi })
       if (generation !== docMemberGeneration || !canCacheDoc(d)) return null
-      docs[d.id] = d
+      docs[d.id] = prepareDocForStore(d)
+      docsCatalogVersion.value++
       const kb = kbs.value.find((k) => k.id === d.kbId) ?? notesKb()
       const folder = noteFolderOf(kb, d.folderId)
       if (!folder.docs.includes(d.id)) folder.docs.push(d.id)
@@ -1847,11 +1963,12 @@ export const useDataStore = defineStore('data', () => {
     const kb = notesKb()
     const folder = noteFolderOf(kb)
     const id = noteId ?? uid('d')
-    docs[id] = {
+    docs[id] = prepareDocForStore({
       id, title: title.trim() || noteTitleOf(text), author: currentAuthor(),
       created: nowIso(), updated: nowIso(), links: [], blocks, backlinks: [],
       content, kbId: kb.id, folderId: folder.id, rev: 1,
-    }
+    })
+    docsCatalogVersion.value++
     folder.docs.push(id)
     return id
   }
@@ -2095,7 +2212,8 @@ export const useDataStore = defineStore('data', () => {
     }
     if (generation !== docMemberGeneration || lifecycle !== (docLifecycleVersions[id] ?? 0)) return false
     if (catalogVersion !== knowledgeCatalogVersion && !hasDocumentContainer(current)) return false
-    docs[id] = saved
+    docs[id] = prepareDocForStore(saved)
+    docsCatalogVersion.value++
     kbs.value.forEach((knowledgeBase) => knowledgeBase.folders.forEach((folder) => {
       folder.docs = folder.docs.filter((docId) => docId !== id)
     }))
@@ -2124,7 +2242,8 @@ export const useDataStore = defineStore('data', () => {
     const folder = kbById(saved.kbId ?? current.kbId)?.folders
       .find((item) => item.id === (saved.folderId ?? current.folderId))
     if (!folder) return false
-    docs[id] = saved
+    docs[id] = prepareDocForStore(saved)
+    docsCatalogVersion.value++
     if (!folder.docs.includes(id)) folder.docs.push(id)
     archivedDocIds.value = {
       ...archivedDocIds.value,
@@ -2156,13 +2275,18 @@ export const useDataStore = defineStore('data', () => {
         next.add(doc.id)
         const current = docs[doc.id]
         const retainedBody = current && doc.bodyLoaded === false && current.bodyLoaded !== false && doc.rev === current.rev
-        if (!current || (!docPending(doc.id) && !retainedBody && (doc.rev ?? 1) >= (current.rev ?? 1))) docs[doc.id] = doc
+        if (!current || (!docPending(doc.id) && !retainedBody && (doc.rev ?? 1) >= (current.rev ?? 1))) {
+          if (!current || !sameDocSnapshot(current, doc)) {
+            docs[doc.id] = prepareDocForStore(doc)
+            docsCatalogVersion.value++
+          }
+        }
       }
       for (const id of archivedDocIds.value[kbId] ?? []) {
         if (next.has(id) || inTree.has(id)) continue
         // Keep archives created/changed after the request, as well as unsaved local edits.
         if (!requested.has(id) || requested.get(id) !== docs[id] || docPending(id)) next.add(id)
-        else delete docs[id]
+        else { delete docs[id]; docsCatalogVersion.value++ }
       }
       archivedDocIds.value = { ...archivedDocIds.value, [kbId]: [...next] }
       return true
@@ -2200,7 +2324,13 @@ export const useDataStore = defineStore('data', () => {
         return false
       }
       if (docPending(id) && docs[id]?.bodyLoaded !== false) return true
-      if (!docs[id] || (remote.rev ?? 1) >= (docs[id]!.rev ?? 1)) docs[id] = remote
+      if (!docs[id] || (remote.rev ?? 1) >= (docs[id]!.rev ?? 1)) {
+        const current = docs[id]
+        if (!current || !sameDocSnapshot(current, remote)) {
+          docs[id] = prepareDocForStore(remote)
+          docsCatalogVersion.value++
+        }
+      }
       if (docs[id]?.bodyLoaded === false) docLoadErrors[id] = '文档版本已更新，请重试'
       return docs[id]?.bodyLoaded !== false
     }).catch((cause: unknown) => {
@@ -2216,30 +2346,55 @@ export const useDataStore = defineStore('data', () => {
     return request
   }
 
+  function cacheDoc(doc: Doc): Doc {
+    const raw = unwrapRaw(doc)
+    const current = unwrapRaw(docs)[raw.id]
+    if (current && sameDocSnapshot(current, raw)) return current
+    const prepared = prepareDocForStore(raw)
+    docs[raw.id] = prepared
+    docsCatalogVersion.value++
+    return prepared
+  }
+
   function replaceDocs(list: Doc[], requested: Record<string, Doc>) {
-    const previous = { ...docs }
+    const rawDocs = toRaw(docs)
+    const rawRequested = toRaw(requested)
+    const previous = { ...rawDocs }
     const next: Record<string, Doc> = {}
-    const archived = Object.values(archivedDocIds.value).flat()
-      .flatMap((id) => docs[id] ? [docs[id]!] : [])
+    const archived = Object.values(toRaw(archivedDocIds.value)).flat()
+      .flatMap((id) => rawDocs[id] ? [rawDocs[id]!] : [])
     list.forEach((doc) => {
       const old = previous[doc.id]
-      // 目录刷新不卸载已加载的正文，也不能替换用户正在编辑的基线。
+      // 目录刷新不卸载已加载的正文，也不能替换用户正在编辑的基线；内容与元数据未变时保留原引用避免击穿缓存与重挂载编辑器。
       next[doc.id] = old && (docPending(doc.id) || (old.rev ?? 1) > (doc.rev ?? 1)
-        || (old !== requested[doc.id] && old.folderId !== doc.folderId)
+        || (old !== rawRequested[doc.id] && old.folderId !== doc.folderId)
         || ((doc.bodyLoaded === false || doc.detailLoaded === false)
-          && old.bodyLoaded !== false && old.detailLoaded !== false && old.rev === doc.rev)) ? old : doc
+          && old.bodyLoaded !== false && old.detailLoaded !== false && old.rev === doc.rev)
+        || sameDocSnapshot(old, doc)) ? old : prepareDocForStore(doc)
     })
     // A catalog requested before a save cannot authoritatively remove that save.
     // A later refresh still removes genuinely deleted documents.
     Object.values(previous).forEach((doc) => {
-      if (!next[doc.id] && (doc !== requested[doc.id] || docPending(doc.id))) next[doc.id] = doc
+      if (!next[doc.id] && (doc !== rawRequested[doc.id] || docPending(doc.id))) next[doc.id] = doc
     })
     archived.forEach((doc) => {
       if (!next[doc.id]) next[doc.id] = doc
     })
     // Reconcile by key: never transiently remove a retained document or its loaded body.
-    for (const [id, doc] of Object.entries(next)) if (docs[id] !== doc) docs[id] = doc
-    for (const id of Object.keys(docs)) if (!next[id]) delete docs[id]
+    let changed = false
+    for (const [id, doc] of Object.entries(next)) {
+      if (rawDocs[id] !== doc) {
+        docs[id] = doc
+        changed = true
+      }
+    }
+    for (const id of Object.keys(rawDocs)) {
+      if (!next[id]) {
+        delete docs[id]
+        changed = true
+      }
+    }
+    if (changed) docsCatalogVersion.value++
   }
 
   /**
@@ -2271,11 +2426,11 @@ export const useDataStore = defineStore('data', () => {
     if (loadStates.docs === 'idle') {
       const preview = localPreview('notes')
       for (const note of preview?.notes ?? []) {
-        if (canCacheDoc(note) && !docs[note.id] && !docPending(note.id)) docs[note.id] = note
+        if (canCacheDoc(note) && !docs[note.id] && !docPending(note.id)) docs[note.id] = prepareDocForStore(note)
       }
     }
     const lifecycles = { ...docLifecycleVersions }
-    const requested = { ...docs }
+    const requested = { ...toRaw(docs) }
     loadStates.docs = 'loading'
     delete loadErrors.docs
     const request = fetchDocs()
@@ -4055,7 +4210,7 @@ export const useDataStore = defineStore('data', () => {
   }
 
   return {
-    today, areas, projects, tasks, kbs, docs, archivedDocIds, autos, files, imgs, vault,
+    today, areas, projects, tasks, kbs, docs, docsCatalogVersion, archivedDocIds, autos, files, imgs, vault,
     schedule, suggestions, goals, myGroups, apiLive, taskLoadState, taskLoadError, taskSnapshotReady,
     fileLoadState, fileLoadError, loadStates, loadErrors, recoveringDomains, hydrate, ensureDomainsLoaded, retryDomain,
     areaById, projectById, taskById, tasksByProject, kbById, docById,
@@ -4063,7 +4218,7 @@ export const useDataStore = defineStore('data', () => {
     docEdits, docConflicts, docDraftErrors, setDocEdit, flushLocalDocDraft, persistDocNow, restoreDocumentDraft, docOf, docPending, saveState, markSaving, markSaved,
     hasActualDocChanges, discardDocDraft, convergeDocRev, refreshDocRevForRetry, migrateLocalDocId, migrateLocalProjectId, migrateLocalKbId, migrateLocalFolderId, inspectUnsavedForUpgrade,
     useServerDoc, saveDocConflictCopy,
-    applyRemoteDoc, addDoc, addNote, notesKb, reorderDocs, moveDoc, moveKnowledgeNode,
+    applyRemoteDoc, cacheDoc, addDoc, addNote, notesKb, reorderDocs, moveDoc, moveKnowledgeNode,
     addGroup, renameGroup, addFolder, renameFolder, deleteFolder, deleteDoc, evictDeletedDocLocal,
     archiveDoc, unarchiveDoc, refreshArchivedDocs,
     addKb, updateKb, deleteKb, reorderingKbs, reorderKbs, trash, refreshTrash, restoreTrash, purgeTrash, refreshKnowledge,

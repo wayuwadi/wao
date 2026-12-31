@@ -22,7 +22,7 @@ let observedComposeEl: Element | null = null
 let measureRafId: number | null = null
 
 function scheduleMeasure() {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined' || (typeof document !== 'undefined' && document.hidden)) return
   if (typeof window.requestAnimationFrame !== 'function') {
     measureBottomClearance()
     return
@@ -35,7 +35,7 @@ function scheduleMeasure() {
 }
 
 function measureBottomClearance() {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  if (typeof window === 'undefined' || typeof document === 'undefined' || document.hidden) return
   const candidates = document.querySelectorAll('.im-compose-wrap, .im-compose')
   let activeEl: Element | null = null
   let highestNeeded = DEFAULT_BOTTOM_OFFSET_PX
@@ -104,21 +104,50 @@ function onBeforeUnload() {
   reminder.releasePromptOwnership()
 }
 
+let mounted = false
+
+function syncComposeObservers(visible: boolean) {
+  if (!visible) {
+    composeMutationObserver?.disconnect()
+    if (observedComposeEl && composeResizeObserver) {
+      composeResizeObserver.unobserve(observedComposeEl)
+    }
+    observedComposeEl = null
+    if (measureRafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(measureRafId)
+      measureRafId = null
+    }
+    return
+  }
+  if (!mounted) return
+  if (composeMutationObserver && document.body) {
+    composeMutationObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+    })
+  }
+  measureBottomClearance()
+}
+
 watch(
   () => reminder.mode,
   (nextMode) => {
     syncRestTimer()
-    if (nextMode !== 'hidden') {
-      void nextTick(() => measureBottomClearance())
+    const visible = nextMode !== 'hidden'
+    if (visible) {
+      void nextTick(() => syncComposeObservers(true))
+    } else {
+      syncComposeObservers(false)
     }
   },
   { immediate: true },
 )
 
 onMounted(() => {
+  mounted = true
   if (typeof ResizeObserver !== 'undefined') {
     composeResizeObserver = new ResizeObserver(() => {
-      measureBottomClearance()
+      if (reminder.mode !== 'hidden') measureBottomClearance()
     })
   }
   if (typeof MutationObserver !== 'undefined' && document.body) {
@@ -127,12 +156,8 @@ onMounted(() => {
         scheduleMeasure()
       }
     })
-    composeMutationObserver.observe(document.body, {
-      childList: true,
-      subtree: true,
-    })
   }
-  measureBottomClearance()
+  syncComposeObservers(reminder.mode !== 'hidden')
   window.addEventListener('focus', onFocus)
   window.addEventListener('resize', onResize)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -144,6 +169,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  mounted = false
   if (restTimer) {
     clearInterval(restTimer)
     restTimer = undefined

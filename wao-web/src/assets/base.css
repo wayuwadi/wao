@@ -164,3 +164,13 @@ button:disabled {
 .wao-read-placeholder {
   min-block-size: var(--wao-space-4);
 }
+
+/* 后台隐藏或窗口失焦时全局暂停 CSS 动画，根绝 macOS WKWebView 静置重排重绘与脏层暴涨。 */
+html.wao-bg-paused *,
+html.wao-bg-paused *::before,
+html.wao-bg-paused *::after,
+html.wao-window-inactive *,
+html.wao-window-inactive *::before,
+html.wao-window-inactive *::after {
+  animation-play-state: paused !important;
+}

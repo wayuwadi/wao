@@ -45,6 +45,10 @@ const cursorY = ref(-120)
 const reducedMotion = ref(false)
 const pointerFine = ref(false)
 const pageHidden = ref(typeof document !== 'undefined' ? document.hidden : false)
+const windowBlurred = ref(false)
+const stagePaused = computed(() => pageHidden.value || windowBlurred.value)
+const FRAME_INTERVAL_MS = 33
+let lastFrameAt = 0
 
 const CANVAS_PALETTE = ['#b8d8ff', '#7ee2b8', '#f4c06f', '#a4b0ff']
 const rainSlots = Array.from({ length: 14 }, (_, index) => ({
@@ -100,6 +104,7 @@ function stopLoop() {
     cancelAnimationFrame(rafId)
     rafId = 0
   }
+  lastFrameAt = 0
 }
 
 function clearCanvas() {
@@ -110,9 +115,14 @@ function clearCanvas() {
   }
 }
 
-function renderFrame() {
+function renderFrame(timestamp = 0) {
   rafId = 0
-  if (!props.active || reducedMotion.value || pageHidden.value) return
+  if (!props.active || reducedMotion.value || stagePaused.value) return
+  if (timestamp && lastFrameAt && timestamp - lastFrameAt < FRAME_INTERVAL_MS) {
+    rafId = requestAnimationFrame(renderFrame)
+    return
+  }
+  lastFrameAt = timestamp
   const canvas = canvasRef.value
   const ctx = canvas?.getContext?.('2d')
   if (!canvas || !ctx || !canvasWidth || !canvasHeight) return
@@ -171,7 +181,7 @@ function renderFrame() {
 }
 
 function syncLoop() {
-  if (props.active && !reducedMotion.value && !pageHidden.value) {
+  if (props.active && !reducedMotion.value && !stagePaused.value) {
     resizeCanvas()
     if (!rafId) rafId = requestAnimationFrame(renderFrame)
   } else {
@@ -185,7 +195,7 @@ function syncLoop() {
 }
 
 function burst(clientX: number, clientY: number) {
-  if (!props.active || reducedMotion.value || pageHidden.value || !stageRef.value) return
+  if (!props.active || reducedMotion.value || stagePaused.value || !stageRef.value) return
   const rect = stageRef.value.getBoundingClientRect()
   const x = clientX - rect.left
   const y = clientY - rect.top
@@ -228,6 +238,19 @@ function leaveCursor() {
 
 function onVisibilityChange() {
   pageHidden.value = document.hidden
+  if (!document.hidden && typeof document.hasFocus === 'function') {
+    windowBlurred.value = !document.hasFocus()
+  }
+  syncLoop()
+}
+
+function onWindowBlur() {
+  windowBlurred.value = true
+  syncLoop()
+}
+
+function onWindowFocus() {
+  windowBlurred.value = false
   syncLoop()
 }
 
@@ -244,6 +267,8 @@ onMounted(() => {
   motionMedia?.addEventListener?.('change', onMediaChange)
   fineMedia?.addEventListener?.('change', onMediaChange)
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('focus', onWindowFocus)
   if (typeof ResizeObserver !== 'undefined' && stageRef.value) {
     resizeObserver = new ResizeObserver(() => resizeCanvas())
     resizeObserver.observe(stageRef.value)
@@ -256,6 +281,8 @@ onBeforeUnmount(() => {
   motionMedia?.removeEventListener?.('change', onMediaChange)
   fineMedia?.removeEventListener?.('change', onMediaChange)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('focus', onWindowFocus)
   resizeObserver?.disconnect()
 })
 
@@ -268,7 +295,7 @@ defineExpose({ burst, moveCursor, leaveCursor })
   <div
     ref="stageRef"
     class="wao-time-stage"
-    :class="{ 'is-night': isNightVisual, 'is-active': active }"
+    :class="{ 'is-night': isNightVisual, 'is-active': active, 'is-paused': stagePaused }"
     aria-hidden="true"
   >
     <div class="stage-ambient" />
@@ -440,6 +467,17 @@ defineExpose({ burst, moveCursor, leaveCursor })
     width: min(320px, 76vw);
     opacity: 0.68;
   }
+}
+.wao-time-stage.is-paused .wao-time-zenith,
+.wao-time-stage.is-paused .stage-rings-wrap,
+.wao-time-stage.is-paused .stage-precip i,
+:global(html.wao-window-blurred) .wao-time-zenith,
+:global(html.wao-window-blurred) .stage-rings-wrap,
+:global(html.wao-window-blurred) .stage-precip i,
+:global(html.wao-window-inactive) .wao-time-zenith,
+:global(html.wao-window-inactive) .stage-rings-wrap,
+:global(html.wao-window-inactive) .stage-precip i {
+  animation-play-state: paused;
 }
 @media (prefers-reduced-motion: reduce) {
   .wao-time-zenith,

@@ -1435,27 +1435,44 @@ async function handleStop() {
 }
 
 .ae-pulse-dot {
+  position: relative;
+  isolation: isolate;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--wao-orca-working-dot);
-  box-shadow: var(--wao-orca-working-pulse-rest);
+}
+
+.ae-pulse-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--wao-orca-working-dot);
+  pointer-events: none;
+  will-change: transform, opacity;
   animation: aePulse 2s ease-in-out infinite;
 }
 
 .ae-live-badge.is-stopping .ae-pulse-dot {
   background: var(--wao-warning-strong);
-  box-shadow: none;
+}
+
+.ae-live-badge.is-stopping .ae-pulse-dot::after {
   animation: none;
+  opacity: 0;
 }
 
 @keyframes aePulse {
-  0%,
-  100% {
-    box-shadow: var(--wao-orca-working-pulse-rest);
+  0% {
+    transform: scale(1);
+    opacity: 0.48;
   }
-  50% {
-    box-shadow: var(--wao-orca-working-pulse-peak);
+  50%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
   }
 }
 

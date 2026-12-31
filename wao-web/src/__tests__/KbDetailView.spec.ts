@@ -1221,12 +1221,16 @@ describe('知识库详情目录体验', () => {
 
   it('右侧目录展示一至三级标题，并按三级缩进表达层级', async () => {
     const wrapper = await mountView('/kb/k3?doc=d7')
-    useDataStore(pinia).docs.d7!.blocks = [
-      { h: '一级标题', hLevel: 1 },
-      { h: '二级标题', hLevel: 2 },
-      { h: '三级标题', hLevel: 3 },
-      { h: '四级标题', hLevel: 4 },
-    ]
+    const d7 = useDataStore(pinia).docs.d7!
+    useDataStore(pinia).docs.d7 = {
+      ...d7,
+      blocks: [
+        { h: '一级标题', hLevel: 1 },
+        { h: '二级标题', hLevel: 2 },
+        { h: '三级标题', hLevel: 3 },
+        { h: '四级标题', hLevel: 4 },
+      ],
+    }
     await wrapper.vm.$nextTick()
 
     expect(wrapper.get('[title="文档大纲"]').attributes('aria-expanded')).toBe('false')
@@ -1301,7 +1305,8 @@ describe('知识库详情目录体验', () => {
   it('手机大纲跳转后让出正文，Escape尊重输入法，关闭恢复入口焦点', async () => {
     mobileViewport()
     const wrapper = await mountView('/kb/k3?doc=d7', false, true, 'm1', true)
-    useDataStore(pinia).docs.d7!.blocks = [{ h: '验收标题', hLevel: 1 }]
+    const d7 = useDataStore(pinia).docs.d7!
+    useDataStore(pinia).docs.d7 = { ...d7, blocks: [{ h: '验收标题', hLevel: 1 }] }
     await flushPromises()
     const trigger = wrapper.get('[aria-label="文档大纲"]')
     await trigger.trigger('click'); await flushPromises()

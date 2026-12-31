@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import type { Doc, RichDocNode } from '@/types'
 import { countCharacters } from '@/utils/characterCount'
 import { resolvedRichContent } from '@/utils/richDoc'
@@ -19,21 +20,25 @@ function storedDateKey(value: string): string | null {
 }
 
 function nodeText(node: RichDocNode): string {
-  if (node.type === 'image') return ''
-  return node.text ?? (node.content ?? []).map(nodeText).join('')
+  const raw = node && typeof node === 'object' ? toRaw(node) : node
+  if (raw.type === 'image') return ''
+  const children = raw.content ? toRaw(raw.content) : undefined
+  return raw.text ?? (children ?? []).map(nodeText).join('')
 }
 
 function plainNoteText(note: Doc): string {
-  const rich = resolvedRichContent(note)
-  if (rich.document?.type === 'doc') return (rich.document.content ?? []).map(nodeText).join('\n')
+  const rich = resolvedRichContent(toRaw(note))
+  const rawDoc = rich.document ? toRaw(rich.document) : null
+  if (rawDoc?.type === 'doc') return (toRaw(rawDoc.content ?? [])).map(nodeText).join('\n')
   return new DOMParser().parseFromString(renderMarkdown(rich.markdown), 'text/html').body.textContent ?? ''
 }
 
 /** 统计指定成员在指定日期新建的小记正文；不计标题、空白、图片和格式标记。 */
 export function noteCharactersCreatedOn(notes: Doc[], memberId: string, dayKey: string): number {
   if (!memberId) return 0
-  return notes.reduce((sum, note) => {
-    if (note.author !== memberId || note.auto || note.systemGenerated || storedDateKey(note.created) !== dayKey) return sum
-    return sum + countCharacters(plainNoteText(note))
+  return toRaw(notes).reduce((sum, note) => {
+    const rawNote = toRaw(note)
+    if (rawNote.author !== memberId || rawNote.auto || rawNote.systemGenerated || storedDateKey(rawNote.created) !== dayKey) return sum
+    return sum + countCharacters(plainNoteText(rawNote))
   }, 0)
 }

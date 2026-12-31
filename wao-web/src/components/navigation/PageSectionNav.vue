@@ -17,6 +17,7 @@ const activeId = ref('')
 const expanded = ref(false)
 let observer: MutationObserver | undefined
 let frame = 0
+let scanFrame = 0
 
 function sameItems(next: SectionItem[]) {
   return (
@@ -30,6 +31,7 @@ function sameItems(next: SectionItem[]) {
 
 function updateActive() {
   frame = 0
+  if (typeof document !== 'undefined' && document.hidden) return
   if (!items.value.length) {
     activeId.value = ''
     return
@@ -54,11 +56,14 @@ function updateActive() {
 }
 
 function scheduleActiveUpdate() {
+  if (typeof document !== 'undefined' && document.hidden) return
   if (frame) cancelAnimationFrame(frame)
   frame = requestAnimationFrame(updateActive)
 }
 
 function scan() {
+  scanFrame = 0
+  if (typeof document !== 'undefined' && document.hidden) return
   const next = Array.from(props.root?.querySelectorAll<HTMLElement>('[data-page-anchor][id]') ?? [])
     .filter((element) => !element.hidden && element.getAttribute('aria-hidden') !== 'true')
     .map((element) => ({
@@ -71,14 +76,28 @@ function scan() {
   scheduleActiveUpdate()
 }
 
+function scheduleScan() {
+  if (typeof document !== 'undefined' && document.hidden) return
+  if (scanFrame) return
+  scanFrame = requestAnimationFrame(scan)
+}
+
+function onVisibilityChange() {
+  if (typeof document !== 'undefined' && !document.hidden) scheduleScan()
+}
+
 function observeRoot() {
   observer?.disconnect()
   observer = undefined
+  if (scanFrame) {
+    cancelAnimationFrame(scanFrame)
+    scanFrame = 0
+  }
   items.value = []
   activeId.value = ''
   if (!props.root) return
   scan()
-  observer = new MutationObserver(scan)
+  observer = new MutationObserver(scheduleScan)
   observer.observe(props.root, { childList: true, subtree: true })
 }
 
@@ -105,11 +124,14 @@ watch(
 )
 
 window.addEventListener('resize', scheduleActiveUpdate, { passive: true })
+document.addEventListener('visibilitychange', onVisibilityChange)
 onBeforeUnmount(() => {
   observer?.disconnect()
   props.scrollContainer?.removeEventListener('scroll', scheduleActiveUpdate)
   window.removeEventListener('resize', scheduleActiveUpdate)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   if (frame) cancelAnimationFrame(frame)
+  if (scanFrame) cancelAnimationFrame(scanFrame)
 })
 </script>
 

@@ -484,7 +484,10 @@ const poll = createVisibilityPoller(
       problem.value = '会话已不可用'
     }
   },
-  () => (store.error ? 5000 : 1200),
+  () => (store.error ? 5000 : 15_000),
+  document,
+  () => false,
+  () => 15_000,
 )
 function resume() {
   if (router.currentRoute.value.name === 'communication' || detached.value) {
