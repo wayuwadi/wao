@@ -56,6 +56,7 @@ const hasTopFade = ref(false)
 const hasBottomFade = ref(false)
 let scrollResizeObserver: ResizeObserver | null = null
 const query = ref('')
+const activeCategory = ref<string>('all')
 const onlyCustomized = ref(false)
 const quickOpenItems = ref<QuickOpenShortcutItemState[]>([])
 const desktopItems = ref<DesktopCustomShortcutState[]>([])
@@ -125,7 +126,14 @@ function bindScrollObserver() {
 refreshCustomShortcuts()
 void store.load()
 
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+  event.preventDefault()
+  ui.closeHelp()
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
   window.addEventListener(QUICK_OPEN_CHANGED_EVENT, refreshCustomShortcuts)
   window.addEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, refreshCustomShortcuts)
   window.addEventListener('storage', refreshCustomShortcuts)
@@ -138,6 +146,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   scrollResizeObserver?.disconnect()
   scrollResizeObserver = null
+  window.removeEventListener('keydown', onKeydown)
   window.removeEventListener(QUICK_OPEN_CHANGED_EVENT, refreshCustomShortcuts)
   window.removeEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, refreshCustomShortcuts)
   window.removeEventListener('storage', refreshCustomShortcuts)
@@ -524,9 +533,15 @@ function itemMatches(section: ShortcutSection, item: ShortcutEntry, keyword: str
   return parts.every((part) => haystack.includes(part))
 }
 
+const categoryOptions = computed(() => [
+  { id: 'all', title: '全部' },
+  ...sections.value.map((sec) => ({ id: sec.id, title: sec.title })),
+])
+
 const filteredSections = computed<ShortcutSection[]>(() => {
   const kw = normalizedQuery.value
   return sections.value
+    .filter((sec) => activeCategory.value === 'all' || sec.id === activeCategory.value)
     .map((sec) => ({
       ...sec,
       items: sec.items.filter((item) => itemMatches(sec, item, kw)),
@@ -541,7 +556,7 @@ const totalVisibleItems = computed(() =>
 const isSingleGroupResult = computed(() => filteredSections.value.length === 1)
 
 watch(
-  () => [normalizedQuery.value, onlyCustomized.value, filteredSections.value.length] as const,
+  () => [normalizedQuery.value, activeCategory.value, onlyCustomized.value, filteredSections.value.length] as const,
   () => {
     void nextTick(() => {
       if (scrollBodyRef.value) {
@@ -554,6 +569,7 @@ watch(
 
 function clearSearch() {
   query.value = ''
+  activeCategory.value = 'all'
   onlyCustomized.value = false
   void nextTick(() => {
     searchInput.value?.focus({ preventScroll: true })
@@ -573,54 +589,75 @@ function openQuickShortcutSettings() {
 <template>
   <SettingsDialogShell
     title="键盘快捷键"
-    description="按模块速查全站快捷键，自动回显当前已自定义的桌面组合键"
-    icon="ri-keyboard-line"
     appearance="compact"
     width="980px"
     height="auto"
     @close="ui.closeHelp()"
   >
     <div class="shortcuts-shell" data-shortcuts-help-dialog data-testid="shortcuts-help-dialog">
-      <!-- 顶部实时搜索栏 -->
+      <!-- 顶部实时搜索与分类筛选 -->
       <div class="shortcuts-toolbar">
-        <div class="search-field">
-          <i class="ri-search-line search-icon" aria-hidden="true"></i>
-          <input
-            ref="searchInput"
-            v-model="query"
-            type="search"
-            autofocus
-            class="search-input"
-            placeholder="搜索快捷键或功能，如：录音、自进化、主题…"
-            aria-label="搜索快捷键或功能"
-            data-testid="shortcuts-search-input"
-          />
-          <button
-            v-if="query"
-            type="button"
-            class="search-clear"
-            aria-label="清空搜索"
-            title="清空搜索"
-            data-testid="shortcuts-search-clear"
-            @click="clearSearch"
-          >
-            <i class="ri-close-circle-line" aria-hidden="true"></i>
-          </button>
+        <div class="shortcuts-toolbar-top">
+          <div class="search-field">
+            <i class="ri-search-line search-icon" aria-hidden="true"></i>
+            <input
+              ref="searchInput"
+              v-model="query"
+              type="search"
+              autofocus
+              class="search-input"
+              placeholder="搜索快捷键或功能，如：录音、自进化、主题…"
+              aria-label="搜索快捷键或功能"
+              data-testid="shortcuts-search-input"
+            />
+            <button
+              v-if="query"
+              type="button"
+              class="search-clear"
+              aria-label="清空搜索"
+              title="清空搜索"
+              data-testid="shortcuts-search-clear"
+              @click="clearSearch"
+            >
+              <i class="ri-close-circle-line" aria-hidden="true"></i>
+            </button>
+          </div>
+
+          <div class="toolbar-meta">
+            <span
+              v-if="normalizedQuery || onlyCustomized || activeCategory !== 'all'"
+              class="match-count wao-tabular"
+              data-testid="shortcuts-match-count"
+            >
+              {{ totalVisibleItems }} 项
+            </span>
+            <WaoButton
+              variant="secondary"
+              size="small"
+              class="custom-filter-btn"
+              :class="{ 'is-active': onlyCustomized }"
+              :aria-pressed="onlyCustomized"
+              data-testid="shortcuts-filter-custom"
+              @click="toggleOnlyCustomized"
+            >
+              {{ onlyCustomized ? '显示全部' : totalCustomizedCount > 0 ? `已自定义 (${totalCustomizedCount})` : '全部键位' }}
+            </WaoButton>
+          </div>
         </div>
 
-        <div class="toolbar-meta">
-          <span v-if="normalizedQuery || onlyCustomized" class="match-count wao-tabular" data-testid="shortcuts-match-count">
-            {{ totalVisibleItems }} 项
-          </span>
-          <WaoButton
-            variant="ghost"
-            size="small"
-            :aria-pressed="onlyCustomized"
-            data-testid="shortcuts-filter-custom"
-            @click="toggleOnlyCustomized"
+        <div class="category-bar" role="group" aria-label="快捷键分类筛选" data-testid="shortcuts-category-filter">
+          <button
+            v-for="cat in categoryOptions"
+            :key="cat.id"
+            type="button"
+            class="category-chip"
+            :class="{ 'is-active': activeCategory === cat.id }"
+            :aria-pressed="activeCategory === cat.id"
+            :data-category-id="cat.id"
+            @click="activeCategory = cat.id"
           >
-            {{ onlyCustomized ? '显示全部' : totalCustomizedCount > 0 ? `已自定义 (${totalCustomizedCount})` : '全部键位' }}
-          </WaoButton>
+            {{ cat.title }}
+          </button>
         </div>
       </div>
 
@@ -708,7 +745,7 @@ function openQuickShortcutSettings() {
                 : `未找到与「${query.trim()}」匹配的快捷键`
             }}
           </p>
-          <p class="empty-sub">试试搜索「录音」「自进化」「主题」「老板键」或按键字符（如 ⌘K、B、Y）</p>
+          <p class="empty-sub">试试搜索功能名称或按键字符（如 ⌘K、Esc）</p>
           <WaoButton variant="secondary" size="small" data-testid="shortcuts-empty-clear" @click="clearSearch">
             清空筛选
           </WaoButton>
@@ -721,13 +758,7 @@ function openQuickShortcutSettings() {
     <template #footer>
       <div class="shortcuts-footer">
         <span class="foot-hint">
-          按
-          <kbd class="keycap keycap-inline">{{ isMac ? '⌘ /' : 'Ctrl /' }}</kbd>
-          、
-          <kbd class="keycap keycap-inline">?</kbd>
-          或
-          <kbd class="keycap keycap-inline">Esc</kbd>
-          关闭
+          按 <kbd class="keycap keycap-inline">Esc</kbd> 关闭
         </span>
         <div class="footer-actions">
           <WaoButton
@@ -767,12 +798,66 @@ function openQuickShortcutSettings() {
   flex-shrink: 0;
   z-index: 3;
   display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-1);
+  padding: 10px var(--wao-space-3);
+  border-bottom: 1px solid var(--wao-divider);
+  background: var(--wao-bg-card);
+}
+
+.shortcuts-toolbar-top {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-1);
-  padding: 12px var(--wao-space-3) 10px;
-  border-bottom: 1px solid var(--wao-divider);
-  background: var(--wao-bg-card);
+}
+
+.category-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.category-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.category-chip:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.category-chip.is-active {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
+}
+
+.category-chip:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+
+.custom-filter-btn.is-active {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
 }
 
 .search-field {
@@ -854,9 +939,10 @@ function openQuickShortcutSettings() {
 
 .match-count {
   padding: 2px 8px;
+  border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
   white-space: nowrap;
@@ -968,12 +1054,12 @@ function openQuickShortcutSettings() {
 }
 
 .group-title i {
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-body);
 }
 
 .group-count {
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
 }
 
@@ -1026,7 +1112,7 @@ function openQuickShortcutSettings() {
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-card);
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1.3;
   white-space: nowrap;
@@ -1034,7 +1120,7 @@ function openQuickShortcutSettings() {
 
 .meta-pill.is-custom {
   border-color: var(--wao-primary-line);
-  background: var(--wao-primary-soft);
+  background: var(--wao-bg-card);
   color: var(--wao-primary-text);
   font-weight: var(--wao-weight-heading);
 }
@@ -1064,7 +1150,7 @@ function openQuickShortcutSettings() {
 }
 
 .key-disabled {
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
 }
 
@@ -1072,16 +1158,15 @@ kbd.keycap {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
+  min-width: 24px;
   min-height: 22px;
   padding: 1px 6px;
-  border: 1px solid var(--wao-line-strong);
-  border-bottom-width: 2px;
+  border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-checkbox);
   background: var(--wao-bg-card);
   color: var(--wao-text);
-  box-shadow: var(--wao-shadow-card-hover);
   font-family: var(--wao-font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
   line-height: 1.25;
@@ -1090,7 +1175,7 @@ kbd.keycap {
 
 kbd.keycap.is-custom {
   border-color: var(--wao-primary-line);
-  background: var(--wao-primary-soft);
+  background: var(--wao-bg-card);
   color: var(--wao-primary-text);
 }
 
@@ -1125,7 +1210,7 @@ kbd.keycap-inline {
 
 .empty-sub {
   margin: 0 0 4px;
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1.5;
 }
@@ -1145,7 +1230,7 @@ kbd.keycap-inline {
   flex-wrap: wrap;
   gap: 2px;
   font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
 }
 
 .footer-actions {
@@ -1163,6 +1248,8 @@ kbd.keycap-inline {
 @media (max-width: 720px) {
   .shortcuts-toolbar {
     padding: 10px var(--wao-space-2);
+  }
+  .shortcuts-toolbar-top {
     flex-wrap: wrap;
   }
   .shortcuts-body {

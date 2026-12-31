@@ -41,7 +41,6 @@ const hints = [
           <h2 class="self-guide-title">{{ displayName }}</h2>
           <span class="self-guide-me">我</span>
         </div>
-        <span class="self-guide-meta">仅自己可见的私密对话流</span>
       </div>
     </div>
 
@@ -73,7 +72,7 @@ const hints = [
   box-sizing: border-box;
   border-radius: var(--wao-radius-card);
   border: 1px solid var(--wao-line);
-  background: var(--wao-bg-sub);
+  background: var(--wao-bg-card);
   display: flex;
   flex-direction: column;
   gap: var(--wao-space-2);
@@ -87,17 +86,17 @@ const hints = [
 }
 
 .self-guide-avatar {
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   flex: none;
   border-radius: var(--wao-radius-pill);
   overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  border: 1px solid var(--wao-primary-line);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  border: 1px solid var(--wao-line);
   font-size: var(--wao-font-section);
   font-weight: var(--wao-weight-heading);
 }
@@ -133,17 +132,11 @@ const hints = [
   align-items: center;
   padding: 1px 7px;
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary-soft);
-  border: 1px solid var(--wao-primary-line);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
-  line-height: 1.4;
-}
-
-.self-guide-meta {
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
   line-height: 1.4;
 }
 
@@ -157,9 +150,9 @@ const hints = [
 .self-guide-copy code {
   padding: 1px 5px;
   border-radius: var(--wao-radius-checkbox);
-  background: var(--wao-conv-orca-bg);
-  border: 1px solid var(--wao-conv-orca-line);
-  color: var(--wao-conv-orca-fg);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line-control);
+  color: var(--wao-text);
   font-family: var(--wao-font-mono);
   font-size: var(--wao-font-help);
 }
@@ -180,14 +173,14 @@ const hints = [
   padding: 4px 10px;
   border-radius: var(--wao-radius-pill);
   border: 1px solid var(--wao-line);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-3);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1.4;
 }
 
 .self-guide-chip i {
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
 }
 
 .self-guide-actions {

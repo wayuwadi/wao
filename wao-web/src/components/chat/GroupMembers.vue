@@ -168,31 +168,25 @@ async function save() {
         <i class="ri-subtract-line" />
       </button>
     </div>
-    <WaoButton v-if="owner" @click="rolesOpen = true; error = ''; adminSearch = ''">设置群管理员</WaoButton>
+    <WaoButton v-if="owner" variant="secondary" @click="rolesOpen = true; error = ''; adminSearch = ''">设置群管理员</WaoButton>
   </section>
   <SettingsDialogShell
     v-if="rolesOpen && owner"
     title="设置群管理员"
-    description="管理员可管理机器人、群资料和普通成员。"
-    icon="ri-shield-user-line"
+    appearance="compact"
     width="480px"
     height="auto"
     :close-disabled="busy"
     @close="rolesOpen = false"
   >
     <div class="group-admin-dialog">
-      <WaoField label="搜索群成员">
-        <template #default="{ id }">
-          <input
-            :id="id"
-            v-model="adminSearch"
-            type="search"
-            class="group-search-input"
-            placeholder="输入成员姓名筛选"
-            aria-label="搜索可设置的成员"
-          />
-        </template>
-      </WaoField>
+      <input
+        v-model="adminSearch"
+        type="search"
+        class="group-search-input"
+        placeholder="搜索群成员"
+        aria-label="搜索可设置的成员"
+      />
       <div class="group-admin-list">
         <div v-for="p in adminShown" :key="p.memberId" class="group-admin-row">
           <span class="group-mini-avatar" aria-hidden="true">
@@ -215,7 +209,9 @@ async function save() {
           <WaoButton
             v-if="p.memberId !== room.ownerId"
             class="group-admin-action"
-            :variant="p.groupAdmin ? 'secondary' : 'primary'"
+            :class="{ 'is-revoke': p.groupAdmin }"
+            variant="secondary"
+            size="small"
             :disabled="busy"
             @click="toggleAdmin(p)"
           >
@@ -230,7 +226,7 @@ async function save() {
   <SettingsDialogShell
     v-if="mode"
     :title="mode === 'add' ? '添加群成员' : '移除群成员'"
-    :icon="mode === 'add' ? 'ri-user-add-line' : 'ri-user-unfollow-line'"
+    appearance="compact"
     width="640px"
     height="min(580px,85dvh)"
     :close-disabled="busy"
@@ -251,13 +247,13 @@ async function save() {
             aria-label="搜索可选成员"
           />
           <template v-if="bulk">
-            <WaoField label="输入成员姓名或 ID" hint="可用空格、换行或逗号分隔">
+            <WaoField label="输入成员姓名或 ID">
               <template #default="{ id }">
                 <textarea
                   :id="id"
                   v-model="bulkText"
                   rows="5"
-                  placeholder="例如：张三, 李四"
+                  placeholder="例如：张三, 李四（支持空格、换行或逗号分隔）"
                 />
               </template>
             </WaoField>
@@ -378,7 +374,6 @@ async function save() {
 .group-admin-list {
   display: flex;
   flex-direction: column;
-  gap: var(--wao-space-1);
   max-height: min(360px, 50dvh);
   overflow-y: auto;
 }
@@ -387,10 +382,12 @@ async function save() {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--wao-line);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
+  padding: 9px 4px;
+  border-bottom: 1px solid var(--wao-divider);
+}
+
+.group-admin-row:last-child {
+  border-bottom: 0;
 }
 
 .group-mini-avatar {
@@ -401,9 +398,9 @@ async function save() {
   height: 30px;
   overflow: hidden;
   border-radius: 50%;
-  border: 1px solid var(--wao-primary-line);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
 }
@@ -427,34 +424,43 @@ async function save() {
 
 .group-role-badge {
   flex: none;
-  padding: 2px 8px;
+  padding: 1px 7px;
   border-radius: var(--wao-radius-pill);
   border: 1px solid var(--wao-line);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-3);
+  background: transparent;
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1.4;
   white-space: nowrap;
 }
 
 .group-role-badge.is-owner {
-  border-color: var(--wao-warning-line);
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
 }
 
 .group-role-badge.is-admin {
   border-color: var(--wao-primary-line);
-  background: var(--wao-primary-soft);
+  background: transparent;
   color: var(--wao-primary-text);
 }
 
 .group-admin-action {
   flex: none;
-  min-height: 32px;
-  padding: 4px 12px;
-  font-size: var(--wao-font-help);
   white-space: nowrap;
+}
+
+.group-admin-action.is-revoke {
+  color: var(--wao-danger-strong);
+  border-color: var(--wao-danger-line);
+}
+
+.group-admin-action.is-revoke:hover:not(:disabled) {
+  background: var(--wao-danger-bg);
+  border-color: var(--wao-danger-strong);
+  color: var(--wao-danger-strong);
 }
 
 .group-member-wrap {
@@ -524,11 +530,11 @@ async function save() {
   align-items: center;
   gap: var(--wao-space-1);
   width: 100%;
-  min-height: 40px;
-  padding: 8px 10px;
-  border: 1px solid var(--wao-line);
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
+  background: transparent;
   color: var(--wao-text);
   font: inherit;
   font-size: var(--wao-font-body);
@@ -538,9 +544,7 @@ async function save() {
 }
 
 .group-back-btn {
-  border-color: transparent;
-  background: transparent;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-help);
   min-height: 34px;
   padding: 4px 6px;
@@ -549,16 +553,11 @@ async function save() {
 .group-nav-btn:hover,
 .group-back-btn:hover {
   background: var(--wao-bg-hover);
-  border-color: var(--wao-line-strong);
-}
-
-.group-back-btn:hover {
-  border-color: transparent;
 }
 
 .group-nav-icon {
   flex: none;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-section);
 }
 
@@ -594,8 +593,8 @@ async function save() {
 }
 
 .group-pick-row.is-checked {
-  border-color: var(--wao-primary-line);
-  background: var(--wao-primary-tint);
+  border-color: var(--wao-line-control);
+  background: var(--wao-bg-sub);
 }
 
 .group-pick-check {
@@ -658,7 +657,7 @@ async function save() {
 .group-empty-hint {
   margin: var(--wao-space-2) 0;
   text-align: center;
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-help);
 }
 
