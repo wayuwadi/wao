@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   fetchSystemReportSettings,
   fetchSystemReport,
@@ -197,7 +197,16 @@ function taskUrl(projectId: string | null, taskId: string) {
 
 function formatTime(value: string | null) {
   if (!value) return '未结束'
-  return new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
 }
 
 function formatTokens(value: number) {
@@ -219,19 +228,35 @@ function runStatus(value: string) {
   )
 }
 
-onMounted(() => Promise.all([load(), loadSettings()]))
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && settingsOpen.value) {
+    event.preventDefault()
+    settingsOpen.value = false
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown)
+  void Promise.all([load(), loadSettings()])
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
+})
 </script>
 
 <template>
   <main class="reports-page wao-page-frame">
     <header class="hero">
-      <div>
-        <span><i class="ri-bar-chart-box-line"></i> SYSTEM DELIVERY</span>
-        <h1>系统报告</h1>
-        <p>从真实任务和 AI Run 自动形成 WAO 建设日报、周报与月报。</p>
-      </div>
-      <button type="button" @click="settingsOpen = !settingsOpen">
-        <i class="ri-settings-3-line"></i>{{ settingsOpen ? '收起设置' : '报告设置' }}
+      <h1>系统报告</h1>
+      <button
+        type="button"
+        class="settings-toggle"
+        :class="{ active: settingsOpen }"
+        :aria-expanded="settingsOpen"
+        @click="settingsOpen = !settingsOpen"
+      >
+        <i class="ri-settings-3-line"></i><span>{{ settingsOpen ? '收起设置' : '报告设置' }}</span>
       </button>
     </header>
 
@@ -250,7 +275,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
           @click="generate(item.id)"
         >
           <i
-            :class="generatingPeriod === item.id ? 'ri-loader-4-line spin' : 'ri-refresh-line'"
+            :class="generatingPeriod === item.id ? 'ri-loader-4-line' : 'ri-refresh-line'"
           ></i>
         </button>
       </div>
@@ -264,10 +289,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
       </div>
       <form v-else @submit.prevent="saveSettings">
         <header>
-          <div>
-            <b>自动刷新</b>
-            <small>设置由团队共享，主节点按上海时间读取；手动重新统计不受开关限制。</small>
-          </div>
+          <b>自动刷新</b>
           <label class="switch-row">
             <input
               v-model="settingsDraft.automaticEnabled"
@@ -318,15 +340,10 @@ onMounted(() => Promise.all([load(), loadSettings()]))
         </fieldset>
         <footer>
           <span :class="{ error: settingsError }">
-            {{
-              settingsError ||
-              (settingsSaved
-                ? '设置已保存'
-                : '保存后用于后续自动刷新和手动重新统计；已有快照保持不变。')
-            }}
+            {{ settingsError || (settingsSaved ? '设置已保存' : '') }}
           </span>
           <button type="submit" :disabled="settingsSaving">
-            <i v-if="settingsSaving" class="ri-loader-4-line spin"></i
+            <i v-if="settingsSaving" class="ri-loader-4-line"></i
             >{{ settingsSaving ? '保存中…' : settingsError ? '重试保存' : '保存设置' }}
           </button>
         </footer>
@@ -430,10 +447,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
 
         <section v-if="includesCreated || includesCompleted" class="activity-card">
           <header>
-            <div>
-              <span>TASK ACTIVITY</span>
-              <h2>任务记录</h2>
-            </div>
+            <h2>任务记录</h2>
             <em>每页最多 {{ PAGE_SIZE }} 条</em>
           </header>
           <div v-if="report.tasks.length" class="task-columns">
@@ -489,10 +503,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
 
         <section v-if="includesRuns" class="activity-card">
           <header>
-            <div>
-              <span>AI RUN ACTIVITY</span>
-              <h2>运行记录</h2>
-            </div>
+            <h2>运行记录</h2>
             <em>共 {{ report.runs.length }} 条 · 每页最多 {{ PAGE_SIZE }} 条</em>
           </header>
           <div v-if="report.runs.length" class="run-list">
@@ -536,37 +547,47 @@ onMounted(() => Promise.all([load(), loadSettings()]))
 .hero {
   display: flex;
   justify-content: space-between;
-  align-items: flex-end;
+  align-items: center;
   gap: 16px;
 }
-.hero span,
-.activity-card header span {
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
-  font-weight: 750;
-  letter-spacing: 1.5px;
-}
 .hero h1 {
-  margin: 5px 0 2px;
-  font-size: 27px;
-}
-.hero p {
   margin: 0;
-  color: var(--wao-text-weak);
-  font-size: var(--wao-font-caption);
+  font-size: var(--wao-font-title);
+  line-height: 1.25;
+  font-weight: 700;
+  color: var(--wao-text);
 }
-.hero button,
+.hero .settings-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  padding: 0 12px;
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+  cursor: pointer;
+}
+.hero .settings-toggle:hover,
+.hero .settings-toggle.active {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
 .state button {
   border: 0;
   border-radius: 9px;
   padding: 10px 14px;
   background: var(--wao-primary);
-  color: #fff;
-  font-weight: 700;
+  color: var(--wao-on-primary);
+  font-weight: 600;
   cursor: pointer;
 }
 .period-tabs {
-  margin-top: 18px;
+  margin-top: 16px;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
@@ -576,9 +597,13 @@ onMounted(() => Promise.all([load(), loadSettings()]))
   grid-template-columns: minmax(0, 1fr) 38px;
   border: 1px solid var(--wao-line);
   border-radius: 10px;
-  background: var(--wao-bg-card);
+  background: var(--wao-bg-sub);
   color: var(--wao-text-3);
   overflow: hidden;
+}
+.period-tabs > div:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text-2);
 }
 .period-tabs button {
   border: 0;
@@ -588,7 +613,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
 }
 .period-select {
   min-width: 0;
-  padding: 11px;
+  padding: 11px 12px;
   text-align: left;
 }
 .period-refresh {
@@ -603,15 +628,25 @@ onMounted(() => Promise.all([load(), loadSettings()]))
 .period-select small {
   display: block;
 }
+.period-select b {
+  font-size: var(--wao-font-body);
+  font-weight: 600;
+}
 .period-select small {
   margin-top: 3px;
   color: var(--wao-text-3);
   font-size: var(--wao-font-help);
 }
-.period-tabs > .active {
-  border-color: #4f8792;
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+.period-tabs > .active,
+.period-tabs > .active:hover {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-sm);
+}
+.period-tabs > .active .period-select b {
+  font-weight: 700;
+  color: var(--wao-text);
 }
 .settings-card {
   margin-top: 12px;
@@ -692,11 +727,12 @@ onMounted(() => Promise.all([load(), loadSettings()]))
 }
 .settings-card footer button,
 .settings-state button {
-  padding: 8px 12px;
+  padding: 8px 14px;
   border: 0;
   border-radius: 8px;
   background: var(--wao-primary);
-  color: #fff;
+  color: var(--wao-on-primary);
+  font-weight: 600;
   cursor: pointer;
 }
 .settings-card footer button:disabled {
@@ -726,7 +762,13 @@ onMounted(() => Promise.all([load(), loadSettings()]))
   border: 1px solid var(--wao-line);
   border-radius: 9px;
   background: var(--wao-bg-card);
+  color: var(--wao-text-2);
   cursor: pointer;
+}
+.scope-bar button:hover:not(:disabled) {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .scope-bar button:disabled {
   opacity: 0.35;
@@ -826,11 +868,12 @@ onMounted(() => Promise.all([load(), loadSettings()]))
 .activity-card header {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 12px;
 }
 .activity-card h2 {
-  margin: 3px 0 0;
-  font-size: var(--wao-font-body);
+  margin: 0;
+  font-size: var(--wao-font-section);
 }
 .activity-card em {
   font-style: normal;
@@ -919,7 +962,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
   font-size: var(--wao-font-help);
 }
 .status.succeeded {
-  color: #26734d;
+  color: var(--wao-success-strong);
 }
 .status.failed {
   color: var(--wao-danger-strong);
@@ -961,29 +1004,12 @@ onMounted(() => Promise.all([load(), loadSettings()]))
   color: inherit;
   cursor: pointer;
 }
-.spin {
-  animation: spin 1s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 @media (max-width: 760px) {
   .reports-page {
     padding: 16px 14px 46px;
   }
-  .hero {
-    align-items: flex-start;
-  }
-  .hero p {
-    max-width: 250px;
-  }
-  .hero button {
-    font-size: 0;
-  }
-  .hero button i {
-    font-size: 14px;
+  .hero .settings-toggle span {
+    display: none;
   }
   .inventory {
     grid-template-columns: repeat(2, 1fr);
