@@ -4,7 +4,7 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoCard from '@/components/ui/WaoCard.vue'
 import WaoField from '@/components/ui/WaoField.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import DigitalAssetImage from '@/components/ui/DigitalAssetImage.vue'
 import {
@@ -42,6 +42,47 @@ const selectedId = ref(''),
   editingNew = ref(false),
   filter = ref('all'),
   search = ref('')
+const searchInput = ref<HTMLInputElement | null>(null)
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable ||
+    Boolean(target.closest('[contenteditable="true"]'))
+  )
+}
+
+function onDigitalKeydown(event: KeyboardEvent) {
+  if (event.isComposing || pendingDeletion.value) return
+  if (!draft.value) {
+    if (
+      event.key === '/' &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !isEditableElement(event.target)
+    ) {
+      if (!searchInput.value) return
+      event.preventDefault()
+      searchInput.value.focus()
+      searchInput.value.select()
+    }
+    return
+  }
+  if (event.key === 'Escape' && !saving.value && !isEditableElement(event.target)) {
+    event.preventDefault()
+    back()
+  }
+}
+
+function clearSearch() {
+  if (search.value) search.value = ''
+  searchInput.value?.blur()
+}
 const tab = ref('basic'),
   saving = ref(false),
   error = ref(''),
@@ -515,7 +556,11 @@ watch(
   },
   { immediate: true },
 )
+onMounted(() => {
+  window.addEventListener('keydown', onDigitalKeydown)
+})
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onDigitalKeydown)
   storeDraft()
   epoch++
   if (pollTimer) clearTimeout(pollTimer)
@@ -547,20 +592,34 @@ onBeforeUnmount(() => {
     <template v-if="library && !loading">
       <template v-if="!draft">
         <div class="filters">
-          <WaoButton
-            v-for="item in [
-              { id: 'all', name: '全部成员' },
-              { id: 'self', name: '本人' },
-              { id: 'family', name: '家人' },
-              { id: 'pet', name: '宠物' },
-              { id: 'archived', name: '已归档' },
-            ]"
-            :key="item.id"
-            :aria-pressed="filter === item.id"
-            @click="filter = item.id"
-          >
-            {{ item.name }}</WaoButton
-          ><input v-model="search" type="search" aria-label="查找成员" placeholder="按名称查找" />
+          <div class="filter-pills" role="group" aria-label="成员分类筛选">
+            <WaoButton
+              v-for="item in [
+                { id: 'all', name: '全部成员' },
+                { id: 'self', name: '本人' },
+                { id: 'family', name: '家人' },
+                { id: 'pet', name: '宠物' },
+                { id: 'archived', name: '已归档' },
+              ]"
+              :key="item.id"
+              class="filter-pill"
+              :aria-pressed="filter === item.id"
+              @click="filter = item.id"
+            >
+              {{ item.name }}</WaoButton
+            >
+          </div>
+          <label class="member-search">
+            <i class="ri-search-line" aria-hidden="true"></i>
+            <input
+              ref="searchInput"
+              v-model="search"
+              type="search"
+              aria-label="查找成员"
+              placeholder="按名称查找（/）"
+              @keydown.esc="clearSearch"
+            />
+          </label>
         </div>
         <WaoCard v-if="!filtered.length" class="empty panel">
           <i class="ri-group-line"></i>
@@ -607,11 +666,14 @@ onBeforeUnmount(() => {
             >
           </WaoButton>
         </section>
-        <div class="capability">
-          <i class="ri-shield-check-line"></i>原照片与形象素材仅当前账号可读。<span>{{
-            library.capability.message
-          }}</span>
-        </div>
+        <p
+          v-if="!library.capability.referenceImage && library.capability.message?.trim()"
+          class="capability-alert"
+          role="status"
+        >
+          <i class="ri-information-line" aria-hidden="true"></i>
+          <span>{{ library.capability.message }}</span>
+        </p>
       </template>
       <template v-else>
         <WaoButton class="back" :disabled="saving" @click="back">
@@ -1115,10 +1177,67 @@ button[aria-pressed='true'] {
 }
 .filters {
   margin: 20px 0;
+  gap: 12px;
 }
-.filters input {
+.filter-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+.filter-pills :deep(.wao-button),
+.filter-pill {
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text-3);
+  box-shadow: none;
+}
+.filter-pills :deep(.wao-button:hover),
+.filter-pill:hover {
+  border-color: transparent;
+  color: var(--wao-text);
+}
+.filter-pills :deep(.wao-button[aria-pressed='true']),
+.filter-pill[aria-pressed='true'] {
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-weight: 600;
+  border-color: transparent;
+  box-shadow: var(--wao-shadow-sm);
+}
+.member-search {
   margin-left: auto;
-  max-width: 240px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 11px;
+  min-height: 38px;
+  width: 240px;
+  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  color: var(--wao-text-3);
+}
+.member-search:focus-within {
+  border-color: var(--wao-line-strong);
+}
+.member-search input {
+  border: 0;
+  background: transparent;
+  padding: 7px 0;
+  min-height: 0;
+  width: 100%;
+  color: var(--wao-text);
+}
+.member-search input:focus {
+  outline: none;
 }
 .members {
   display: grid;
@@ -1154,9 +1273,10 @@ button[aria-pressed='true'] {
 .badge {
   display: inline-block;
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  padding: 3px 9px;
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  border: 1px solid var(--wao-line);
+  padding: 2px 9px;
   font-size: var(--wao-font-caption);
   width: max-content;
   max-width: 100%;
@@ -1166,13 +1286,17 @@ button[aria-pressed='true'] {
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
-.capability {
+.capability-alert {
   display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-  color: var(--wao-text-3);
+  align-items: center;
+  gap: 8px;
+  margin: 20px 0 0;
+  padding: 10px 14px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-warning-bg);
+  border: 1px solid var(--wao-warning-line);
+  color: var(--wao-warning-strong);
   font-size: var(--wao-font-caption);
-  margin-top: 24px;
 }
 .panel {
   background: var(--wao-bg-card);
@@ -1433,10 +1557,11 @@ button:focus-visible {
   .savebar .actions {
     margin-left: auto;
   }
-  .filters input {
-    max-width: none;
+  .member-search {
+    width: 100%;
     flex-basis: 100%;
-    margin-top: 5px;
+    margin-left: 0;
+    margin-top: 4px;
   }
   .digital-page :deep(.wao-button),
   .tabs button {
