@@ -690,6 +690,9 @@ const compactCapsuleLabel = computed(() => {
   if (!isActive.value || !activeRun.value) return '自进化'
   if (isStopping.value) return '自进化 · 收口中'
   const prCount = deliveredPrCount.value
+  if (prCount <= 0) {
+    return `自进化 · 剩 ${remainingLabel.value} · 进行中`
+  }
   return `自进化 · 剩 ${remainingLabel.value} · ${prCount} PR`
 })
 

@@ -23,6 +23,28 @@ import { useSessionStore } from '@/stores/session'
 import { useWeReadStore } from '@/stores/weread'
 import { formatQuotaResetCountdown, useAutoEvolve } from '@/composables/useAutoEvolve'
 import { usePersonalRecap } from '@/composables/usePersonalRecap'
+import { hasAnyDesktopOrcaBridge, type RegiaBadgeTone } from '@/utils/regiaDeck'
+
+const props = withDefaults(
+  defineProps<{
+    regiaAvailable?: boolean
+    regiaOpen?: boolean
+    regiaTone?: RegiaBadgeTone
+  }>(),
+  {
+    regiaAvailable: undefined,
+    regiaOpen: false,
+    regiaTone: 'idle',
+  },
+)
+
+const emit = defineEmits<{
+  'toggle-regia': []
+}>()
+
+const showRegiaPill = computed(() =>
+  props.regiaAvailable !== undefined ? props.regiaAvailable : hasAnyDesktopOrcaBridge(),
+)
 
 const router = useRouter()
 const session = useSessionStore()
@@ -122,6 +144,12 @@ function openPersonalRecap() {
   tianren.value?.close()
   closeAll(false)
   personalRecap.openModal('today')
+}
+function toggleRegiaDeck(event: MouseEvent) {
+  tianren.value?.close?.()
+  closeAll(false)
+  preserveStripScroll(event.detail === 0)
+  emit('toggle-regia')
 }
 
 function isRecentSync(lastSyncedAt: string, isFresh: boolean, hasError: boolean) {
@@ -549,7 +577,7 @@ function resetTime(seconds: number | null, remaining?: number) {
 function onAgySynced() {
   void loadAgy()
 }
-watch([codexReady, agyReady, error, agyError, () => weread.bound, () => weread.overview], () => {
+watch([codexReady, agyReady, error, agyError, () => weread.bound, () => weread.overview, showRegiaPill], () => {
   void nextTick(syncStripFade)
 })
 let clock: ReturnType<typeof setInterval> | undefined
@@ -707,6 +735,31 @@ onBeforeUnmount(() => {
       >
         <i class="ri-quill-pen-line pill-icon recap-pill-icon" aria-hidden="true"></i>
         <span class="pill-label">个人复盘</span>
+      </button>
+      <button
+        v-if="showRegiaPill"
+        class="overview-pill regia-pill"
+        :class="{ 'is-open': props.regiaOpen }"
+        type="button"
+        :aria-expanded="Boolean(props.regiaOpen)"
+        aria-controls="home-regia-deck"
+        title="展开或收起 Bot 实时指挥台"
+        data-testid="home-regia-pill"
+        @pointerdown="rememberStripScroll"
+        @click="toggleRegiaDeck"
+      >
+        <i class="ri-radar-line pill-icon regia-pill-icon" aria-hidden="true"></i>
+        <span class="pill-label">指挥台</span>
+        <span
+          v-if="props.regiaTone === 'needs_you'"
+          class="pill-dot regia-dot is-needs"
+          aria-hidden="true"
+        ></span>
+        <span
+          v-else-if="props.regiaTone === 'working'"
+          class="pill-dot regia-dot is-working"
+          aria-hidden="true"
+        ></span>
       </button>
     </section>
     <p v-if="attention" class="overview-attention" role="status">{{ attention }}</p>
@@ -1206,6 +1259,30 @@ onBeforeUnmount(() => {
 .recap-pill:hover .recap-pill-icon,
 .recap-pill:hover .pill-label {
   color: var(--wao-primary-text);
+}
+.regia-pill {
+  color: var(--wao-text-2);
+}
+.regia-pill:hover {
+  color: var(--wao-primary-text);
+  border-color: var(--wao-primary-line);
+}
+.regia-pill:hover .regia-pill-icon,
+.regia-pill:hover .pill-label,
+.regia-pill.is-open,
+.regia-pill.is-open .regia-pill-icon,
+.regia-pill.is-open .pill-label {
+  color: var(--wao-primary-text);
+}
+.regia-pill.is-open {
+  background: var(--wao-primary-soft);
+  border-color: var(--wao-primary-line);
+}
+.regia-dot.is-needs {
+  background: var(--wao-orca-amber-badge-bg);
+}
+.regia-dot.is-working {
+  background: var(--wao-orca-working-dot);
 }
 .weread-details {
   width: min(600px, calc(100vw - 24px));

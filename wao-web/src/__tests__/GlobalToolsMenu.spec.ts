@@ -168,7 +168,7 @@ describe('左下角铃铛通知中心直达面板', () => {
     expect(panel.querySelector('.release-updates-tab')).not.toBeNull()
     expect(trigger.attributes('data-bell-priority')).toBe('P5')
 
-    // 切回「动态与通知」并测试未读消息快捷条
+    // 切回「消息动态」并测试未读消息快捷条
     const conversations = useConversations()
     conversations.state = {
       ...conversations.state,
@@ -177,7 +177,7 @@ describe('左下角铃铛通知中心直达面板', () => {
       ],
     }
     const notifyTab = [...panel.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((btn) =>
-      btn.textContent?.includes('动态与通知'),
+      btn.textContent?.includes('消息动态'),
     )!
     notifyTab.click()
     await flushPromises()

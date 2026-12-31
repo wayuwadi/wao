@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent } from 'vue'
+import { defineComponent, isProxy } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import {
   __resetOrcaHubForTest,
   formatBellCount,
+  getPendingReturnTargetForTest,
+  MANUAL_REFRESH_THROTTLE_MS,
   orcaShortcutLabel,
+  PANEL_OPEN_REFRESH_MIN_AGE_MS,
+  PENDING_RETURN_TTL_MS,
   resolveNotificationBellState,
   useOrcaHub,
 } from '@/composables/useOrcaHub'
@@ -305,6 +309,171 @@ describe('useOrcaHub 与 5 级互斥角标优先级', () => {
     )
     await flushPromises()
     expect(triggerNeedsYou).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
+  it('事件驱动秒级同步：面板开启 2.5s 防抖单飞、手动刷新节流、切回主窗定向刷新与 10 分钟 TTL 清理', async () => {
+    let resolveReturnRefresh!: (val: OrcaNeedsYouSnapshot) => void
+    const initialSnap = makeSnapshot({
+      items: [
+        {
+          ...makeSnapshot().items[0]!,
+          environment: 'Home-Win32G',
+          hostName: 'Home-Win32G',
+        },
+      ],
+    })
+    const getNeedsYouSnapshot = vi
+      .fn()
+      .mockResolvedValueOnce(initialSnap)
+      .mockResolvedValueOnce(initialSnap)
+      .mockImplementationOnce(
+        () =>
+          new Promise<OrcaNeedsYouSnapshot>((resolve) => {
+            resolveReturnRefresh = resolve
+          }),
+      )
+      .mockResolvedValue(makeSnapshot({ needsYouCount: 0, items: [] }))
+
+    const openBot = vi.fn().mockResolvedValue(true)
+    window.waoOrcaBridge = {
+      listBots: vi.fn(),
+      send: vi.fn(),
+      openBot,
+      getNeedsYouSnapshot,
+    }
+
+    const { wrapper, api } = mountConsumer()
+    await flushPromises()
+    expect(getNeedsYouSnapshot).toHaveBeenCalledTimes(1)
+    expect(isProxy(api.snapshot.value)).toBe(false)
+
+    // 2.5s 内打开面板复用缓存，不发多余请求
+    await vi.advanceTimersByTimeAsync(1_000)
+    await api.refreshOnPanelOpen()
+    expect(getNeedsYouSnapshot).toHaveBeenCalledTimes(1)
+
+    // 超过 2.5s 后打开面板触发单飞 forceRefresh + forceRemote（并发合并为 1 次）
+    await vi.advanceTimersByTimeAsync(PANEL_OPEN_REFRESH_MIN_AGE_MS + 100)
+    await Promise.all([api.refreshOnPanelOpen(), api.refreshOnPanelOpen()])
+    expect(getNeedsYouSnapshot).toHaveBeenCalledTimes(2)
+    expect(getNeedsYouSnapshot).toHaveBeenLastCalledWith({
+      forceRefresh: true,
+      forceRemote: true,
+      includeWorktrees: true,
+    })
+
+    // 点击去 Orca 处理登记普通内存单对象 pendingReturnTarget（非 Proxy）
+    const ok = await api.openBot({ botId: 'bot-dev', botItem: 12, environment: 'Home-Win32G' })
+    expect(ok).toBe(true)
+    const pending = getPendingReturnTargetForTest()
+    expect(pending).toMatchObject({
+      environment: 'Home-Win32G',
+      botId: 'bot-dev',
+      itemNumber: 12,
+    })
+    expect(isProxy(pending)).toBe(false)
+
+    // 切回 WAO 主窗（window focus）：立即定向单飞轻刷 targetEnv 并标示该卡片「同步中…」
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(getNeedsYouSnapshot).toHaveBeenCalledTimes(3)
+    expect(getNeedsYouSnapshot).toHaveBeenLastCalledWith({
+      forceRefresh: true,
+      forceRemote: true,
+      includeWorktrees: false,
+      targetEnv: 'Home-Win32G',
+    })
+    expect(api.isItemSyncing(initialSnap.items[0]!)).toBe(true)
+
+    // 回包确认离开 needs-you -> 平滑清零并自动清除 pendingReturnTarget
+    resolveReturnRefresh(makeSnapshot({ needsYouCount: 0, workingCount: 1, items: [] }))
+    await flushPromises()
+    expect(api.needsYouCount.value).toBe(0)
+    expect(api.isItemSyncing(initialSnap.items[0]!)).toBe(false)
+    expect(getPendingReturnTargetForTest()).toBeNull()
+
+    // 手动轻刷新 2.5s 防抖节流 + 「刚刚更新」提示
+    const firstManual = await api.manualRefresh()
+    expect(firstManual.refreshed).toBe(true)
+    expect(api.justUpdated.value).toBe(true)
+    expect(getNeedsYouSnapshot).toHaveBeenCalledTimes(4)
+
+    const throttledManual = await api.manualRefresh()
+    expect(throttledManual.refreshed).toBe(false)
+    expect(getNeedsYouSnapshot).toHaveBeenCalledTimes(4)
+
+    await vi.advanceTimersByTimeAsync(MANUAL_REFRESH_THROTTLE_MS + 100)
+    expect(api.justUpdated.value).toBe(false)
+    const nextManual = await api.manualRefresh()
+    expect(nextManual.refreshed).toBe(true)
+    expect(getNeedsYouSnapshot).toHaveBeenCalledTimes(5)
+
+    // 超过 10 分钟 TTL 的 pendingReturnTarget 切回时不触发定向强刷并自动清理
+    await api.openBot({ botId: 'bot-dev', botItem: 99, environment: 'Home-Win32G' })
+    expect(getPendingReturnTargetForTest()).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(PENDING_RETURN_TTL_MS + 1_000)
+    getNeedsYouSnapshot.mockClear()
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(getPendingReturnTargetForTest()).toBeNull()
+    expect(
+      getNeedsYouSnapshot.mock.calls.some(
+        (call) => Boolean(call[0]?.forceRefresh) || Boolean(call[0]?.targetEnv),
+      ),
+    ).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('openWorker 优先调用桥接 openWorker，旧桥接不支持时平滑回退 openBot', async () => {
+    const openBot = vi.fn().mockResolvedValue(true)
+    const openWorker = vi.fn().mockResolvedValue(true)
+    window.waoOrcaBridge = {
+      listBots: vi.fn(),
+      send: vi.fn(),
+      openBot,
+      openWorker,
+      getNeedsYouSnapshot: vi.fn().mockResolvedValue(makeSnapshot()),
+    }
+
+    const { wrapper, api } = mountConsumer()
+    await flushPromises()
+
+    expect(
+      await api.openWorker({
+        dispatchId: 'ctx_1',
+        chatId: 'chat_1',
+        worktree: 'pacu',
+        botId: 'bot-dev',
+        environment: 'Home-Win32G',
+      }),
+    ).toBe(true)
+    expect(openWorker).toHaveBeenCalledWith({
+      dispatchId: 'ctx_1',
+      chatId: 'chat_1',
+      worktree: 'pacu',
+      botId: 'bot-dev',
+      environment: 'Home-Win32G',
+    })
+    expect(openBot).not.toHaveBeenCalled()
+
+    // 移除 openWorker 模拟旧版桌面端桥接 -> 回退 openBot
+    delete window.waoOrcaBridge.openWorker
+    expect(
+      await api.openWorker({
+        dispatchId: 'ctx_2',
+        chatId: 'chat_2',
+        botId: 'bot-dev',
+        environment: 'local',
+      }),
+    ).toBe(true)
+    expect(openBot).toHaveBeenCalledWith({
+      botId: 'bot-dev',
+      chatId: 'chat_2',
+      environment: 'local',
+    })
 
     wrapper.unmount()
   })

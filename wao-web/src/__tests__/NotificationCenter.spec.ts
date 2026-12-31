@@ -11,6 +11,7 @@ import type { Task } from '@/types'
 import NotificationCenter from '@/components/notifications/NotificationCenter.vue'
 import type { NotificationCenterSnapshot } from '@/api/notificationCenter'
 import { __resetOrcaHubForTest, orcaShortcutLabel } from '@/composables/useOrcaHub'
+import { __resetRegiaPanoramaSignalForTest, useRegiaPanoramaSignal } from '@/utils/regiaDeck'
 import type { OrcaNeedsYouSnapshot } from '@/utils/desktopHost'
 
 const api = vi.hoisted(() => ({
@@ -105,6 +106,7 @@ async function mounted(props: Record<string, unknown> = {}) {
 describe('通知中心', () => {
   beforeEach(() => {
     __resetOrcaHubForTest()
+    __resetRegiaPanoramaSignalForTest()
     delete window.waoOrcaBridge
     api.fetch.mockReset().mockResolvedValue(sample)
     api.markRead.mockReset().mockResolvedValue('2026-08-28T10:01:00+08:00')
@@ -113,6 +115,7 @@ describe('通知中心', () => {
 
   afterEach(() => {
     __resetOrcaHubForTest()
+    __resetRegiaPanoramaSignalForTest()
     delete window.waoOrcaBridge
   })
 
@@ -310,21 +313,21 @@ describe('通知中心', () => {
 
     expect(wrapper.find('[data-testid="orca-hub-bucket"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('通知与动态')
-    expect(wrapper.text()).toContain('动态与通知')
-    expect(wrapper.text()).toContain('更新')
+    expect(wrapper.text()).toContain('消息动态')
+    expect(wrapper.text()).toContain('版本更新')
 
     const footerButtons = wrapper.findAll('.feed-footer button').map((b) => b.text())
     expect(footerButtons).toContain('AI 统计')
     expect(footerButtons).toContain('成员使用')
     expect(footerButtons).not.toContain('请求监控')
 
-    // 标为全部已读后降级到 P4（有更新轻点），切到「更新」Tab 后自动清除 P4 轻点回到 P5
+    // 标为全部已读后降级到 P4（有更新轻点），切到「版本更新」Tab 后自动清除 P4 轻点回到 P5
     await wrapper.find('.mark-all-btn').trigger('click')
     await flushPromises()
     expect(wrapper.get('.notification-trigger').attributes('data-bell-priority')).toBe('P4')
     expect(wrapper.find('[data-testid="bell-dot-p4"]').exists()).toBe(true)
 
-    const updatesTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('更新'))!
+    const updatesTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('版本更新'))!
     await updatesTab.trigger('click')
     await flushPromises()
     expect(wrapper.get('.notification-trigger').attributes('data-bell-priority')).toBe('P5')
@@ -332,7 +335,7 @@ describe('通知中心', () => {
     wrapper.unmount()
   })
 
-  it('桌面端桥接接入 5 级互斥角标：P1 待决暖琥珀置顶卡、P2 工作中蓝点、0 待决全空闲 1 行折叠展开', async () => {
+  it('桌面端 360px 决策中心：1 行摘要 + 待决主卡与同步中态 + 紧凑 Bot 4 行上限 + 全景监控 ↗ 穿透 + 底部分段 Tab', async () => {
     const now = Date.now()
     const openBot = vi.fn().mockResolvedValue(true)
     const p1Snapshot: OrcaNeedsYouSnapshot = {
@@ -341,19 +344,21 @@ describe('通知中心', () => {
       updatedAt: now,
       worktreesUpdatedAt: now,
       needsYouCount: 2,
-      workingCount: 1,
+      workingCount: 2,
       items: [
         {
           uid: 'u-1',
           number: 9,
           botId: 'bot-1',
           botName: 'WAO-研发负责人（24h）',
-          title: '确认 **通知中心** 合并方案',
+          environment: 'Home-Win32G',
+          hostName: 'Home-Win32G',
+          title: '确认 **决策中心** 合并方案',
           status: 'needs_you',
           lastEventId: 'e1',
           questionEventId: 'e1',
-          questionGist: '采用方案 A 智能置顶分桶',
-          questionText: '采用方案 A 智能置顶分桶',
+          questionGist: '采用方案 A 两层融合',
+          questionText: '采用方案 A 两层融合',
           decisions: [
             {
               question: '确认采用方案 A？',
@@ -381,8 +386,66 @@ describe('通知中心', () => {
           working: true,
           state: 'working',
           unread: true,
+          workerCount: 2,
+          hostName: 'Home-Win32G',
           lastSummary: '执行 `L3` 前端精雕',
           lastActivityAt: now - 10_000,
+        },
+        {
+          id: 'bot-2',
+          name: '设计经理-达芬奇',
+          agent: 'codex',
+          paused: false,
+          specialty: '设计',
+          needsYouCount: 0,
+          working: true,
+          state: 'working',
+          unread: false,
+          workerCount: 1,
+          lastSummary: '视觉验收 4 张 @2x 截图',
+          lastActivityAt: now - 20_000,
+        },
+        {
+          id: 'bot-3',
+          name: '产品经理-乔布斯',
+          agent: 'claude',
+          paused: false,
+          specialty: '产品',
+          needsYouCount: 0,
+          working: false,
+          state: 'idle',
+          unread: false,
+          workerCount: 0,
+          lastSummary: 'PRD 定稿',
+          lastActivityAt: now - 30_000,
+        },
+        {
+          id: 'bot-4',
+          name: '发布助手',
+          agent: 'codex',
+          paused: false,
+          specialty: '发布',
+          needsYouCount: 0,
+          working: false,
+          state: 'idle',
+          unread: false,
+          workerCount: 0,
+          lastSummary: '待命',
+          lastActivityAt: now - 40_000,
+        },
+        {
+          id: 'bot-5',
+          name: '第 5 个 Bot（超出 4 行）',
+          agent: 'codex',
+          paused: false,
+          specialty: '备份',
+          needsYouCount: 0,
+          working: false,
+          state: 'idle',
+          unread: false,
+          workerCount: 0,
+          lastSummary: '折叠进全景监控',
+          lastActivityAt: now - 50_000,
         },
       ],
     }
@@ -407,13 +470,31 @@ describe('通知中心', () => {
 
     await trigger.trigger('click')
     await flushPromises()
+
+    // 顶栏 1 行摘要 + 底部分段 3 标签
+    const summaryBar = wrapper.get('[data-testid="nc-summary-bar"]')
+    expect(summaryBar.text()).toContain('待决定 2')
+    expect(summaryBar.text()).toContain('工作中 2')
+    expect(summaryBar.text()).toContain('Worker 3')
+    expect(summaryBar.text()).toContain('全景监控 ↗')
+
+    const bottomTabs = wrapper.get('[data-testid="nc-bottom-tabs"]').findAll('[role="tab"]').map((t) => t.text())
+    expect(bottomTabs[0]).toContain('决策与 Bot')
+    expect(bottomTabs[1]).toContain('消息动态')
+    expect(bottomTabs[2]).toContain('版本更新')
+
+    // 待决卡片与选项去重
     expect(wrapper.find('[data-testid="orca-decision-card"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('确认 通知中心 合并方案')
-    // P2-3：已含「首推」不再重复拼接「· 推荐」，未含推荐字样才补「· 推荐」
+    expect(wrapper.text()).toContain('Home-Win32G')
+    expect(wrapper.text()).toContain('确认 决策中心 合并方案')
     const optionTexts = wrapper.findAll('.orca-option-chip').map((n) => n.text())
     expect(optionTexts).toEqual(['同意方案 A（首推）', '常规方案 B · 推荐'])
 
-    // P1-4：待决总数(2) > 已渲染卡片数(1) 时展示超额兜底入口并可点击唤起 triggerNeedsYou
+    // 紧凑 Bot 实时态最多展示 4 行，第 5 个走全景监控 ↗
+    expect(wrapper.findAll('[data-testid="orca-bot-row"]')).toHaveLength(4)
+    expect(wrapper.get('[data-testid="orca-bots-overflow-panorama"]').text()).toContain('还有 1 个 Bot')
+
+    // 超额待决兜底入口
     const overflowBtn = wrapper.get('[data-testid="orca-decision-overflow"]')
     expect(overflowBtn.text()).toContain('还有 1 条待决定 · 去 Orca 查看全部')
     await overflowBtn.trigger('click')
@@ -422,9 +503,9 @@ describe('通知中心', () => {
 
     await wrapper.get('.orca-primary-btn').trigger('click')
     await flushPromises()
-    expect(openBot).toHaveBeenCalledWith({ botId: 'bot-1', botItem: 9 })
+    expect(openBot).toHaveBeenCalledWith({ botId: 'bot-1', botItem: 9, environment: 'Home-Win32G' })
 
-    // 推送 P2：0 待决 + 1 Bot 工作中
+    // 推送 0 待决 + 工作中：待决区显示极净 1 行空态「当前暂无待决事项」
     window.dispatchEvent(
       new CustomEvent('wao-orca-needs-you-updated', {
         detail: {
@@ -437,38 +518,20 @@ describe('通知中心', () => {
     )
     await flushPromises()
     expect(trigger.attributes('data-bell-priority')).toBe('P2')
-    expect(trigger.attributes('title')).toBe('1 个 Orca Bot 正在执行')
-    expect(wrapper.find('[data-testid="bell-dot-p2"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="orca-decisions-empty"]').text()).toContain('当前暂无待决事项')
 
-    // 推送全空闲：自动收折为 1 行轻态条，点击可平滑展开 Bot 列表
-    window.dispatchEvent(
-      new CustomEvent('wao-orca-needs-you-updated', {
-        detail: {
-          ...p1Snapshot,
-          needsYouCount: 0,
-          workingCount: 0,
-          items: [],
-          bots: [{ ...p1Snapshot.bots[0]!, working: false, state: 'idle', unread: false, needsYouCount: 0 }],
-        },
-      }),
-    )
+    // 点击全景监控 ↗ 关闭抽屉并触发全景打开信号
+    const panoramaSignal = useRegiaPanoramaSignal()
+    const beforeSignal = panoramaSignal.value
+    await wrapper.get('[data-testid="nc-open-panorama"]').trigger('click')
     await flushPromises()
-    expect(trigger.attributes('data-bell-priority')).toBe('P3')
-    expect(wrapper.find('[data-testid="orca-idle-collapsed"]').exists()).toBe(true)
-    const toggleBtn = wrapper.get('[data-testid="orca-idle-toggle"]')
-    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
-    expect(toggleBtn.text()).toContain('Orca 空闲 · 全部已处理')
-
-    await toggleBtn.trigger('click')
-    await flushPromises()
-    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
-    await wrapper.get('#orca-idle-bot-drawer .orca-mini-btn').trigger('click')
-    expect(openBot).toHaveBeenCalledWith({ botId: 'bot-1' })
+    expect(panoramaSignal.value).toBe(beforeSignal + 1)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
 
     wrapper.unmount()
   })
 
-  it('0 系统未读但有未读会话消息时，铃铛与动态与通知 Tab 同步展示 P3 数字角标', async () => {
+  it('0 系统未读但有未读会话消息时，铃铛与消息动态 Tab 同步展示 P3 数字角标', async () => {
     api.fetch.mockResolvedValue({ ...sample, unreadCount: 0 })
     const { wrapper, pinia } = await mounted()
     const chats = useConversations(pinia)
@@ -486,12 +549,12 @@ describe('通知中心', () => {
 
     await trigger.trigger('click')
     await flushPromises()
-    const mainTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('动态与通知'))!
+    const mainTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('消息动态'))!
     expect(mainTab.get('.tab-count').text()).toBe('4')
     wrapper.unmount()
   })
 
-  it('窄窗折行样式核验：NotificationCenter 与 OrcaHubBucket 具备换行与防横向溢出规则', () => {
+  it('窄窗折行与 360px 轻面板样式核验：NotificationCenter 与 OrcaHubBucket 具备防横向溢出规则', () => {
     const ncSource = readFileSync(
       resolve(process.cwd(), 'src/components/notifications/NotificationCenter.vue'),
       'utf8',
@@ -500,12 +563,11 @@ describe('通知中心', () => {
       resolve(process.cwd(), 'src/components/notifications/OrcaHubBucket.vue'),
       'utf8',
     )
-    expect(ncSource).toMatch(/\.notification-panel\s*\{[\s\S]*width:\s*min\(420px,\s*calc\(100vw - 16px\)\)/)
+    expect(ncSource).toMatch(/\.notification-panel\s*\{[\s\S]*width:\s*min\(360px,\s*calc\(100vw - 16px\)\)/)
     expect(ncSource).toMatch(/\.feed-footer\s*\{[\s\S]*flex-wrap:\s*wrap/)
     expect(ncSource).toMatch(/@media \(max-width: 560px\)\s*\{\s*\.notification-panel\s*\{[\s\S]*width:\s*100%/)
 
-    expect(orcaSource).toMatch(/\.orca-hub-topbar\s*\{[\s\S]*flex-wrap:\s*wrap/)
-    expect(orcaSource).toMatch(/\.orca-bucket-head\s*\{[\s\S]*flex-wrap:\s*wrap/)
+    expect(orcaSource).toMatch(/\.orca-section-head\s*\{[\s\S]*flex-wrap:\s*wrap/)
     expect(orcaSource).toMatch(/\.orca-decision-top\s*\{[\s\S]*flex-wrap:\s*wrap/)
     expect(orcaSource).toMatch(/\.orca-bot-top\s*\{[\s\S]*flex-wrap:\s*wrap/)
     expect(orcaSource).toMatch(/\.orca-decision-title\s*\{[\s\S]*overflow-wrap:\s*anywhere/)

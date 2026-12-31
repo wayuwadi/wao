@@ -1,11 +1,13 @@
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import { isApplePlatform } from '@/utils/platform'
 import type {
   OrcaBotRuntime,
   OrcaNeedsYouItem,
   OrcaNeedsYouSnapshot,
+  OrcaNeedsYouSnapshotOptions,
   OrcaOpenBotRequest,
+  OrcaOpenWorkerRequest,
   OrcaPickerTipKind,
 } from '@/utils/desktopHost'
 
@@ -38,18 +40,39 @@ export interface OrcaTriggerResult {
   botItem?: number
 }
 
+export interface OrcaPendingReturnTarget {
+  environment?: string
+  botId?: string
+  itemNumber?: number
+  clickedAt: number
+}
+
 const DEBOUNCE_REFRESH_MS = 160
 const GLOBAL_SHORTCUT_DEDUPE_MS = 320
+export const PANEL_OPEN_REFRESH_MIN_AGE_MS = 2_500
+export const MANUAL_REFRESH_THROTTLE_MS = 2_500
+export const PENDING_RETURN_TTL_MS = 10 * 60_000
+const RETURN_FOCUS_DEDUPE_MS = 400
+const JUST_UPDATED_DISPLAY_MS = 2_400
 
 const bridgeProbeTick = ref(0)
-const snapshot = ref<OrcaNeedsYouSnapshot | null>(null)
+const snapshot = shallowRef<OrcaNeedsYouSnapshot | null>(null)
 const loading = ref(false)
 const error = ref('')
+const syncingItemKey = ref<string | null>(null)
+const justUpdated = ref(false)
+const lastRefreshedAt = ref(0)
 
+// 严格不进深层 reactive：仅存单对象普通内存引用，TTL 10 分钟
+let pendingReturnTarget: OrcaPendingReturnTarget | null = null
 let activeConsumers = 0
 let listenersAttached = false
 let inFlightRefresh: Promise<OrcaNeedsYouSnapshot | null> | null = null
+let inFlightForced = false
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
+let justUpdatedTimer: ReturnType<typeof setTimeout> | undefined
+let lastManualRefreshAt = 0
+let lastReturnTriggerAt = 0
 
 function hasOrcaBridge(): boolean {
   return (
@@ -63,6 +86,56 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true
   const tag = target.tagName
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+}
+
+function makeItemTargetKey(botId?: string, itemNumber?: number): string | null {
+  if (!botId || itemNumber === undefined || !Number.isFinite(itemNumber)) return null
+  return `${botId}:${itemNumber}`
+}
+
+function registerPendingReturn(target: Omit<OrcaPendingReturnTarget, 'clickedAt'>) {
+  if (!target.botId && target.itemNumber === undefined && !target.environment) return
+  pendingReturnTarget = {
+    ...(target.environment ? { environment: target.environment } : {}),
+    ...(target.botId ? { botId: target.botId } : {}),
+    ...(target.itemNumber !== undefined ? { itemNumber: target.itemNumber } : {}),
+    clickedAt: Date.now(),
+  }
+}
+
+function clearPendingReturn() {
+  pendingReturnTarget = null
+  syncingItemKey.value = null
+}
+
+function reconcilePendingReturn(next: OrcaNeedsYouSnapshot) {
+  if (!pendingReturnTarget) return
+  const now = Date.now()
+  if (now - pendingReturnTarget.clickedAt > PENDING_RETURN_TTL_MS) {
+    clearPendingReturn()
+    return
+  }
+  if (pendingReturnTarget.itemNumber !== undefined && pendingReturnTarget.botId) {
+    const stillPending = next.items.some(
+      (item) =>
+        item.botId === pendingReturnTarget?.botId &&
+        item.number === pendingReturnTarget?.itemNumber,
+    )
+    if (!stillPending || next.needsYouCount === 0) {
+      clearPendingReturn()
+    }
+  } else if (next.needsYouCount === 0) {
+    clearPendingReturn()
+  }
+}
+
+function pulseJustUpdated() {
+  justUpdated.value = true
+  clearTimeout(justUpdatedTimer)
+  justUpdatedTimer = setTimeout(() => {
+    justUpdatedTimer = undefined
+    justUpdated.value = false
+  }, JUST_UPDATED_DISPLAY_MS)
 }
 
 export function orcaShortcutLabel(isApple = isApplePlatform()): string {
@@ -161,22 +234,25 @@ export function formatOrcaRelativeTime(timestamp: number | null | undefined, now
 
 function applySnapshot(next: OrcaNeedsYouSnapshot | null | undefined) {
   if (!next || typeof next !== 'object') return
-  snapshot.value = {
+  const normalized: OrcaNeedsYouSnapshot = markRaw({
     installed: Boolean(next.installed),
     running: Boolean(next.running),
     updatedAt: Number(next.updatedAt) || Date.now(),
     worktreesUpdatedAt: Number(next.worktreesUpdatedAt) || 0,
     needsYouCount: Number(next.needsYouCount) || 0,
     workingCount: Number(next.workingCount) || 0,
-    items: Array.isArray(next.items) ? next.items : [],
-    bots: Array.isArray(next.bots) ? next.bots : [],
+    items: Array.isArray(next.items) ? markRaw([...next.items]) : markRaw([]),
+    bots: Array.isArray(next.bots) ? markRaw([...next.bots]) : markRaw([]),
     error: next.error,
-  }
+  })
+  snapshot.value = normalized
+  lastRefreshedAt.value = Date.now()
   if (!next.error) error.value = ''
+  reconcilePendingReturn(normalized)
 }
 
 async function refreshInternal(
-  options: { forceRefresh?: boolean; includeWorktrees?: boolean } = {},
+  options: OrcaNeedsYouSnapshotOptions = {},
 ): Promise<OrcaNeedsYouSnapshot | null> {
   bridgeProbeTick.value++
   const getSnapshot = typeof window !== 'undefined' ? window.waoOrcaBridge?.getNeedsYouSnapshot : undefined
@@ -185,13 +261,19 @@ async function refreshInternal(
     error.value = ''
     return null
   }
-  if (inFlightRefresh && !options.forceRefresh) return inFlightRefresh
+  const force = Boolean(options.forceRefresh)
+  if (inFlightRefresh && (!force || inFlightForced)) return inFlightRefresh
   loading.value = true
   error.value = ''
-  const run = getSnapshot({
-    forceRefresh: Boolean(options.forceRefresh),
+  const req: OrcaNeedsYouSnapshotOptions = {
+    forceRefresh: force,
     includeWorktrees: Boolean(options.includeWorktrees),
-  })
+  }
+  if (options.forceRemote) req.forceRemote = true
+  if (options.targetEnv) req.targetEnv = options.targetEnv
+
+  inFlightForced = force
+  const run = getSnapshot(req)
     .then((result) => {
       applySnapshot(result)
       return snapshot.value
@@ -202,10 +284,54 @@ async function refreshInternal(
     })
     .finally(() => {
       loading.value = false
-      if (inFlightRefresh === run) inFlightRefresh = null
+      if (inFlightRefresh === run) {
+        inFlightRefresh = null
+        inFlightForced = false
+      }
     })
   inFlightRefresh = run
   return run
+}
+
+/**
+ * 打开 🔔 决策中心时按需单飞刷新（2.5s 缓存年龄防抖）：
+ * 先以本地缓存 0ms 秒开；缓存年龄 > 2.5s 时触发强制远程单飞轻刷。
+ */
+async function refreshOnPanelOpenInternal(
+  options: { includeWorktrees?: boolean } = {},
+): Promise<OrcaNeedsYouSnapshot | null> {
+  if (!hasOrcaBridge()) return null
+  const now = Date.now()
+  const cacheAge = lastRefreshedAt.value > 0 ? now - lastRefreshedAt.value : Number.POSITIVE_INFINITY
+  if (snapshot.value && cacheAge <= PANEL_OPEN_REFRESH_MIN_AGE_MS) {
+    return snapshot.value
+  }
+  return refreshInternal({
+    forceRefresh: true,
+    forceRemote: true,
+    includeWorktrees: options.includeWorktrees ?? true,
+  })
+}
+
+/**
+ * 面板右上角手动轻刷新（2.5s 防抖节流），成功后轻示「刚刚更新」。
+ */
+async function manualRefreshInternal(): Promise<{ refreshed: boolean; snapshot: OrcaNeedsYouSnapshot | null }> {
+  if (!hasOrcaBridge()) return { refreshed: false, snapshot: null }
+  const now = Date.now()
+  if (lastManualRefreshAt > 0 && now - lastManualRefreshAt < MANUAL_REFRESH_THROTTLE_MS && snapshot.value) {
+    return { refreshed: false, snapshot: snapshot.value }
+  }
+  lastManualRefreshAt = now
+  const result = await refreshInternal({
+    forceRefresh: true,
+    forceRemote: true,
+    includeWorktrees: true,
+  })
+  if (result && !error.value) {
+    pulseJustUpdated()
+  }
+  return { refreshed: true, snapshot: result }
 }
 
 function scheduleDebouncedRefresh(includeWorktrees = false) {
@@ -228,6 +354,45 @@ function onOrcaUpdatedEvent(event: Event) {
   scheduleDebouncedRefresh(true)
 }
 
+function triggerPendingReturnRefresh() {
+  if (!pendingReturnTarget || !hasOrcaBridge()) return
+  const now = Date.now()
+  if (now - pendingReturnTarget.clickedAt > PENDING_RETURN_TTL_MS) {
+    clearPendingReturn()
+    return
+  }
+  if (now - lastReturnTriggerAt < RETURN_FOCUS_DEDUPE_MS) return
+  lastReturnTriggerAt = now
+
+  const target = pendingReturnTarget
+  const key = makeItemTargetKey(target.botId, target.itemNumber)
+  if (key) syncingItemKey.value = key
+
+  void refreshInternal({
+    forceRefresh: true,
+    forceRemote: true,
+    includeWorktrees: false,
+    ...(target.environment ? { targetEnv: target.environment } : {}),
+  }).finally(() => {
+    if (key && syncingItemKey.value === key) {
+      syncingItemKey.value = null
+    }
+    if (pendingReturnTarget === target && target.itemNumber === undefined) {
+      pendingReturnTarget = null
+    }
+  })
+}
+
+function onWindowFocusReturn() {
+  if (typeof document !== 'undefined' && document.hidden) return
+  triggerPendingReturnRefresh()
+}
+
+function onDocumentVisibilityReturn() {
+  if (typeof document === 'undefined' || document.hidden) return
+  triggerPendingReturnRefresh()
+}
+
 async function openBotInternal(
   request: OrcaOpenBotRequest | string,
   botItem?: number,
@@ -242,11 +407,47 @@ async function openBotInternal(
       : request
   error.value = ''
   try {
-    return await openBot(payload)
+    const ok = await openBot(payload)
+    if (ok && !payload.launchOnly) {
+      registerPendingReturn({
+        environment: payload.environment,
+        botId: payload.botId,
+        itemNumber: payload.botItem,
+      })
+    }
+    return ok
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '打开 Orca 失败'
     return false
   }
+}
+
+async function openWorkerInternal(request: OrcaOpenWorkerRequest): Promise<boolean> {
+  const bridge = typeof window !== 'undefined' ? window.waoOrcaBridge : undefined
+  if (!bridge) return false
+  error.value = ''
+  if (typeof bridge.openWorker === 'function') {
+    try {
+      const ok = await bridge.openWorker(request)
+      if (ok) {
+        registerPendingReturn({
+          environment: request.environment,
+          botId: request.botId,
+        })
+        return true
+      }
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : '打开 Worker 失败'
+    }
+  }
+  if (request.botId) {
+    return openBotInternal({
+      botId: request.botId,
+      ...(request.chatId ? { chatId: request.chatId } : {}),
+      ...(request.environment ? { environment: request.environment } : {}),
+    })
+  }
+  return false
 }
 
 async function triggerNeedsYouInternal(): Promise<OrcaTriggerResult | null> {
@@ -255,7 +456,14 @@ async function triggerNeedsYouInternal(): Promise<OrcaTriggerResult | null> {
   error.value = ''
   if (typeof bridge.triggerNeedsYou === 'function') {
     try {
-      return await bridge.triggerNeedsYou()
+      const result = await bridge.triggerNeedsYou()
+      if (result && (result.action === 'opened' || result.action === 'picker')) {
+        registerPendingReturn({
+          botId: result.botId,
+          itemNumber: result.botItem,
+        })
+      }
+      return result
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '唤起 Orca 待决定失败'
       return null
@@ -263,7 +471,11 @@ async function triggerNeedsYouInternal(): Promise<OrcaTriggerResult | null> {
   }
   const firstItem = snapshot.value?.items[0]
   if (firstItem && typeof bridge.openBot === 'function') {
-    const ok = await openBotInternal({ botId: firstItem.botId, botItem: firstItem.number })
+    const ok = await openBotInternal({
+      botId: firstItem.botId,
+      botItem: firstItem.number,
+      ...(firstItem.environment ? { environment: firstItem.environment } : {}),
+    })
     if (ok) {
       return {
         action: 'opened',
@@ -285,6 +497,11 @@ async function getItemDetailInternal(itemUid: string): Promise<Record<string, un
     error.value = cause instanceof Error ? cause.message : '读取 Orca 条目详情失败'
     return null
   }
+}
+
+function isItemSyncing(item: Pick<OrcaNeedsYouItem, 'botId' | 'number'>): boolean {
+  const key = makeItemTargetKey(item.botId, item.number)
+  return Boolean(key && syncingItemKey.value === key)
 }
 
 function isOrcaNeedsYouShortcut(event: KeyboardEvent): boolean {
@@ -321,6 +538,8 @@ function attachGlobalListeners() {
   window.addEventListener('wao-orca-needs-you-updated', onOrcaUpdatedEvent)
   window.addEventListener('wao-orca-updated', onOrcaUpdatedEvent)
   window.addEventListener('keydown', onOrcaShortcutKeydown)
+  window.addEventListener('focus', onWindowFocusReturn)
+  document.addEventListener('visibilitychange', onDocumentVisibilityReturn)
   poller.start(false)
 }
 
@@ -329,9 +548,13 @@ function detachGlobalListeners() {
   listenersAttached = false
   clearTimeout(debounceTimer)
   debounceTimer = undefined
+  clearTimeout(justUpdatedTimer)
+  justUpdatedTimer = undefined
   window.removeEventListener('wao-orca-needs-you-updated', onOrcaUpdatedEvent)
   window.removeEventListener('wao-orca-updated', onOrcaUpdatedEvent)
   window.removeEventListener('keydown', onOrcaShortcutKeydown)
+  window.removeEventListener('focus', onWindowFocusReturn)
+  document.removeEventListener('visibilitychange', onDocumentVisibilityReturn)
   poller.stop()
 }
 
@@ -363,13 +586,18 @@ const workingCount = computed(() => {
   return Math.max(0, snapshot.value.workingCount)
 })
 
+const activeWorkerCount = computed(() => {
+  if (!isDesktopBridgeAvailable.value || !snapshot.value?.running) return 0
+  return bots.value.reduce((acc, bot) => acc + Math.max(0, Number(bot.workerCount) || 0), 0)
+})
+
 const unreadBotsCount = computed(() =>
   bots.value.filter((bot) => bot.unread).length,
 )
 
 /**
  * 全局共享 Orca 状态中心 Composable（单数据源零重复请求）。
- * 统一接管 window.waoOrcaBridge 与 wao-orca-updated / wao-orca-needs-you-updated 事件监听与防抖刷新。
+ * 统一接管 window.waoOrcaBridge、事件驱动秒级同步（面板开启 2.5s 防抖 + 切回主窗定向单飞）与 180s 节能兜底。
  */
 export function useOrcaHub() {
   bridgeProbeTick.value++
@@ -398,15 +626,27 @@ export function useOrcaHub() {
     needsYouCount,
     needsYouItems,
     workingCount,
+    activeWorkerCount,
     bots,
     unreadBotsCount,
     loading,
     error,
+    syncingItemKey,
+    justUpdated,
+    lastRefreshedAt,
+    isItemSyncing,
     refresh: refreshInternal,
+    refreshOnPanelOpen: refreshOnPanelOpenInternal,
+    manualRefresh: manualRefreshInternal,
     openBot: openBotInternal,
+    openWorker: openWorkerInternal,
     triggerNeedsYou: triggerNeedsYouInternal,
     getItemDetail: getItemDetailInternal,
   }
+}
+
+export function getPendingReturnTargetForTest(): OrcaPendingReturnTarget | null {
+  return pendingReturnTarget
 }
 
 /** 仅用于 Vitest 隔离清理单例状态。 */
@@ -414,6 +654,13 @@ export function __resetOrcaHubForTest() {
   detachGlobalListeners()
   activeConsumers = 0
   inFlightRefresh = null
+  inFlightForced = false
+  pendingReturnTarget = null
+  syncingItemKey.value = null
+  justUpdated.value = false
+  lastRefreshedAt.value = 0
+  lastManualRefreshAt = 0
+  lastReturnTriggerAt = 0
   snapshot.value = null
   loading.value = false
   error.value = ''
