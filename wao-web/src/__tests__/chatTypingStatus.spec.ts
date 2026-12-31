@@ -57,9 +57,13 @@ vi.mock('@/api/conversationEvents', () => ({
   },
 }))
 
-vi.mock('@/api/weread', () => ({
-  fetchWeReadPeerReading: (...args: unknown[]) => mocks.fetchWeReadPeerReading(...(args as [])),
-}))
+vi.mock('@/api/weread', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/weread')>()
+  return {
+    ...actual,
+    fetchWeReadPeerReading: (...args: unknown[]) => mocks.fetchWeReadPeerReading(...(args as [])),
+  }
+})
 
 import { useSessionStore } from '@/stores/session'
 import { useConversations } from '@/stores/conversations'
