@@ -179,17 +179,20 @@ class OrcaModelPoolServiceTest {
         mvc.perform(get("/api/assistant/ask-models"))
                 .andExpect(status().isUnauthorized());
 
-        String body = mvc.perform(get("/api/assistant/ask-models"))
+        var first = mvc.perform(get("/api/assistant/ask-models"))
                 .andExpect(status().isOk())
-                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().exists("ETag"))
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.defaultSelection").value("auto"))
                 .andExpect(jsonPath("$.data.groups[0].agent").value("antigravity"))
-                .andReturn().getResponse().getContentAsString();
+                .andReturn();
+        assertThat(first.getResponse().getHeader("Cache-Control")).contains("private").contains("no-cache");
+        String body = first.getResponse().getContentAsString();
         assertThat(body).doesNotContain("TOP_SECRET_PAIRING_TOKEN").doesNotContain("orca://pair");
 
         mvc.perform(post("/api/assistant/ask-models/refresh"))
                 .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.data.healthy").value(true));
     }
 
