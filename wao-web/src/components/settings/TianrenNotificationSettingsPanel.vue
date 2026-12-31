@@ -9,6 +9,7 @@ import {
   type WorkdayRhythmEnergyNotification,
 } from '@/utils/workdayRhythm'
 import WorkdayNotificationRoutes from '@/components/workday/WorkdayNotificationRoutes.vue'
+import WaoButton from '@/components/ui/WaoButton.vue'
 const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const emit = defineEmits<{ 'dirty-change': [dirty: boolean] }>()
 
@@ -33,7 +34,7 @@ const status = computed(() =>
     : loading.value
       ? '正在读取通知设置…'
       : dirty.value
-        ? '通知设置尚未保存，本机草稿已保留'
+        ? '通知设置尚未保存'
         : loaded.value
           ? '已读取账号通知设置'
           : '通知设置尚未读取',
@@ -137,42 +138,86 @@ defineExpose({ confirmLeave, load, save, loading, loaded, saving, dirty, error, 
     class="tianren-settings"
     :class="{ embedded: props.embedded }"
   >
-    <h3 v-if="!props.embedded">天人一卦通知</h3>
+    <h3 v-if="!props.embedded" class="tianren-title">天人一卦通知</h3>
     <p v-if="loading" aria-busy="true"></p>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="error" role="alert" class="tianren-error">{{ error }}</p>
     <WorkdayNotificationRoutes v-if="loaded" v-model="draft" only-tianren :disabled="saving" />
     <div v-if="!props.embedded" class="actions">
-      <button type="button" :disabled="loading || saving" @click="load">
+      <WaoButton
+        class="tianren-reload-btn"
+        variant="ghost"
+        size="small"
+        :disabled="loading || saving"
+        @click="load"
+      >
         {{ loaded ? '重新读取' : '重试读取' }}
-      </button>
-      <button v-if="loaded" type="button" :disabled="!dirty || saving" @click="save">
+      </WaoButton>
+      <WaoButton
+        v-if="loaded"
+        variant="primary"
+        :loading="saving"
+        :disabled="!dirty || saving"
+        @click="save"
+      >
         {{ saving ? '保存中…' : '保存卦象通知' }}
-      </button>
-      <span role="status">{{ saved ? '已保存' : dirty ? '本机草稿已保留' : '' }}</span>
+      </WaoButton>
+      <span v-if="saved" class="tianren-saved" role="status">已保存</span>
     </div>
   </section>
 </template>
 <style scoped>
 .tianren-settings {
-  padding: 16px;
+  display: grid;
+  gap: var(--wao-space-2);
+  padding: var(--wao-space-3);
   border: 1px solid var(--wao-line);
-  border-radius: 12px;
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
+  color: var(--wao-text);
 }
 .tianren-settings.embedded {
   padding: 0;
   border: 0;
+  background: transparent;
+}
+.tianren-title {
+  margin: 0;
+  font-size: var(--wao-font-section);
+  font-weight: 600;
+  color: var(--wao-text);
+}
+.tianren-error {
+  margin: 0;
+  padding: var(--wao-space-2) var(--wao-space-3);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-danger-bg);
+  border: 1px solid var(--wao-danger-line);
+  color: var(--wao-danger-strong);
+  font-size: var(--wao-font-help);
+}
+.tianren-settings :deep(.auto-icon) {
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+}
+.tianren-settings :deep(.wao-switch-input:checked + .wao-switch-track) {
+  background: var(--wao-text-2);
+}
+.tianren-settings :deep(.wao-switch-input:checked + .wao-switch-track::after) {
+  background: var(--wao-bg-card);
 }
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 12px;
+  align-items: center;
+  gap: var(--wao-space-2);
+  padding-top: var(--wao-space-2);
+  border-top: 1px solid var(--wao-divider);
 }
-button {
-  padding: 6px 12px;
-  border: 1px solid var(--wao-line);
-  border-radius: 6px;
-  cursor: pointer;
+.tianren-reload-btn {
+  color: var(--wao-text-2);
+}
+.tianren-saved {
+  color: var(--wao-success-strong);
+  font-size: var(--wao-font-help);
 }
 </style>

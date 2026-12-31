@@ -282,9 +282,7 @@ onMounted(load)
         </AiSettingsToggleRow>
         <details>
           <summary>为什么占用量和已确认用量不同？</summary>
-          <p>
-            发送前会预留输入和最大输出所需的额度。模型返回用量后按实际消耗结算，超时或未返回用量时保留预占。重复查阅单词本已有的释义不调用模型。
-          </p>
+          <p>发送前预留额度，返回后按实际消耗结算；重复查词不调用模型。</p>
         </details>
       </section>
       <footer>
@@ -306,10 +304,11 @@ onMounted(load)
           :loading="loading"
           :saving="saving"
           :error="!!error || conflict"
-          hint="修改不会清零今日用量"
+          hint=""
         />
         <WaoButton
           v-if="dirty && !conflict"
+          class="policy-neutral-btn"
           variant="ghost"
           :disabled="pending"
           @click="resolve(false)"
@@ -382,6 +381,10 @@ footer,
   padding: 0 4px;
   min-height: 28px;
   font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+}
+.policy-neutral-btn {
+  color: var(--wao-text-2);
 }
 .amount {
   justify-content: flex-start;
@@ -402,11 +405,11 @@ progress {
   border: 0;
   border-radius: var(--wao-radius-nav);
   overflow: hidden;
-  background: var(--wao-primary-soft);
-  --fill: var(--wao-primary);
+  background: var(--wao-bg-sub-2);
+  --fill: var(--wao-text-2);
 }
 progress::-webkit-progress-bar {
-  background: var(--wao-primary-soft);
+  background: var(--wao-bg-sub-2);
 }
 progress::-webkit-progress-value {
   background: var(--fill);
@@ -422,7 +425,7 @@ progress.exhausted {
   margin: 9px 0 3px;
 }
 .metrics strong {
-  color: var(--wao-primary-text);
+  color: var(--wao-text);
   font-weight: 600;
 }
 .depleted,
@@ -495,10 +498,18 @@ input[type='number']:focus-visible {
 .columns :deep(.auto-description strong) {
   font-size: var(--wao-font-body);
 }
-.columns :deep(.auto-icon) {
-  background: var(--wao-primary-tint);
+.deepseek-policy :deep(.auto-icon) {
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
 }
-.paused :deep(.switch-track) {
+.deepseek-policy :deep(.wao-switch-input:checked + .wao-switch-track) {
+  background: var(--wao-text-2);
+}
+.deepseek-policy :deep(.wao-switch-input:checked + .wao-switch-track::after) {
+  background: var(--wao-bg-card);
+}
+.paused :deep(.switch-track),
+.paused :deep(.wao-switch-track) {
   opacity: 0.55;
 }
 .metric {
@@ -534,6 +545,7 @@ footer :deep(.footer-status) {
 .notice {
   padding: 14px;
   background: var(--wao-warning-bg);
+  border: 1px solid var(--wao-warning-line);
   border-radius: var(--wao-radius-nav);
   color: var(--wao-warning-strong);
   margin-bottom: 12px;
