@@ -314,7 +314,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
 <template>
   <div ref="scrollRoot" class="quadrant-view" @scroll.capture="rememberScroll" @click="dismissOnBlankClick">
     <div class="quadrant-toolbar">
-      <TaskOrderStatus :scope="orderScope" /><span v-if="customized">自定义筛选 · 任务可出现在多个象限</span>
+      <TaskOrderStatus :scope="orderScope" /><span v-if="customized">自定义筛选</span>
       <button v-if="doneCount && (!itemRefs || completionToggle)" :aria-expanded="showDone" @click="emit('update:showDone', !showDone)">{{ showDone ? '收起' : '展开' }}已完成 · {{ doneCount }}</button>
     </div>
     <div v-if="rules.error.value || labels.error" role="alert">{{ rules.error.value || labels.error }}<button @click="rules.retry(); labels.load()">重试</button></div><div class="quadrants" :class="{ expanded, inspecting: detail }">
@@ -403,7 +403,6 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
             <button type="button" class="quadrant-more" :aria-label="`更多任务操作：${task.title}`" aria-haspopup="menu" @click="openTaskMenu($event, task.id)"><i class="ri-more-line"></i></button>
           </article>
           <div v-if="!section.tasks.length" class="quadrant-empty">
-            <i class="ri-checkbox-circle-line"></i>
             <span>暂无{{ showDone ? '' : '未完成' }}任务</span>
           </div>
         </div>
@@ -461,8 +460,8 @@ button, select { font: inherit; color: var(--wao-text); }
 button { cursor: pointer; }
 button:disabled { opacity: .5; cursor: wait; }
 button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
-.quadrant-toolbar button, .quadrant-save button, .quadrant-empty button { border: 0; border-radius: 5px; background: transparent; padding: 5px 6px; color: var(--wao-text-weak); }
-.quadrant-toolbar button:hover, .quadrant-empty button:hover { background: var(--wao-bg-hover); color: var(--wao-primary-text); }
+.quadrant-toolbar button, .quadrant-save button, .quadrant-empty button { border: 0; border-radius: var(--wao-radius-control); background: transparent; padding: 5px 6px; color: var(--wao-text-3); }
+.quadrant-toolbar button:hover, .quadrant-empty button:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
 .quadrants { display: grid; flex: 1; min-height: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .quadrants.expanded { grid-template-rows: minmax(0, 1fr); }
 .quadrants.expanded:not(.inspecting) { grid-template-columns: minmax(0, 1fr); }
@@ -476,9 +475,9 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
   .quadrants.inspecting .quadrant { display: none; }
   .quadrant-detail { flex: 1; }
 }
-.quadrant { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--wao-line); border-radius: 9px; background: var(--wao-bg-card); overflow: hidden; transition: border-color .15s, box-shadow .15s, background-color .15s; }
-.quadrant.drop-target { border-color: var(--quadrant-color); box-shadow: inset 0 0 0 2px var(--quadrant-color); background: color-mix(in srgb, var(--quadrant-color) 7%, var(--wao-bg-card)); }
-.quadrant.cross-drop-target > header { background: color-mix(in srgb, var(--quadrant-color) 14%, var(--wao-bg-card)); }
+.quadrant { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); overflow: hidden; transition: border-color .15s, background-color .15s; }
+.quadrant.drop-target { border-color: var(--quadrant-color); outline: 1px solid var(--quadrant-color); outline-offset: -2px; background: color-mix(in srgb, var(--quadrant-color) 4%, var(--wao-bg-card)); }
+.quadrant.cross-drop-target > header { background: color-mix(in srgb, var(--quadrant-color) 7%, var(--wao-bg-card)); }
 .quadrant-drop-hint {
   display: flex;
   align-items: center;
@@ -488,7 +487,7 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
   padding: 6px 10px;
   border: 1px dashed var(--quadrant-color);
   border-radius: var(--wao-radius-control);
-  background: color-mix(in srgb, var(--quadrant-color) 11%, var(--wao-bg-card));
+  background: color-mix(in srgb, var(--quadrant-color) 8%, var(--wao-bg-card));
   color: var(--wao-text);
   font-size: var(--wao-font-help);
   font-weight: var(--wao-weight-heading);
@@ -498,13 +497,13 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
   color: var(--quadrant-color);
   font-size: var(--wao-font-body);
 }
-header { display: flex; align-items: center; gap: 7px; flex-shrink: 0; min-height: 44px; padding: 4px 12px; background: color-mix(in srgb, var(--quadrant-color) 5%, var(--wao-bg-card)); }
-.quadrant-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--quadrant-color); flex-shrink: 0; }
-h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--quadrant-color); }
-.quadrant-count { font-size: var(--wao-font-caption); color: var(--wao-text-3); }
+header { display: flex; align-items: center; gap: 8px; flex-shrink: 0; min-height: 42px; padding: 6px 12px; background: var(--wao-bg-card); border-bottom: 1px solid var(--wao-divider); }
+.quadrant-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--quadrant-color); flex-shrink: 0; }
+h2 { margin: 0; font-size: var(--wao-font-body); font-weight: var(--wao-weight-heading); color: var(--wao-text); }
+.quadrant-count { font-size: var(--wao-font-caption); font-variant-numeric: tabular-nums; color: var(--wao-text-3); padding: 1px 7px; border-radius: var(--wao-radius-pill); background: var(--wao-bg-sub-2); }
 .quadrant-actions { display: flex; gap: 2px; margin-left: auto; }
-.quadrant-actions button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--wao-text-3); font-size: var(--wao-font-card-title); }
-.quadrant-actions button:hover { background: var(--wao-bg-hover); color: var(--quadrant-color); }
+.quadrant-actions button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-3); font-size: var(--wao-font-card-title); }
+.quadrant-actions button:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
 .quadrant-list { container-type: inline-size; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px; scrollbar-width: thin; }
 .quadrant-task {
   --sub-step: 20px;
@@ -704,10 +703,26 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
     opacity: 1;
   }
 }
-.quadrant-meta { display: flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 52%; overflow: hidden; font-size: var(--wao-font-caption); line-height: 18px; color: var(--wao-text-3); }
+.quadrant-meta { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; max-width: 52%; overflow: hidden; font-size: var(--wao-font-caption); line-height: 18px; color: var(--wao-text-3); }
 .quadrant-meta :deep(.row-labels) { max-width: none; flex-shrink: 0; }
-.quadrant-meta :deep(.label-chip) { max-width: 72px; }
-.quadrant-task-body > .save-hint { max-width: 20%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--wao-font-help); color: var(--wao-primary-text); }
+.quadrant-meta :deep(.label-chip) {
+  max-width: 72px;
+  padding: 0 6px;
+  background: var(--wao-bg-sub-2);
+  border: 1px solid var(--wao-line);
+  color: var(--wao-text-2);
+}
+.quadrant-task-body > .save-hint {
+  max-width: 20%;
+  padding: 0 5px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-sub-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
 .quadrant-execution {
   white-space: nowrap;
   flex-shrink: 0;
@@ -724,8 +739,7 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .has-error .quadrant-save { flex-basis: 100%; flex-wrap: wrap; }
 .has-error .quadrant-save :deep(.hint) { white-space: normal; overflow-wrap: anywhere; }
 .quadrant-save button { color: var(--wao-danger-strong); font-size: var(--wao-font-body); }
-.quadrant-empty { margin:0; display: flex; min-height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; padding: 12px 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
-.quadrant-empty > i { color: color-mix(in srgb, var(--quadrant-color) 35%, var(--wao-bg-card)); font-size: 26px; }
+.quadrant-empty { margin: 0; display: flex; min-height: 100%; align-items: center; justify-content: center; box-sizing: border-box; padding: var(--wao-space-2) var(--wao-space-1); color: var(--wao-text-3); font-size: var(--wao-font-help); }
 @container (max-width: 620px) {
   .quadrant-meta:has(.row-labels) .quadrant-project,
   .quadrant-meta:has(.row-labels) .quadrant-execution { display: none; }
