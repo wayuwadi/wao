@@ -64,7 +64,8 @@ const climateLabel = computed(() =>
 )
 const slots = Array.from({ length: 18 }, (_, i) => ({
   left: `${(i * 47) % 100}%`,
-  animationDelay: `${-i * 0.23}s`,
+  top: `${10 + ((i * 29) % 74)}%`,
+  opacity: `${0.24 + (i % 4) * 0.08}`,
 }))
 let seen = new Set<string>(),
   seenKey = '',
@@ -239,12 +240,39 @@ watch(notificationSnapshot, (snapshot) => {
   )
     clear()
 })
+function isDocumentHidden() {
+  return (
+    typeof document !== 'undefined' &&
+    (document.visibilityState === 'hidden' || document.hidden)
+  )
+}
+function stopTimer() {
+  if (timer) {
+    clearInterval(timer)
+    timer = undefined
+  }
+}
+function syncTimer() {
+  if (!mounted || isDocumentHidden() || !active.value) {
+    stopTimer()
+    return
+  }
+  if (!timer) {
+    timer = setInterval(tick, 1000)
+  }
+}
 function visibility() {
-  hidden.value = document.hidden
-  if (!document.hidden && typeof document.hasFocus === 'function') {
+  hidden.value = isDocumentHidden()
+  if (hidden.value) {
+    stopTimer()
+    resetSchedule()
+    return
+  }
+  if (typeof document.hasFocus === 'function') {
     windowBlurred.value = !document.hasFocus()
   }
   resetSchedule()
+  syncTimer()
 }
 function onWindowBlur() {
   windowBlurred.value = true
@@ -259,7 +287,7 @@ function motion() {
 }
 onMounted(() => {
   mounted = true
-  hidden.value = document.hidden
+  hidden.value = isDocumentHidden()
   media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   motion()
   media?.addEventListener('change', motion)
@@ -275,20 +303,23 @@ onMounted(() => {
     })
     observer.observe(host.value)
   }
-  timer = setInterval(tick, 1000)
+  syncTimer()
 })
 onActivated(() => {
   active.value = true
   resetSchedule()
+  syncTimer()
 })
 onDeactivated(() => {
   generation++
   active.value = false
   clear()
+  stopTimer()
 })
 onBeforeUnmount(() => {
+  mounted = false
   generation++
-  if (timer) clearInterval(timer)
+  stopTimer()
   observer?.disconnect()
   media?.removeEventListener('change', motion)
   document.removeEventListener('visibilitychange', visibility)
@@ -393,7 +424,6 @@ onBeforeUnmount(() => {
   top: 45%;
   background: color-mix(in srgb, var(--wao-text-3) 17%, var(--wao-bg-card));
   opacity: 0.55;
-  animation: living-cloud 24s ease-in-out infinite alternate;
 }
 .weather-cloud:before,
 .weather-cloud:after {
@@ -415,13 +445,11 @@ onBeforeUnmount(() => {
   right: 3%;
   top: 25%;
   scale: 0.7;
-  animation-delay: -8s;
 }
 .cloud-three {
   right: 47%;
   top: 34%;
   scale: 0.5;
-  animation-delay: -15s;
 }
 [data-sky='sun'] .weather-cloud {
   opacity: 0.17;
@@ -440,20 +468,17 @@ onBeforeUnmount(() => {
 }
 .weather-drops i {
   position: absolute;
-  top: -12px;
-  height: 10px;
-  width: 1px;
+  height: 11px;
+  width: 1.5px;
   background: color-mix(in srgb, #6c9ac5 75%, var(--wao-text));
-  opacity: 0.32;
-  animation: living-rain 2.7s linear infinite;
+  transform: rotate(10deg);
 }
 [data-sky='snow'] .weather-drops i {
   width: 4px;
   height: 4px;
   border-radius: 50%;
   background: color-mix(in srgb, #bfd6ed 65%, var(--wao-text-3));
-  opacity: 0.65;
-  animation-duration: 8s;
+  transform: none;
 }
 .weather-fog {
   position: absolute;
@@ -470,24 +495,28 @@ onBeforeUnmount(() => {
 .weather-wind i {
   position: absolute;
   top: 20%;
+  left: 14%;
   height: 1px;
-  width: 45%;
+  width: 42%;
+  opacity: 0.42;
   background: linear-gradient(
     90deg,
     transparent,
     color-mix(in srgb, var(--wao-text-3) 40%, transparent),
     transparent
   );
-  animation: living-wind 4s ease-out infinite;
 }
 .weather-wind i:nth-child(2) {
   top: 50%;
+  left: 38%;
   width: 32%;
-  animation-delay: -1.5s;
+  opacity: 0.34;
 }
 .weather-wind i:nth-child(3) {
   top: 70%;
-  animation-delay: -2.5s;
+  left: 22%;
+  width: 36%;
+  opacity: 0.28;
 }
 .weather-umbrella {
   position: absolute;
@@ -552,32 +581,6 @@ onBeforeUnmount(() => {
   display: block;
   color: var(--wao-text-2);
 }
-.paused * {
-  animation-play-state: paused !important;
-}
-@keyframes living-cloud {
-  to {
-    translate: -30px 0;
-  }
-}
-@keyframes living-rain {
-  to {
-    translate: -35px 420px;
-  }
-}
-@keyframes living-wind {
-  0% {
-    translate: 70px 0;
-    opacity: 0;
-  }
-  50% {
-    opacity: 0.5;
-  }
-  100% {
-    translate: -100px 0;
-    opacity: 0;
-  }
-}
 @media (max-width: 600px) {
   .weather-umbrella {
     bottom: 96px;
@@ -589,14 +592,6 @@ onBeforeUnmount(() => {
   }
   .living-speech {
     font-size: 12px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  * {
-    animation: none !important;
-  }
-  .weather-drops i {
-    top: 40%;
   }
 }
 </style>
