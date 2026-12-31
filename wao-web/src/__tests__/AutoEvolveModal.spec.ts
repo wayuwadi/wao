@@ -1,13 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import AutoEvolveModal from '@/components/autoEvolve/AutoEvolveModal.vue'
 import { resetAutoEvolveStateForTest, useAutoEvolve } from '@/composables/useAutoEvolve'
 import * as api from '@/api/autoEvolve'
+import { ensureSelfRoom, send as sendConversationMessage } from '@/api/conversations'
+import { useDataStore } from '@/stores/data'
+
+const pushMock = vi.fn()
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: pushMock }),
+}))
 
 vi.mock('@/api/autoEvolve', () => ({
   fetchAutoEvolveCurrent: vi.fn(),
+  fetchAutoEvolveRuns: vi.fn(),
   startAutoEvolveRun: vi.fn(),
   stopAutoEvolveRun: vi.fn(),
+}))
+
+vi.mock('@/api/conversations', () => ({
+  ensureSelfRoom: vi.fn(),
+  send: vi.fn(),
 }))
 
 vi.mock('@/api/conversationEvents', () => ({
@@ -15,8 +29,13 @@ vi.mock('@/api/conversationEvents', () => ({
 }))
 
 describe('AutoEvolveModal', () => {
+  let pinia: ReturnType<typeof createPinia>
+
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
+    pinia = createPinia()
+    setActivePinia(pinia)
     resetAutoEvolveStateForTest()
   })
 
@@ -52,7 +71,7 @@ describe('AutoEvolveModal', () => {
 
     const ae = useAutoEvolve()
     const wrapper = mount(AutoEvolveModal, {
-      global: { stubs: { Teleport: true } },
+      global: { plugins: [pinia], stubs: { Teleport: true } },
     })
 
     ae.openModal()
@@ -122,7 +141,7 @@ describe('AutoEvolveModal', () => {
 
     const ae = useAutoEvolve()
     const wrapper = mount(AutoEvolveModal, {
-      global: { stubs: { Teleport: true } },
+      global: { plugins: [pinia], stubs: { Teleport: true } },
     })
 
     ae.openModal()
@@ -137,6 +156,124 @@ describe('AutoEvolveModal', () => {
 
     expect(api.stopAutoEvolveRun).toHaveBeenCalledWith('run-2')
     expect(wrapper.text()).toContain('正在安全收口')
+    wrapper.unmount()
+  })
+
+  it('shows quota countdown, adopts smart recommendation, reuses last config, and supports archive save-to-note + share-to-self-chat', async () => {
+    const futureWeeklyReset = Math.floor(Date.now() / 1000) + 12 * 3600 + 30 * 60
+    const recentRun: api.AutoEvolveRun = {
+      id: 'run-hist-1',
+      ownerMemberId: 'm1',
+      status: 'COMPLETED',
+      scope: 'pc',
+      focusPrompt: '打磨快捷键与复盘体验',
+      autoDecide: true,
+      stopAt: '2026-12-30T24:00:00+08:00',
+      maxRounds: 8,
+      currentRound: 5,
+      minQuotaPct: 20,
+      dispatchId: 'disp-h1',
+      stopReason: 'DEADLINE_REACHED',
+      deliveredPrs: [
+        { number: 441, title: 'polish(web): Wave 5C', url: 'https://github.com/wayuwadi/wao/pull/441', sha: 'ec2eecd9' },
+      ],
+      events: [{ at: '2026-12-30T23:30:00+08:00', stage: 'COMPLETED', summary: '按计划收口' }],
+      summaryMarkdown: '### WAO 自进化收口战报\n- 交付 #441',
+      startedAt: '2026-12-30T20:00:00+08:00',
+      endedAt: '2026-12-30T23:30:00+08:00',
+      updatedAt: '2026-12-30T23:30:00+08:00',
+      orcaOnline: true,
+      notice: null,
+    }
+
+    vi.mocked(api.fetchAutoEvolveCurrent).mockResolvedValue({
+      active: null,
+      recent: [recentRun],
+      quotaHint: {
+        agyWeeklyRemainPct: 62,
+        agyFiveHourRemainPct: 88,
+        codexRemainPct: 71,
+        agyWeeklyResetAt: futureWeeklyReset,
+        agyFiveHourResetAt: Math.floor(Date.now() / 1000) + 3 * 3600,
+        codexResetAt: Math.floor(Date.now() / 1000) + 48 * 3600,
+        recommendedMinQuotaPct: 10,
+        recommendReason: '临近刷新且余量充裕，可放宽至 10% 充分释放额度',
+      },
+      orcaOnline: true,
+    })
+    vi.mocked(api.fetchAutoEvolveRuns).mockResolvedValue([recentRun])
+    vi.mocked(api.startAutoEvolveRun).mockResolvedValue({
+      ...recentRun,
+      id: 'run-new',
+      status: 'RUNNING',
+      minQuotaPct: 10,
+    })
+    vi.mocked(ensureSelfRoom).mockResolvedValue('room-self-1')
+    vi.mocked(sendConversationMessage).mockResolvedValue({} as never)
+
+    const data = useDataStore()
+    const addNoteSpy = vi.spyOn(data, 'addNote').mockResolvedValue('note-ae-1')
+
+    const ae = useAutoEvolve()
+    const wrapper = mount(AutoEvolveModal, {
+      global: { plugins: [pinia], stubs: { Teleport: true } },
+    })
+
+    ae.openModal()
+    await flushPromises()
+
+    // 1. 额度刷新倒计时 + 推荐 10% + 沿用上次配置
+    expect(wrapper.find('[data-testid="ae-quota-countdown"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="ae-recommend-quota-btn"]').text()).toContain('推荐 10%')
+    expect(wrapper.get('[data-testid="ae-reuse-last-config-btn"]').text()).toContain('沿用上次配置')
+
+    // 点击沿用上次配置 -> 回填 scope=pc, maxRounds=8, minQuotaPct=20, focusPrompt
+    await wrapper.get('[data-testid="ae-reuse-last-config-btn"]').trigger('click')
+    // 再点击采纳推荐 10%
+    await wrapper.get('[data-testid="ae-recommend-quota-btn"]').trigger('click')
+
+    // 2. 切换「战报档案」并测试存小记与发到自我对话
+    await wrapper.get('[data-testid="ae-tab-archive"]').trigger('click')
+    await flushPromises()
+
+    expect(api.fetchAutoEvolveRuns).toHaveBeenCalledWith(20)
+    expect(wrapper.find('[data-testid="ae-archive-panel"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('#441')
+    expect(wrapper.text()).toContain('polish(web): Wave 5C')
+
+    await wrapper.get('[data-testid="ae-archive-save-note-btn"]').trigger('click')
+    await flushPromises()
+    expect(addNoteSpy).toHaveBeenCalledWith(
+      expect.stringContaining('#441 polish(web): Wave 5C'),
+      expect.stringContaining('自进化战报'),
+      undefined,
+      undefined,
+      ['自进化', '战报档案'],
+    )
+
+    await wrapper.get('[data-testid="ae-archive-share-chat-btn"]').trigger('click')
+    await flushPromises()
+    expect(ensureSelfRoom).toHaveBeenCalled()
+    expect(sendConversationMessage).toHaveBeenCalledWith(
+      'room-self-1',
+      expect.objectContaining({
+        body: expect.stringContaining('【WAO 自进化战报】'),
+      }),
+    )
+
+    // 3. 切回当前控制并启动，确认参数已生效
+    await wrapper.get('[data-testid="ae-tab-control"]').trigger('click')
+    await wrapper.get('[data-testid="ae-start-btn"]').trigger('click')
+    await flushPromises()
+    expect(api.startAutoEvolveRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'pc',
+        maxRounds: 8,
+        minQuotaPct: 10,
+        focusPrompt: '打磨快捷键与复盘体验',
+      }),
+    )
+
     wrapper.unmount()
   })
 })

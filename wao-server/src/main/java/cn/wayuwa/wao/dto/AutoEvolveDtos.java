@@ -3,14 +3,26 @@ package cn.wayuwa.wao.dto;
 import java.time.LocalDateTime;
 import java.util.List;
 
-/** WAO「自进化（Auto-Evolve）」冻结跨端契约（auto-evolve-v1）请求与响应 DTO。 */
+/** WAO「自进化（Auto-Evolve）」跨端契约（兼容 auto-evolve-v1 / v2）请求与响应 DTO。 */
 public final class AutoEvolveDtos {
     private AutoEvolveDtos() {}
 
     public record QuotaHintDto(
             Integer agyWeeklyRemainPct,
             Integer agyFiveHourRemainPct,
-            Integer codexRemainPct) {}
+            Integer codexRemainPct,
+            Long agyWeeklyResetAt,
+            Long agyFiveHourResetAt,
+            Long codexResetAt,
+            Integer recommendedMinQuotaPct,
+            String recommendReason) {
+        public QuotaHintDto(
+                Integer agyWeeklyRemainPct,
+                Integer agyFiveHourRemainPct,
+                Integer codexRemainPct) {
+            this(agyWeeklyRemainPct, agyFiveHourRemainPct, codexRemainPct, null, null, null, null, null);
+        }
+    }
 
     public record DeliveredPrDto(
             int number,

@@ -75,8 +75,14 @@ public class AutoEvolveService {
     public static final int MAX_DURATION_MINUTES = 720;
     public static final int DEFAULT_MIN_QUOTA_PCT = 15;
     public static final int MAX_FOCUS_PROMPT_CHARS = 500;
-    private static final int RECENT_LIMIT = 10;
+    private static final int RECENT_LIMIT = 20;
     private static final int MAX_EVENTS = 80;
+    private static final long RECOMMEND_WINDOW_SECONDS = 24L * 3600L;
+    private static final int RECOMMEND_LOW_FLOOR_PCT = 10;
+    private static final int RECOMMEND_HIGH_FLOOR_PCT = 20;
+    private static final String RECOMMEND_REASON_RELEASE = "临近刷新且余量充裕，可放宽至 10% 充分释放额度";
+    private static final String RECOMMEND_REASON_TIGHT = "当前周余量偏紧，建议保留 20% 白天保底";
+    private static final String RECOMMEND_REASON_DEFAULT = "当前额度状态平稳，建议沿用默认 15% 保护底线";
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
 
@@ -108,13 +114,24 @@ public class AutoEvolveService {
         boolean orcaOnline = relayService != null && relayService.hasOnlineNode(actor);
         QuotaHintDto quotaHint = readQuotaHint();
         SessionRow activeRow = mapper.findActiveByOwner(actor);
-        List<SessionRow> recentRows = mapper.listRecentByOwner(actor, RECENT_LIMIT);
+        List<SessionRow> recentRows = mapper.listRecentByOwner(actor, RECENT_LIMIT + 1);
         AutoEvolveRunDto active = activeRow == null ? null : toDto(activeRow, orcaOnline, null);
         List<AutoEvolveRunDto> recent = recentRows.stream()
                 .filter(row -> activeRow == null || !row.id().equals(activeRow.id()))
+                .limit(RECENT_LIMIT)
                 .map(row -> toDto(row, orcaOnline, null))
                 .toList();
         return new AutoEvolveCurrentResponse(active, recent, quotaHint, orcaOnline);
+    }
+
+    @Transactional(readOnly = true)
+    public List<AutoEvolveRunDto> listRuns(String actor, Integer limit) {
+        requireActor(actor);
+        int safeLimit = limit == null ? RECENT_LIMIT : Math.max(1, Math.min(RECENT_LIMIT, limit));
+        boolean orcaOnline = relayService != null && relayService.hasOnlineNode(actor);
+        return mapper.listRecentByOwner(actor, safeLimit).stream()
+                .map(row -> toDto(row, orcaOnline, null))
+                .toList();
     }
 
     @Transactional
@@ -337,6 +354,9 @@ public class AutoEvolveService {
         Integer agyWeekly = null;
         Integer agyFiveHour = null;
         Integer codexRemain = null;
+        Long agyWeeklyResetAt = null;
+        Long agyFiveHourResetAt = null;
+        Long codexResetAt = null;
 
         if (agyQuotaService != null) {
             try {
@@ -349,11 +369,24 @@ public class AutoEvolveService {
                             for (AgyQuotaBucketDto bucket : group.buckets()) {
                                 if (bucket == null || !Double.isFinite(bucket.remainingPercent())) continue;
                                 int pct = clampPct((int) Math.round(bucket.remainingPercent()));
+                                Long resetAt = (bucket.resetsAt() != null && bucket.resetsAt() > 0)
+                                        ? bucket.resetsAt()
+                                        : null;
                                 String win = bucket.window() == null ? "" : bucket.window().trim().toLowerCase(Locale.ROOT);
                                 if ("weekly".equals(win)) {
-                                    agyWeekly = agyWeekly == null ? pct : Math.min(agyWeekly, pct);
+                                    if (agyWeekly == null || pct < agyWeekly) {
+                                        agyWeekly = pct;
+                                        if (resetAt != null) agyWeeklyResetAt = resetAt;
+                                    } else if (agyWeeklyResetAt == null && resetAt != null) {
+                                        agyWeeklyResetAt = resetAt;
+                                    }
                                 } else if ("5h".equals(win)) {
-                                    agyFiveHour = agyFiveHour == null ? pct : Math.min(agyFiveHour, pct);
+                                    if (agyFiveHour == null || pct < agyFiveHour) {
+                                        agyFiveHour = pct;
+                                        if (resetAt != null) agyFiveHourResetAt = resetAt;
+                                    } else if (agyFiveHourResetAt == null && resetAt != null) {
+                                        agyFiveHourResetAt = resetAt;
+                                    }
                                 }
                             }
                         }
@@ -378,7 +411,15 @@ public class AutoEvolveService {
                                         && (window.windowDurationMinutes() == null
                                                 || window.windowDurationMinutes() == 10_080L)) {
                                     int remain = clampPct(100 - window.usedPercent());
-                                    codexRemain = codexRemain == null ? remain : Math.min(codexRemain, remain);
+                                    Long resetAt = (window.resetsAt() != null && window.resetsAt() > 0)
+                                            ? window.resetsAt()
+                                            : null;
+                                    if (codexRemain == null || remain < codexRemain) {
+                                        codexRemain = remain;
+                                        if (resetAt != null) codexResetAt = resetAt;
+                                    } else if (codexResetAt == null && resetAt != null) {
+                                        codexResetAt = resetAt;
+                                    }
                                 }
                             }
                         }
@@ -389,7 +430,52 @@ public class AutoEvolveService {
             }
         }
 
-        return new QuotaHintDto(agyWeekly, agyFiveHour, codexRemain);
+        return buildQuotaHintWithRecommendation(
+                agyWeekly,
+                agyFiveHour,
+                codexRemain,
+                agyWeeklyResetAt,
+                agyFiveHourResetAt,
+                codexResetAt,
+                Instant.now().getEpochSecond());
+    }
+
+    static QuotaHintDto buildQuotaHintWithRecommendation(
+            Integer agyWeekly,
+            Integer agyFiveHour,
+            Integer codexRemain,
+            Long agyWeeklyResetAt,
+            Long agyFiveHourResetAt,
+            Long codexResetAt,
+            long nowEpochSeconds) {
+        if (agyWeekly == null && agyFiveHour == null && codexRemain == null) {
+            return new QuotaHintDto(null, null, null, null, null, null, null, null);
+        }
+        Integer effectiveWeekly = agyWeekly != null ? agyWeekly : codexRemain;
+        Long effectiveWeeklyResetAt = agyWeekly != null ? agyWeeklyResetAt : codexResetAt;
+        int recommended = DEFAULT_MIN_QUOTA_PCT;
+        String reason = RECOMMEND_REASON_DEFAULT;
+        if (effectiveWeekly != null) {
+            if (effectiveWeekly <= 25) {
+                recommended = RECOMMEND_HIGH_FLOOR_PCT;
+                reason = RECOMMEND_REASON_TIGHT;
+            } else if (effectiveWeekly >= 40 && effectiveWeeklyResetAt != null) {
+                long remainSeconds = effectiveWeeklyResetAt - nowEpochSeconds;
+                if (remainSeconds > 0 && remainSeconds <= RECOMMEND_WINDOW_SECONDS) {
+                    recommended = RECOMMEND_LOW_FLOOR_PCT;
+                    reason = RECOMMEND_REASON_RELEASE;
+                }
+            }
+        }
+        return new QuotaHintDto(
+                agyWeekly,
+                agyFiveHour,
+                codexRemain,
+                agyWeeklyResetAt,
+                agyFiveHourResetAt,
+                codexResetAt,
+                recommended,
+                reason);
     }
 
     static boolean isQuotaBelowFloor(QuotaHintDto hint, int minQuotaPct) {

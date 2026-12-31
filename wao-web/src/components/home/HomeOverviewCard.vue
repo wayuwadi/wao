@@ -21,7 +21,7 @@ import { clearHomeSummaries, readHomeSummary, saveHomeSummary } from '@/utils/ho
 import { readAccessDenied } from '@/utils/readRecovery'
 import { useSessionStore } from '@/stores/session'
 import { useWeReadStore } from '@/stores/weread'
-import { useAutoEvolve } from '@/composables/useAutoEvolve'
+import { formatQuotaResetCountdown, useAutoEvolve } from '@/composables/useAutoEvolve'
 import { usePersonalRecap } from '@/composables/usePersonalRecap'
 
 const router = useRouter()
@@ -544,7 +544,7 @@ function onKey(event: KeyboardEvent) {
 }
 function resetTime(seconds: number | null, remaining?: number) {
   if (seconds === null) return remaining === 100 ? '满额待用' : '重置时间未知'
-  return `${new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false })} 重置`
+  return formatQuotaResetCountdown(seconds, now.value)
 }
 function onAgySynced() {
   void loadAgy()
@@ -685,7 +685,7 @@ onBeforeUnmount(() => {
         <p v-if="item.account.runnerNames.length">采集来源：{{ item.account.runnerNames.join('、') }} · 同账号取最新</p>
         <div v-for="(window, index) in item.windows" :key="index" class="quota-window">
           <span>{{ window.label }} · 剩余 {{ window.remaining }}% <small v-if="!window.current">（历史快照）</small></span>
-          <p>{{ resetTime(window.resetsAt) }}</p>
+          <p class="wao-tabular">{{ resetTime(window.resetsAt) }}</p>
         </div>
         <p>重置卡：{{ item.account.resetCredits ? `${item.account.resetCredits.availableCount} 张` : '官方尚未返回' }}{{ item.current ? '' : '（历史快照）' }}</p>
       </article>
@@ -726,7 +726,7 @@ onBeforeUnmount(() => {
         <p v-if="item.account.sources.length">采集来源：{{ item.account.sources.join('、') }} · 同账号取最新</p>
         <div v-for="(bucket, index) in item.buckets" :key="index" class="quota-window">
           <span>{{ bucket.label }} · 剩余 {{ bucket.remaining }}% <small v-if="!bucket.current">（历史快照）</small></span>
-          <p>{{ resetTime(bucket.resetsAt, bucket.remaining) }}</p>
+          <p class="wao-tabular">{{ resetTime(bucket.resetsAt, bucket.remaining) }}</p>
         </div>
       </article>
       <div class="ae-quota-bar">

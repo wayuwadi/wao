@@ -2,8 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AUTO_EVOLVE_GUARDRAILS,
   formatAutoEvolveEventStage,
+  formatAutoEvolveStatusLabel,
   formatAutoEvolveStopReason,
+  formatQuotaResetCountdown,
   formatRemainingShort,
+  formatRunArchiveMarkdown,
+  formatRunDuration,
+  formatRunShareSummary,
   resetAutoEvolveStateForTest,
   useAutoEvolve,
 } from '@/composables/useAutoEvolve'
@@ -11,6 +16,7 @@ import * as api from '@/api/autoEvolve'
 
 vi.mock('@/api/autoEvolve', () => ({
   fetchAutoEvolveCurrent: vi.fn(),
+  fetchAutoEvolveRuns: vi.fn(),
   startAutoEvolveRun: vi.fn(),
   stopAutoEvolveRun: vi.fn(),
 }))
@@ -22,6 +28,7 @@ vi.mock('@/api/conversationEvents', () => ({
 describe('useAutoEvolve', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
     resetAutoEvolveStateForTest()
   })
 
@@ -104,5 +111,77 @@ describe('useAutoEvolve', () => {
     expect(stopped?.status).toBe('STOPPED')
     expect(ae.isActive.value).toBe(false)
     expect(ae.recentRuns.value[0]?.id).toBe('run-1')
+  })
+
+  it('formats quota reset countdown, run duration, archive markdown/share summary, and loads archive + lastReusableConfig', async () => {
+    const baseMs = Date.parse('2026-12-31T08:26:00+08:00')
+    const tonightResetSec = Math.floor(Date.parse('2026-12-31T22:21:00+08:00') / 1000)
+    expect(formatQuotaResetCountdown(tonightResetSec, baseMs)).toBe('今晚 22:21 刷新 · 剩 13h 55m')
+    expect(formatQuotaResetCountdown(Math.floor((baseMs - 1000) / 1000), baseMs)).toBe('即将刷新')
+    expect(formatQuotaResetCountdown(null, baseMs)).toBe('')
+
+    expect(formatRunDuration('2026-12-30T20:00:00+08:00', '2026-12-30T21:24:00+08:00')).toBe('1h 24m')
+    expect(formatAutoEvolveStatusLabel('COMPLETED')).toBe('已完成')
+    expect(formatAutoEvolveStatusLabel('STOPPED')).toBe('已停止')
+
+    const archivedRun: api.AutoEvolveRun = {
+      id: 'run-archive-1',
+      ownerMemberId: 'm1',
+      status: 'COMPLETED',
+      scope: 'polish',
+      focusPrompt: '清零 P1 视觉细节',
+      autoDecide: true,
+      stopAt: '2026-12-30T22:00:00+08:00',
+      maxRounds: 8,
+      currentRound: 4,
+      minQuotaPct: 10,
+      dispatchId: 'disp-arch',
+      stopReason: 'DEADLINE_REACHED',
+      deliveredPrs: [
+        { number: 441, title: 'polish(web): Wave 5C', url: 'https://github.com/wayuwadi/wao/pull/441', sha: 'ec2eecd9' },
+      ],
+      events: [{ at: '2026-12-30T21:30:00+08:00', stage: 'COMPLETED', summary: '按计划收口' }],
+      summaryMarkdown: '### WAO 自进化收口战报\n- 交付 1 PR',
+      startedAt: '2026-12-30T20:00:00+08:00',
+      endedAt: '2026-12-30T21:30:00+08:00',
+      updatedAt: '2026-12-30T21:30:00+08:00',
+      orcaOnline: true,
+      notice: null,
+    }
+
+    expect(formatRunArchiveMarkdown(archivedRun)).toContain('#441 polish(web): Wave 5C')
+    expect(formatRunShareSummary(archivedRun)).toContain('【WAO 自进化战报】已完成')
+
+    vi.mocked(api.fetchAutoEvolveCurrent).mockResolvedValue({
+      active: null,
+      recent: [archivedRun],
+      quotaHint: {
+        agyWeeklyRemainPct: 62,
+        agyFiveHourRemainPct: 88,
+        codexRemainPct: 70,
+        agyWeeklyResetAt: tonightResetSec,
+        recommendedMinQuotaPct: 10,
+        recommendReason: '临近刷新且余量充裕，可放宽至 10% 充分释放额度',
+      },
+      orcaOnline: true,
+    })
+    vi.mocked(api.fetchAutoEvolveRuns).mockResolvedValue([archivedRun])
+
+    const ae = useAutoEvolve()
+    await ae.refresh()
+    expect(ae.lastReusableConfig.value).toEqual({
+      scope: 'polish',
+      durationMinutes: 120,
+      maxRounds: 8,
+      minQuotaPct: 10,
+      focusPrompt: '清零 P1 视觉细节',
+      autoDecide: true,
+      source: 'recent',
+    })
+
+    const runs = await ae.loadArchive(20)
+    expect(api.fetchAutoEvolveRuns).toHaveBeenCalledWith(20)
+    expect(runs).toHaveLength(1)
+    expect(ae.archiveRuns.value[0]?.id).toBe('run-archive-1')
   })
 })
