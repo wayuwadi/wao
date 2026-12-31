@@ -32,7 +32,7 @@ const okTime = computed(() => (props.savedAt ? clockTime(props.savedAt) : ''))
 <template>
   <span class="save-feedback" role="status" aria-live="polite" aria-atomic="true">
     <span v-if="saving" class="hint">
-      <i class="ri-loader-4-line spin" aria-hidden="true"></i>保存中…
+      <i class="ri-time-line" aria-hidden="true"></i>保存中…
     </span>
     <span v-else-if="failed" class="hint bad" :title="savedAt ? `上次保存成功于 ${absoluteTime(savedAt)}` : ''">
       <i class="ri-error-warning-line" aria-hidden="true"></i>{{ errorMessage || '保存尚未确认，内容已留在本机' }}
@@ -68,16 +68,5 @@ const okTime = computed(() => (props.savedAt ? clockTime(props.savedAt) : ''))
 .hint i {
   flex-shrink: 0;
   font-size: var(--wao-font-body);
-}
-.spin {
-  animation: waoSpin 0.9s linear infinite;
-}
-@keyframes waoSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .spin { animation: none; }
 }
 </style>
