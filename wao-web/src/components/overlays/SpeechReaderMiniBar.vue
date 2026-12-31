@@ -443,11 +443,10 @@ onMounted(() => {
   gap: 10px;
   padding: 8px 12px;
   border-radius: var(--wao-radius-pill);
-  border: 1px solid var(--wao-speech-border);
-  background: var(--wao-speech-bg);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-card);
   color: var(--wao-text);
-  box-shadow: var(--wao-speech-shadow);
-  backdrop-filter: blur(12px);
+  box-shadow: var(--wao-shadow-card-hover);
   overflow: hidden;
 }
 

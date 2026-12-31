@@ -205,11 +205,9 @@ onBeforeUnmount(() => {
   max-width: 100%;
   padding: 5px 8px 5px 12px;
   border-radius: var(--wao-radius-pill);
-  border: 1px solid var(--wao-ritual-border);
-  background: var(--wao-ritual-bg);
-  box-shadow: var(--wao-ritual-shadow);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-card-hover);
   color: var(--wao-text);
   font-size: var(--wao-font-help);
   line-height: 1.4;
