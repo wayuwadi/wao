@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import { recordOffline, recordReady, type Room } from '@/api/conversations'
 import { toast } from '@/composables/toast'
 import { useSessionStore } from './session'
@@ -152,7 +152,21 @@ export const useReadyStatus = defineStore('ready-status', () => {
   const inbox = useConversations()
   const outbox = useConversationOutbox()
   const readyReminders = ref(new Map<string, string>())
+  const reminderTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const readyKey = (room: Room) => JSON.stringify([room.id, room.joinedSeq])
+  function clearReminderTimer(key: string) {
+    const existing = reminderTimers.get(key)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      reminderTimers.delete(key)
+    }
+  }
+  function clearAllReminderTimers() {
+    for (const timer of reminderTimers.values()) {
+      clearTimeout(timer)
+    }
+    reminderTimers.clear()
+  }
   const recording = ref(new Set<string>())
   const confirmed = ref(new Map<string, number>())
   const recordingOffline = ref(new Set<string>())
@@ -286,15 +300,21 @@ export const useReadyStatus = defineStore('ready-status', () => {
     const nonce = crypto.randomUUID()
     readyReminders.value.set(key, nonce)
     outbox.enqueue(room, { nonce, body }, undefined, 'send')
-    setTimeout(() => {
+    clearReminderTimer(key)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    timer = setTimeout(() => {
+      if (reminderTimers.get(key) === timer) reminderTimers.delete(key)
+      timer = null
       if (readyReminders.value.get(key) === nonce) readyReminders.value.delete(key)
     }, readyReminderCooldownMs)
+    reminderTimers.set(key, timer)
   }
 
   watch(
     [() => session.account?.accountId, () => session.userId, () => session.recoveryRequired],
     () => {
       generation++
+      clearAllReminderTimers()
       readyReminders.value.clear()
       recording.value.clear()
       confirmed.value.clear()
@@ -303,6 +323,9 @@ export const useReadyStatus = defineStore('ready-status', () => {
     },
     { flush: 'sync' },
   )
+  if (getCurrentScope()) {
+    onScopeDispose(clearAllReminderTimers)
+  }
   return {
     readyReminderStatus,
     remindReady,

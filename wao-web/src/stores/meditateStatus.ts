@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import { recordMeditate, type MeditateCheckInResult, type Room } from '@/api/conversations'
 import { toast } from '@/composables/toast'
 import { useSessionStore } from './session'
@@ -91,7 +91,21 @@ export const useMeditateStatus = defineStore('meditate-status', () => {
   const outbox = useConversationOutbox()
 
   const meditateReminders = ref(new Map<string, string>())
+  const reminderTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const meditateKey = (room: Room) => JSON.stringify([room.id, room.joinedSeq])
+  function clearReminderTimer(key: string) {
+    const existing = reminderTimers.get(key)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      reminderTimers.delete(key)
+    }
+  }
+  function clearAllReminderTimers() {
+    for (const timer of reminderTimers.values()) {
+      clearTimeout(timer)
+    }
+    reminderTimers.clear()
+  }
   const recording = ref(new Set<string>())
   const confirmed = ref(new Map<string, ConfirmedMeditate>())
   const lastGlobalMeditateAt = ref(0)
@@ -210,15 +224,21 @@ export const useMeditateStatus = defineStore('meditate-status', () => {
     const nonce = crypto.randomUUID()
     meditateReminders.value.set(key, nonce)
     outbox.enqueue(room, { nonce, body, richBody }, undefined, 'send')
-    setTimeout(() => {
+    clearReminderTimer(key)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    timer = setTimeout(() => {
+      if (reminderTimers.get(key) === timer) reminderTimers.delete(key)
+      timer = null
       if (meditateReminders.value.get(key) === nonce) meditateReminders.value.delete(key)
     }, meditateReminderCooldownMs)
+    reminderTimers.set(key, timer)
   }
 
   watch(
     [() => session.account?.accountId, () => session.userId, () => session.recoveryRequired],
     () => {
       generation++
+      clearAllReminderTimers()
       meditateReminders.value.clear()
       recording.value.clear()
       confirmed.value.clear()
@@ -226,6 +246,9 @@ export const useMeditateStatus = defineStore('meditate-status', () => {
     },
     { flush: 'sync' },
   )
+  if (getCurrentScope()) {
+    onScopeDispose(clearAllReminderTimers)
+  }
 
   return {
     meditateReminderStatus,

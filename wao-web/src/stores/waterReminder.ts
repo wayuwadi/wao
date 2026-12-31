@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import { recordWater, type Room } from '@/api/conversations'
 import { useSessionStore } from './session'
 import { useConversations } from './conversations'
@@ -78,7 +78,21 @@ export const useWaterReminder = defineStore('water-reminder', () => {
   const outbox = useConversationOutbox()
   // 私聊和导航浮窗共享防连点状态，关闭浮窗后仍保留本次发送的回执。
   const waterReminders = ref(new Map<string, string>())
+  const reminderTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const waterKey = (room: Room) => JSON.stringify([room.id, room.joinedSeq])
+  function clearReminderTimer(key: string) {
+    const existing = reminderTimers.get(key)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      reminderTimers.delete(key)
+    }
+  }
+  function clearAllReminderTimers() {
+    for (const timer of reminderTimers.values()) {
+      clearTimeout(timer)
+    }
+    reminderTimers.clear()
+  }
   // Keep the request tied to its original private room even if the view is closed.
   const recording = ref(new Set<string>())
   const confirmed = ref(new Map<string, number>())
@@ -135,15 +149,30 @@ export const useWaterReminder = defineStore('water-reminder', () => {
     const nonce = crypto.randomUUID()
     waterReminders.value.set(key, nonce)
     outbox.enqueue(room, { nonce, body, richBody }, undefined, 'send')
-    setTimeout(() => {
+    clearReminderTimer(key)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    timer = setTimeout(() => {
+      if (reminderTimers.get(key) === timer) reminderTimers.delete(key)
+      timer = null
       if (waterReminders.value.get(key) === nonce) waterReminders.value.delete(key)
     }, 10_000)
+    reminderTimers.set(key, timer)
   }
 
   watch(
     [() => session.account?.accountId, () => session.userId, () => session.recoveryRequired],
-    () => { generation++; waterReminders.value.clear(); recording.value.clear(); confirmed.value.clear(); lastGlobalDrinkAt.value = 0 },
+    () => {
+      generation++
+      clearAllReminderTimers()
+      waterReminders.value.clear()
+      recording.value.clear()
+      confirmed.value.clear()
+      lastGlobalDrinkAt.value = 0
+    },
     { flush: 'sync' },
   )
+  if (getCurrentScope()) {
+    onScopeDispose(clearAllReminderTimers)
+  }
   return { waterReminderStatus, remindWater, isRecording, lastDrink, lastGlobalDrinkAt, drink }
 })
