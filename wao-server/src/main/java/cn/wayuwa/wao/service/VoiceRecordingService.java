@@ -671,10 +671,12 @@ public class VoiceRecordingService {
             return folder.getId();
         }
         List<KbFolderEntity> folders = kbFolderMapper.selectList(new LambdaQueryWrapper<KbFolderEntity>()
+                .select(KbFolderEntity::getId)
                 .eq(KbFolderEntity::getKbId, kbId)
                 .isNull(KbFolderEntity::getDeletedAt)
-                .orderByAsc(KbFolderEntity::getOrd));
-        if (folders.isEmpty()) {
+                .orderByAsc(KbFolderEntity::getOrd)
+                .last("LIMIT 1"));
+        if (folders == null || folders.isEmpty()) {
             throw new BadRequestException("目标知识库暂无可用目录，请先创建文件夹");
         }
         return folders.get(0).getId();
