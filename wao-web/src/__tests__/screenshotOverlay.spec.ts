@@ -771,4 +771,70 @@ describe('ScreenshotOverlay and useScreenshotCapture', () => {
       wrapper.unmount()
     }
   })
+
+  it('工具栏展示 4 组 3 隔线、方案 A 进阶 4 键短签、重绘图标与 80ms 自绘 Tooltip（无原生 title）', async () => {
+    vi.useFakeTimers()
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    const bridge: DesktopOverlayBridge = {
+      getSession: async () => ({
+        sessionId: 'toolbar-v2', displayIndex: 0, targetMode: 'free', x: 0, y: 0,
+        width: 1280, height: 800, pixelWidth: 1280, pixelHeight: 800, scale: 1,
+        cursorX: 240, cursorY: 180, isCursorDisplay: true,
+        windows: [{ x: 100, y: 80, width: 640, height: 420, owner: 'WAO' }],
+        imageUrl: '/sample.png', permissions: { screen: true, accessibility: true, platform: 'macos' },
+      }),
+      region: vi.fn(async () => new ArrayBuffer(0)),
+      finish: vi.fn(), hitElement: vi.fn(async () => null), copyText: vi.fn(), ocr: vi.fn(), cancel: vi.fn(), openPermissionSettings: vi.fn(),
+    }
+    const wrapper = mount(ScreenshotOverlay, { attachTo: document.body, props: { mode: 'desktop', desktopBridge: bridge } })
+    try {
+      await flushPromises()
+      const canvas = wrapper.get('.wao-shot-canvas').element
+      canvas.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 120, clientY: 120 }))
+      canvas.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 520, clientY: 400 }))
+      canvas.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0, clientX: 520, clientY: 400 }))
+      await flushPromises()
+
+      // 4 组 3 隔线（主工具栏行内恰好 3 条分隔线）
+      const mainRow = wrapper.get('.wao-shot-bar-row')
+      expect(mainRow.findAll('.wao-shot-sep')).toHaveLength(3)
+
+      // 方案 A：仅进阶 4 键配极轻 2 字短签（贴图 / 提字 / 长屏 / 录屏），且基础标注保持纯图标
+      const advLabels = mainRow.findAll('.wao-shot-adv-label').map(el => el.text())
+      expect(advLabels).toEqual(['贴图', '提字', '长屏', '录屏'])
+
+      // 低频「直线」默认折入更多菜单，快捷键 I 仍可激活直线工具
+      expect(mainRow.find('button[aria-label="直线"]').exists()).toBe(false)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', cancelable: true }))
+      await flushPromises()
+      await mainRow.get('button[aria-label="更多操作"]').trigger('click')
+      await flushPromises()
+      expect(document.body.querySelector('.shot-extra')?.textContent).toContain('直线')
+      await mainRow.get('button[aria-label="更多操作"]').trigger('click')
+      await flushPromises()
+
+      // 去除原生 title，使用 80ms 自绘 Tooltip
+      const scrollBtn = mainRow.get('button[aria-label="长屏截图"]')
+      expect(scrollBtn.attributes('title')).toBeUndefined()
+      await scrollBtn.trigger('pointerenter')
+      expect(wrapper.find('.wao-shot-fast-tip').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(80)
+      const tip = wrapper.get('.wao-shot-fast-tip')
+      expect(tip.text()).toContain('长屏截图')
+      expect(tip.text()).toContain('L')
+      await scrollBtn.trigger('pointerleave')
+      expect(wrapper.find('.wao-shot-fast-tip').exists()).toBe(false)
+
+      // 窄屏 compact 下短签优雅收起不溢出
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 })
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      expect(wrapper.findAll('.wao-shot-adv-label')).toHaveLength(0)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origWidth })
+      vi.useRealTimers()
+      wrapper.unmount()
+    }
+  })
 })

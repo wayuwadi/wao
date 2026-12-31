@@ -104,19 +104,24 @@ const TOOLS: Array<{ id: AnnotationTool; label: string }> = [
   { id: 'select', label: '选区/调整' },
   { id: 'rect', label: '矩形' },
   { id: 'ellipse', label: '椭圆' },
-  { id: 'line', label: '直线' },
   { id: 'arrow', label: '箭头' },
   { id: 'brush', label: '画笔' },
+  { id: 'marker', label: '荧光笔' },
   { id: 'text', label: '文字' },
   { id: 'step', label: '序号' },
   { id: 'mosaic', label: '马赛克' },
   { id: 'blur', label: '模糊' },
-  { id: 'marker', label: '荧光笔' },
+  { id: 'line', label: '直线' },
   { id: 'zoom', label: '局部放大' },
   { id: 'polyline', label: '折线' },
   { id: 'erase', label: '橡皮擦' },
   { id: 'cover', label: '实色遮挡' },
 ]
+
+const MASK_TOOLS = new Set<AnnotationTool>(['mosaic', 'blur'])
+const TOOL_COMMANDS: Partial<Record<AnnotationTool, Command>> = Object.fromEntries(
+  (Object.entries(tools) as Array<[Command, AnnotationTool]>).map(([cmd, tool]) => [tool, cmd]),
+)
 
 const region = ref<InstanceType<typeof RegionCapture>>()
 const regionMode = ref<'gif' | 'scroll' | null>(null)
@@ -128,15 +133,59 @@ function resizeBar() {
   barViewport.width = window.innerWidth
   barViewport.height = window.innerHeight
   moreOpen.value = false
+  hideFastTip()
 }
 const compact = computed(() => barViewport.width < 850)
 const narrow = computed(() => barViewport.width < 550)
+const showAdvLabels = computed(() => !compact.value && barViewport.width >= 960)
 const foldedTools = computed(() => TOOLS.filter(({ id }) =>
-  ['zoom', 'polyline', 'erase', 'cover'].includes(id) ||
-  (compact.value && ['ellipse', 'line', 'marker', 'step', 'blur'].includes(id)) ||
+  ['line', 'zoom', 'polyline', 'erase', 'cover'].includes(id) ||
+  (compact.value && ['ellipse', 'marker', 'step', 'blur'].includes(id)) ||
   (narrow.value && ['arrow', 'mosaic'].includes(id))))
 const visibleTools = computed(() => TOOLS.filter(tool => !foldedTools.value.includes(tool)))
+const annotationTools = computed(() => visibleTools.value.filter(tool => !MASK_TOOLS.has(tool.id)))
+const maskTools = computed(() => visibleTools.value.filter(tool => MASK_TOOLS.has(tool.id)))
 const canRecord = computed(() => props.desktopBridge?.region && !props.editingPin && historyIndex.value < 0)
+
+interface FastTipState {
+  label: string
+  key: string
+  left: number
+  top: number
+  above: boolean
+}
+const fastTip = ref<FastTipState | null>(null)
+let fastTipTimer: number | undefined
+function hideFastTip() {
+  if (fastTipTimer !== undefined) {
+    window.clearTimeout(fastTipTimer)
+    fastTipTimer = undefined
+  }
+  if (fastTip.value) fastTip.value = null
+}
+function toolShortcut(id: AnnotationTool): string {
+  const cmd = TOOL_COMMANDS[id]
+  return cmd ? keymap[cmd].toUpperCase() : ''
+}
+function showFastTip(event: Event, label: string, key = '') {
+  hideFastTip()
+  const el = event.currentTarget as HTMLElement | null
+  if (!el || moreOpen.value || panel.value || regionMode.value) return
+  fastTipTimer = window.setTimeout(() => {
+    fastTipTimer = undefined
+    if (!el.isConnected || moreOpen.value || panel.value || regionMode.value) return
+    const r = el.getBoundingClientRect()
+    const above = r.bottom + 42 > barViewport.height && r.top > 42
+    const centerX = r.left + r.width / 2
+    fastTip.value = {
+      label,
+      key,
+      left: Math.max(72, Math.min(barViewport.width - 72, centerX)),
+      top: above ? r.top - 8 : r.bottom + 8,
+      above,
+    }
+  }, 80)
+}
 function chooseTool(id: AnnotationTool) {
   endLine()
   if (textDraft.value.open) commitTextAnnotation()
@@ -276,6 +325,7 @@ const colorMode = ref<ColorFormatMode>('hex')
 const currentColorText = ref('#000000')
 
 const panel = ref<'size' | 'keys' | 'history' | 'style' | 'compare' | 'privacy' | 'devtask' | null>(null)
+watch([moreOpen, panel, regionMode], () => hideFastTip())
 const frame = reactive({ radius: 0, border: 0, shadow: false })
 const ratio = ref(0)
 const board = ref<'white' | 'transparent' | null>(null)
@@ -2425,6 +2475,7 @@ onBeforeUnmount(() => {
   stopPin?.()
   clearHoverTimers()
   clearSelectionHierarchy()
+  hideFastTip()
   window.removeEventListener('resize', resizeBar)
   window.removeEventListener('keydown', onKeydown, true)
   window.removeEventListener('keyup', onKeyup, true)
@@ -2529,42 +2580,89 @@ onBeforeUnmount(() => {
       @dblclick.stop
     >
       <div class="wao-shot-bar-row">
-        <button class="wao-shot-icon-btn grip" title="拖动工具栏" aria-label="拖动工具栏"
-          @pointerdown.prevent="grab" @pointermove="moveBar" @lostpointercapture="grip = undefined">
+        <button class="wao-shot-icon-btn grip" aria-label="拖动工具栏"
+          @pointerenter="showFastTip($event, '拖动工具栏')" @pointerleave="hideFastTip" @focus="showFastTip($event, '拖动工具栏')" @blur="hideFastTip"
+          @pointerdown.prevent="hideFastTip(); grab($event)" @pointermove="moveBar" @lostpointercapture="grip = undefined">
           <CaptureIcon name="grip" />
         </button>
-        <template v-for="tool in visibleTools" :key="tool.id">
-          <span v-if="tool.id === 'mosaic'" class="wao-shot-sep"></span>
-          <button type="button" class="wao-shot-icon-btn" :class="{ active: activeTool === tool.id && tool.id !== 'select' }"
-            :title="tool.label" :aria-label="tool.label" :aria-pressed="activeTool === tool.id"
-            @mousedown.prevent @click="chooseTool(tool.id)">
-            <CaptureIcon :name="tool.id" />
+        <button v-for="tool in annotationTools" :key="tool.id" type="button" class="wao-shot-icon-btn"
+          :class="{ active: activeTool === tool.id && tool.id !== 'select' }"
+          :aria-label="tool.label" :aria-pressed="activeTool === tool.id"
+          @pointerenter="showFastTip($event, tool.label, toolShortcut(tool.id))" @pointerleave="hideFastTip"
+          @focus="showFastTip($event, tool.label, toolShortcut(tool.id))" @blur="hideFastTip"
+          @mousedown.prevent @click="hideFastTip(); chooseTool(tool.id)">
+          <CaptureIcon :name="tool.id" />
+        </button>
+        <span v-if="maskTools.length" class="wao-shot-sep" aria-hidden="true"></span>
+        <button v-for="tool in maskTools" :key="tool.id" type="button" class="wao-shot-icon-btn"
+          :class="{ active: activeTool === tool.id }"
+          :aria-label="tool.label" :aria-pressed="activeTool === tool.id"
+          @pointerenter="showFastTip($event, tool.label, toolShortcut(tool.id))" @pointerleave="hideFastTip"
+          @focus="showFastTip($event, tool.label, toolShortcut(tool.id))" @blur="hideFastTip"
+          @mousedown.prevent @click="hideFastTip(); chooseTool(tool.id)">
+          <CaptureIcon :name="tool.id" />
+        </button>
+        <span class="wao-shot-sep" aria-hidden="true"></span>
+        <button v-if="!editingPin && !narrow" type="button" class="wao-shot-icon-btn" :class="{ 'has-adv-label': showAdvLabels }"
+          aria-label="贴图" :disabled="busy"
+          @pointerenter="showFastTip($event, '贴图到屏幕', '⌘T')" @pointerleave="hideFastTip"
+          @focus="showFastTip($event, '贴图到屏幕', '⌘T')" @blur="hideFastTip"
+          @mousedown.prevent @click="hideFastTip(); commitAction('pin')">
+          <CaptureIcon name="pin" /><span v-if="showAdvLabels" class="wao-shot-adv-label">贴图</span>
+        </button>
+        <button v-if="!narrow" type="button" class="wao-shot-icon-btn" :class="{ 'has-adv-label': showAdvLabels }"
+          aria-label="OCR 识别" :disabled="busy"
+          @pointerenter="showFastTip($event, '提取文字', keymap.ocr.toUpperCase())" @pointerleave="hideFastTip"
+          @focus="showFastTip($event, '提取文字', keymap.ocr.toUpperCase())" @blur="hideFastTip"
+          @mousedown.prevent @click="hideFastTip(); runOcr()">
+          <CaptureIcon name="ocr" /><span v-if="showAdvLabels" class="wao-shot-adv-label">提字</span>
+        </button>
+        <template v-if="canRecord && !compact">
+          <button type="button" class="wao-shot-icon-btn is-scroll-entry" :class="{ 'has-adv-label': showAdvLabels }"
+            aria-label="长屏截图" :disabled="busy"
+            @pointerenter="showFastTip($event, '长屏截图', keymap.scroll.toUpperCase())" @pointerleave="hideFastTip"
+            @focus="showFastTip($event, '长屏截图', keymap.scroll.toUpperCase())" @blur="hideFastTip"
+            @mousedown.prevent @click="hideFastTip(); configure('scroll')">
+            <CaptureIcon name="scroll" /><span v-if="showAdvLabels" class="wao-shot-adv-label">长屏</span>
+          </button>
+          <button type="button" class="wao-shot-icon-btn" :class="{ 'has-adv-label': showAdvLabels }"
+            aria-label="GIF 录屏" :disabled="busy"
+            @pointerenter="showFastTip($event, '录屏 GIF/MP4', keymap.gif.toUpperCase())" @pointerleave="hideFastTip"
+            @focus="showFastTip($event, '录屏 GIF/MP4', keymap.gif.toUpperCase())" @blur="hideFastTip"
+            @mousedown.prevent @click="hideFastTip(); configure('gif')">
+            <CaptureIcon name="gif" /><span v-if="showAdvLabels" class="wao-shot-adv-label">录屏</span>
           </button>
         </template>
-        <button v-if="!editingPin && !narrow" class="wao-shot-icon-btn" title="贴图到屏幕 (F3 / ⌘T)" aria-label="贴图"
-          :disabled="busy" @mousedown.prevent @click="commitAction('pin')"><CaptureIcon name="pin" /></button>
-        <button v-if="!narrow" class="wao-shot-icon-btn" title="提取文字 (O)" aria-label="OCR 识别"
-          :disabled="busy" @mousedown.prevent @click="runOcr"><CaptureIcon name="ocr" /></button>
-        <template v-if="canRecord && !compact">
-          <button class="wao-shot-icon-btn" title="滚动截图 (L)" aria-label="滚动截图"
-            :disabled="busy" @mousedown.prevent @click="configure('scroll')"><CaptureIcon name="scroll" /></button>
-          <button class="wao-shot-icon-btn" title="GIF / MP4 录屏 (G)" aria-label="GIF 录屏"
-            :disabled="busy" @mousedown.prevent @click="configure('gif')"><CaptureIcon name="gif" /></button>
-        </template>
-        <button ref="moreButton" class="wao-shot-icon-btn" title="更多操作" aria-label="更多操作"
-          :aria-expanded="moreOpen" :class="{ active: moreOpen }" @mousedown.prevent @click="moreOpen = !moreOpen"><CaptureIcon name="more" /></button>
-        <span class="wao-shot-sep"></span>
-        <button class="wao-shot-icon-btn" title="撤销 (⌘/Ctrl+Z)" aria-label="撤销"
-          :disabled="!undoStack.length" @mousedown.prevent @click="undo"><CaptureIcon name="undo" /></button>
-        <button v-if="!compact" class="wao-shot-icon-btn" title="重做 (⌘/Ctrl+Shift+Z)" aria-label="重做"
-          :disabled="!redoStack.length" @mousedown.prevent @click="redo"><CaptureIcon name="redo" /></button>
-        <button v-if="!editingPin" class="wao-shot-icon-btn" title="保存到本地 (⌘/Ctrl+S)" aria-label="保存"
-          :disabled="busy" @mousedown.prevent @click="commitAction('save')"><CaptureIcon name="save" /></button>
-        <button class="wao-shot-icon-btn danger" title="取消 (Esc)" aria-label="取消"
-          @mousedown.prevent @click="cancelScreenshot"><CaptureIcon name="close" /></button>
-        <button class="wao-shot-btn primary wao-shot-icon-btn confirm" :disabled="busy"
-          :title="(returnActionLabel || '复制截图') + ' (Enter)'" :aria-label="returnActionLabel || '复制'"
-          @mousedown.prevent @click="commitAction(returnActionLabel ? 'return' : 'copy')">
+        <button ref="moreButton" type="button" class="wao-shot-icon-btn" aria-label="更多操作"
+          :aria-expanded="moreOpen" :class="{ active: moreOpen }"
+          @pointerenter="showFastTip($event, '更多工具（含直线/橡皮/遮挡）')" @pointerleave="hideFastTip"
+          @focus="showFastTip($event, '更多工具（含直线/橡皮/遮挡）')" @blur="hideFastTip"
+          @mousedown.prevent @click="hideFastTip(); moreOpen = !moreOpen"><CaptureIcon name="more" /></button>
+        <span class="wao-shot-sep" aria-hidden="true"></span>
+        <button type="button" class="wao-shot-icon-btn" aria-label="撤销"
+          :disabled="!undoStack.length"
+          @pointerenter="showFastTip($event, '撤销', '⌘Z')" @pointerleave="hideFastTip"
+          @focus="showFastTip($event, '撤销', '⌘Z')" @blur="hideFastTip"
+          @mousedown.prevent @click="hideFastTip(); undo()"><CaptureIcon name="undo" /></button>
+        <button v-if="!compact" type="button" class="wao-shot-icon-btn" aria-label="重做"
+          :disabled="!redoStack.length"
+          @pointerenter="showFastTip($event, '重做', '⇧⌘Z')" @pointerleave="hideFastTip"
+          @focus="showFastTip($event, '重做', '⇧⌘Z')" @blur="hideFastTip"
+          @mousedown.prevent @click="hideFastTip(); redo()"><CaptureIcon name="redo" /></button>
+        <button v-if="!editingPin" type="button" class="wao-shot-icon-btn" aria-label="保存"
+          :disabled="busy"
+          @pointerenter="showFastTip($event, '保存到本地', '⌘S')" @pointerleave="hideFastTip"
+          @focus="showFastTip($event, '保存到本地', '⌘S')" @blur="hideFastTip"
+          @mousedown.prevent @click="hideFastTip(); commitAction('save')"><CaptureIcon name="save" /></button>
+        <button type="button" class="wao-shot-icon-btn danger" aria-label="取消"
+          @pointerenter="showFastTip($event, '取消', 'Esc')" @pointerleave="hideFastTip"
+          @focus="showFastTip($event, '取消', 'Esc')" @blur="hideFastTip"
+          @mousedown.prevent @click="hideFastTip(); cancelScreenshot()"><CaptureIcon name="close" /></button>
+        <button type="button" class="wao-shot-btn primary wao-shot-icon-btn confirm" :disabled="busy"
+          :aria-label="returnActionLabel || '复制'"
+          @pointerenter="showFastTip($event, returnActionLabel || '复制截图', '↵')" @pointerleave="hideFastTip"
+          @focus="showFastTip($event, returnActionLabel || '复制截图', '↵')" @blur="hideFastTip"
+          @mousedown.prevent @click="hideFastTip(); commitAction(returnActionLabel ? 'return' : 'copy')">
           <CaptureIcon name="check" /><span>{{ returnActionLabel || '复制' }}</span>
         </button>
       </div>
@@ -2588,7 +2686,7 @@ onBeforeUnmount(() => {
         <button v-if="narrow && !editingPin" :disabled="busy" @click="commitAction('pin')">贴图</button>
         <button v-if="narrow" :disabled="busy" @click="moreOpen = false; runOcr()">提取文字</button>
         <template v-if="canRecord && compact">
-          <button :disabled="busy" @click="moreOpen = false; configure('scroll')">滚动截图</button>
+          <button :disabled="busy" @click="moreOpen = false; configure('scroll')">长屏截图</button>
           <button :disabled="busy" @click="moreOpen = false; configure('gif')">GIF / MP4 录屏</button>
         </template>
         <template v-if="!editingPin">
@@ -2780,6 +2878,17 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </section>
+
+    <div
+      v-if="fastTip"
+      class="wao-shot-fast-tip"
+      :class="{ 'is-above': fastTip.above }"
+      role="tooltip"
+      :style="{ left: `${fastTip.left}px`, top: `${fastTip.top}px` }"
+    >
+      <span>{{ fastTip.label }}</span>
+      <kbd v-if="fastTip.key" class="wao-shot-tip-kbd">{{ fastTip.key }}</kbd>
+    </div>
 
     <div v-if="statusMessage" ref="toastEl" class="wao-shot-toast" :style="toastStyle" role="status">{{ statusMessage }}</div>
   </div>
@@ -3055,6 +3164,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 3px;
   width: 32px;
   height: 32px;
   padding: 0;
@@ -3064,6 +3174,55 @@ onBeforeUnmount(() => {
   color: var(--wao-shot-hud-text);
   font-size: var(--wao-font-body);
   cursor: pointer;
+}
+.wao-shot-icon-btn.has-adv-label {
+  width: auto;
+  min-width: 32px;
+  padding: 0 7px;
+}
+.wao-shot-adv-label {
+  font-size: calc(var(--wao-font-caption) * 0.92);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.wao-shot-icon-btn.is-scroll-entry:not(:disabled) {
+  color: var(--wao-shot-selection-ring);
+}
+.wao-shot-fast-tip {
+  position: fixed;
+  z-index: 9550;
+  pointer-events: none;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid var(--wao-dm-tooltip-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-dm-tooltip-bg);
+  color: var(--wao-dm-tooltip-text);
+  box-shadow: var(--wao-dm-tooltip-shadow);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.wao-shot-fast-tip.is-above {
+  transform: translate(-50%, -100%);
+}
+.wao-shot-tip-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: var(--wao-radius-checkbox);
+  border: 1px solid var(--wao-dm-tooltip-line);
+  background: transparent;
+  color: var(--wao-dm-tooltip-text);
+  font-family: var(--wao-font-mono);
+  font-size: calc(var(--wao-font-caption) * 0.85);
+  font-weight: 600;
+  line-height: 1.2;
 }
 .wao-shot-icon-btn:hover:not(:disabled) {
   background: var(--wao-shot-hud-hover);
