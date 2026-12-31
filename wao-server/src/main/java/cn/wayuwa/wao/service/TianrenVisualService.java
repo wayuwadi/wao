@@ -112,6 +112,14 @@ public class TianrenVisualService implements TianrenShareVisualProvider {
             return view(rows("WHERE interpretation_run_id=?",row.run()).get(0));
         });
     }
+    /** 仅查询本人配图内容哈希，用于 304 快速判定而不读取 BLOB。 */
+    public String rawHash(String member, String reading, String attempt) {
+        requireReading(member, reading, false);
+        var hashes = db.query("SELECT a.content_hash FROM tianren_visual_attempt a JOIN tianren_visual v ON v.interpretation_run_id=a.interpretation_run_id WHERE a.id=? AND a.member_id=? AND v.reading_id=? AND a.state='SUCCEEDED' AND a.content IS NOT NULL",
+                (rs, i) -> rs.getString(1), attempt, member, reading);
+        if (hashes.isEmpty()) throw new NotFoundException("配图不存在");
+        return hashes.get(0);
+    }
     /** 图片仅从本人领域记录读取，匿名或他人不能获取字节。 */
     public byte[] raw(String member,String reading,String attempt) {
         requireReading(member,reading,false);

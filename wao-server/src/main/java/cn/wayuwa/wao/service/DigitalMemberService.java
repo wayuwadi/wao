@@ -37,6 +37,10 @@ public class DigitalMemberService {
     private final ObjectProvider<LocalNoteAiService> executor;
     private final AiAssistantRunMapper runs;
     private final Environment environment;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ImagePreviewCache previewCache;
+
+    public record RawMeta(String contentType, String contentHash) {}
 
     public DigitalMemberService(JdbcTemplate db, ObjectMapper json, ObjectProvider<LocalNoteAiService> executor,
             AiAssistantRunMapper runs, Environment environment) {
@@ -167,6 +171,15 @@ public class DigitalMemberService {
             return subject(member,subject).assets().stream().filter(a->a.id().equals(asset)).findFirst().orElseThrow();
         } catch(java.io.IOException e) {throw new BadRequestException("图片损坏或无法解码，请重新上传");}
     }
+    /** 仅读取私有资产 MIME 与内容哈希，先于 BLOB 读取和预览缩放完成鉴权与 304 判定。 */
+    public RawMeta rawMeta(String member, String asset) {
+        requireMember(member);
+        var found = db.query("SELECT content_type,content_hash FROM digital_asset WHERE id=? AND member_id=?",
+                (r, i) -> new RawMeta(r.getString(1), r.getString(2)), asset, member);
+        if (found.isEmpty()) throw new NotFoundException("数字成员图片不存在");
+        return found.get(0);
+    }
+
     /** 私有图片正文仅向拥有者返回规范化预览，不通过图床公开。 */
     public ReferenceImageService.Content raw(String member,String asset) {
         requireMember(member);
@@ -184,6 +197,7 @@ public class DigitalMemberService {
                 ||db.queryForObject("SELECT COUNT(*) FROM digital_appearance_version WHERE member_id=? AND portrait_asset_id=?",Integer.class,member,asset)>0)
             throw new ConflictException("图片已被主参考、形象版本或生成记录使用，请保留原资产");
         db.update("DELETE FROM digital_asset WHERE id=? AND member_id=?",asset,member);
+        if (previewCache != null) previewCache.invalidate("digital:" + asset);
     }
     /** 建立一个新的形象及首个候选版本，不自动确认身份相似度。 */
     @Transactional

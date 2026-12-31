@@ -42,7 +42,8 @@ class DrawingMemberLibraryHttpTest {
         mvc.perform(patch(URL).contentType(MediaType.APPLICATION_JSON).content(change("x")))
                 .andExpect(status().isUnauthorized());
         mvc.perform(get(URL).header(MEMBER, "owner"))
-                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-cache, private"))
+                .andExpect(header().exists("ETag"))
                 .andExpect(jsonPath("$.data").isEmpty());
         mvc.perform(patch(URL).header(MEMBER, "owner").contentType(MediaType.APPLICATION_JSON).content(change("network")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value("network"));

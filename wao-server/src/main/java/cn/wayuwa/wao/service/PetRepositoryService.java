@@ -70,6 +70,11 @@ public class PetRepositoryService {
         jdbc.update("UPDATE pet_package SET listed=? WHERE id=? AND publisher_id=?", listed, id, publisher.getId());
         return find(id, publisher.getId());
     }
+    /** 仅校验公开/作者可见性并读取固定 sha256，命中 304 时跳过大字节读取。 */
+    public String binarySha256(String id, String member) {
+        String publisher = member == null ? null : requirePublisher(member).getId();
+        return find(id, publisher).sha256();
+    }
     /** 读取固定内容，公开请求必须仍在上架，私人请求必须是作者。 */
     public Binary binary(String id, String member, boolean sprite, String client) {
         String publisher = member == null ? null : requirePublisher(member).getId();

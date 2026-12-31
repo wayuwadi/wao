@@ -13,6 +13,10 @@ import cn.wayuwa.wao.service.TaskTemplateCreationService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -39,9 +43,21 @@ public class TaskTemplateController {
     }
 
     @GetMapping
-    public ApiResponse<List<TaskTemplateService.Template>> list(HttpServletRequest request, HttpServletResponse response) {
-        response.setHeader("Cache-Control", "private, no-store");
-        return ApiResponse.ok(templates.list(requireMember(request)));
+    public ResponseEntity<ApiResponse<List<TaskTemplateService.Template>>> list(HttpServletRequest request) {
+        String current = requireMember(request);
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        List<TaskTemplateService.Template> items = templates.list(current);
+        String etag = HttpMediaHeaders.strongEtagFromText("task-templates:" + current + ":" + items);
+        if (HttpMediaHeaders.matchesIfNoneMatch(request.getHeader(HttpHeaders.IF_NONE_MATCH), etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .cacheControl(cacheControl)
+                .eTag(etag)
+                .body(ApiResponse.ok(items));
     }
     @PutMapping("/{id}")
     public ApiResponse<TaskTemplateService.Template> save(@PathVariable String id, @Valid @RequestBody TaskTemplateWriteRequest write, HttpServletRequest request, HttpServletResponse response) {

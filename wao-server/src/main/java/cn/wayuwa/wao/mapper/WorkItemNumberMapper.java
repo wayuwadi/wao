@@ -10,6 +10,11 @@ public interface WorkItemNumberMapper {
     @Update("UPDATE work_item_number SET item_key = #{target} WHERE item_key = #{source}")
     int move(@Param("source") String source, @Param("target") String target);
     record Entry(String itemKey, long number) {}
+    record Stamp(long cnt, Long maxSeq) {}
+
+    /** 读取永久编号表的轻量聚合水印（标准可移植 SQL，兼容 MySQL 与 H2）。 */
+    @Select("SELECT COUNT(*) AS cnt, MAX(sequence_id) AS maxSeq FROM work_item_number")
+    Stamp stamp();
 
     @Select("""
         <script>SELECT item_key AS itemKey, sequence_id - 1 AS number FROM work_item_number

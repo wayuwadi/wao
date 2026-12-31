@@ -9,6 +9,7 @@ import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
 
 /** 宠物公开浏览与登录作者管理。 */
@@ -54,9 +55,38 @@ public class PetRepositoryController {
     public ResponseEntity<byte[]> privateFile(@PathVariable String id, HttpServletRequest request) { return file(id, member(request), request); }
     private ResponseEntity<byte[]> file(String id, String member, HttpServletRequest request) {
         boolean sprite = request.getRequestURI().endsWith("/sprite");
+        CacheControl cacheControl = member == null
+                ? (sprite ? CacheControl.maxAge(Duration.ofSeconds(3600)).cachePublic()
+                        : CacheControl.noCache().cachePublic())
+                : CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String preSha256 = pets.binarySha256(id, member);
+        String preEtag = HttpMediaHeaders.quotedEtag(preSha256);
+        if (preEtag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, preEtag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(preEtag)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("X-Pet-Sha256", preSha256)
+                    .build();
+        }
         var file = pets.binary(id, member, sprite, request.getRemoteAddr());
-        var response = ResponseEntity.ok().contentType(MediaType.parseMediaType(file.type())).contentLength(file.content().length)
-                .header("X-Content-Type-Options", "nosniff").header("X-Pet-Sha256", file.sha256()).cacheControl(CacheControl.noStore());
+        String etag = HttpMediaHeaders.quotedEtag(file.sha256());
+        if (preEtag == null && etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("X-Pet-Sha256", file.sha256())
+                    .build();
+        }
+        var response = ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(file.type()))
+                .contentLength(file.content().length)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("X-Pet-Sha256", file.sha256())
+                .cacheControl(cacheControl);
+        if (etag != null) response.eTag(etag);
         if (!sprite) response.header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(file.fileName()).build().toString());
         return response.body(file.content());
     }

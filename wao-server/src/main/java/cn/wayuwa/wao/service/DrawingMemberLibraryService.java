@@ -30,6 +30,20 @@ public class DrawingMemberLibraryService {
         return List.copyOf(readItems(mapper.find(memberId)).values());
     }
 
+    /** 基于持久化 JSON 原始内容计算强 ETag，命中 304 时跳过 JSON 树反序列化。 */
+    public String readEtag(String memberId) {
+        String raw = mapper.find(memberId);
+        String source = "drawing-lib:" + memberId + ":" + (raw == null ? "[]" : raw);
+        try {
+            String hex = java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(source.getBytes(StandardCharsets.UTF_8)));
+            return "\"" + hex.substring(0, 32) + "\"";
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
     @Transactional
     public List<JsonNode> change(String memberId, Change change) {
         if (change == null || change.upsert() == null || change.remove() == null

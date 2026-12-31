@@ -86,16 +86,21 @@ public class TaskService {
      * @return 可见任务列表
      */
     public List<TaskDto> list(String memberId) {
+        return list(memberId, true, null);
+    }
+
+    /**
+     * 列出当前成员有权进入的项目中的任务，支持按完成状态与增量更新时间过滤。
+     *
+     * @param memberId 当前登录成员 id
+     * @param includeCompleted 是否包含已完成任务（默认 true）
+     * @param updatedAfter 可选增量过滤时刻（上海时区，仅返回更新或创建晚于该时刻的任务）
+     * @return 可见任务列表
+     */
+    public List<TaskDto> list(String memberId, boolean includeCompleted, LocalDateTime updatedAfter) {
         Set<String> visibleProjectIds = projects.visibleProjectIds(memberId);
         Set<String> sharedIds = sharedTaskIds(memberId);
-        var scope = new QueryWrapper<TaskEntity>();
-        scope.and(q -> {
-            if (!visibleProjectIds.isEmpty()) q.in("project_id", visibleProjectIds).or();
-            q.nested(inbox -> inbox.eq("project_id", "").eq("owner_id", memberId));
-            if (!sharedIds.isEmpty()) {
-                q.or().nested(shared -> shared.eq("project_id", "").in("id", sharedIds));
-            }
-        });
+        QueryWrapper<TaskEntity> scope = listScope(memberId, visibleProjectIds, sharedIds, includeCompleted, updatedAfter);
         List<TaskEntity> entities = orderChildEntities(taskMapper.selectList(scope));
         List<String> inboxIds = entities.stream()
                 .filter(e -> !StringUtils.hasText(e.getProjectId()))
@@ -109,6 +114,92 @@ public class TaskService {
                     return shared == null || shared.isEmpty() ? dto : dto.withSharedMembers(shared);
                 })
                 .toList());
+    }
+
+    /**
+     * 计算任务列表轻量强 ETag（绝不读取 {@code detail_json}/{@code description} LOB 列）。
+     *
+     * <p>纳入：memberId、查询参数、可见 projectIds、task_member_access、work_item_number、
+     * 以及全部可见任务的轻量标量列（含 updated_at / sort_order / completed_at）。
+     */
+    public String listEtag(String memberId, boolean includeCompleted, LocalDateTime updatedAfter, String updatedAfterKey) {
+        Set<String> visibleProjectIds = projects.visibleProjectIds(memberId);
+        Set<String> sharedIds = sharedTaskIds(memberId);
+        QueryWrapper<TaskEntity> scope = listScope(memberId, visibleProjectIds, sharedIds, includeCompleted, updatedAfter)
+                .select("id", "project_id", "parent_task_id", "sort_order", "title", "status", "pr",
+                        "owner_id", "created_by", "start_date", "due_date", "waiting",
+                        "created_at", "updated_at", "completed_at")
+                .orderByAsc("id");
+        List<TaskEntity> rows = taskMapper.selectList(scope);
+        List<String> inboxIds = rows.stream()
+                .filter(e -> !StringUtils.hasText(e.getProjectId()))
+                .map(TaskEntity::getId)
+                .toList();
+        var sharedByTask = sharedMembersByTaskIds(inboxIds);
+        String numberStamp = numbers == null ? "" : java.util.Objects.toString(numbers.stamp(), "");
+        try {
+            var md = java.security.MessageDigest.getInstance("SHA-256");
+            feed(md, "tasks-v1");
+            feed(md, memberId);
+            feed(md, Boolean.toString(includeCompleted));
+            feed(md, updatedAfterKey);
+            feed(md, updatedAfter == null ? "" : updatedAfter.toString());
+            feed(md, numberStamp);
+            for (String pid : visibleProjectIds.stream().sorted().toList()) feed(md, "p:" + pid);
+            for (String sid : sharedIds.stream().sorted().toList()) feed(md, "s:" + sid);
+            for (TaskEntity e : rows) {
+                feed(md, e.getId());
+                feed(md, e.getProjectId());
+                feed(md, e.getParentTaskId());
+                feed(md, e.getSortOrder() == null ? "" : e.getSortOrder().toString());
+                feed(md, e.getTitle());
+                feed(md, e.getStatus());
+                feed(md, e.getPr());
+                feed(md, e.getOwnerId());
+                feed(md, e.getCreatedBy());
+                feed(md, e.getStartDate());
+                feed(md, e.getDueDate());
+                feed(md, e.getWaiting());
+                feed(md, e.getCreatedAt() == null ? "" : e.getCreatedAt().toString());
+                feed(md, e.getUpdatedAt() == null ? "" : e.getUpdatedAt().toString());
+                feed(md, e.getCompletedAt() == null ? "" : e.getCompletedAt().toString());
+                List<String> shared = sharedByTask.get(e.getId());
+                if (shared != null && !shared.isEmpty()) {
+                    for (String m : shared) feed(md, "m:" + m);
+                }
+            }
+            return "\"" + java.util.HexFormat.of().formatHex(md.digest()).substring(0, 32) + "\"";
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    private static QueryWrapper<TaskEntity> listScope(String memberId, Set<String> visibleProjectIds,
+            Set<String> sharedIds, boolean includeCompleted, LocalDateTime updatedAfter) {
+        var scope = new QueryWrapper<TaskEntity>();
+        scope.and(q -> {
+            if (!visibleProjectIds.isEmpty()) q.in("project_id", visibleProjectIds).or();
+            q.nested(inbox -> inbox.eq("project_id", "").eq("owner_id", memberId));
+            if (!sharedIds.isEmpty()) {
+                q.or().nested(shared -> shared.eq("project_id", "").in("id", sharedIds));
+            }
+        });
+        if (!includeCompleted) {
+            scope.ne("status", DONE);
+        }
+        if (updatedAfter != null) {
+            scope.and(t -> t.gt("updated_at", updatedAfter)
+                    .or()
+                    .nested(c -> c.isNull("updated_at").gt("created_at", updatedAfter)));
+        }
+        return scope;
+    }
+
+    private static void feed(java.security.MessageDigest md, String value) {
+        if (value != null && !value.isEmpty()) {
+            md.update(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        md.update((byte) 0x1f);
     }
 
     /**
@@ -1065,10 +1156,15 @@ public class TaskService {
 
     /** 对持久化编辑字段取稳定摘要；不含读取时分配的展示编号，无需修改历史数据。 */
     private String editVersion(TaskEntity e) {
+        return editVersion(e, parse(e.getDetailJson()));
+    }
+
+    /** 复用已解析的 TaskDetail 计算编辑版本，消除列表与单任务装配中的双次 JSON 解析。 */
+    String editVersion(TaskEntity e, TaskDetail d) {
         try {
             byte[] snapshot = json.writeValueAsBytes(java.util.Arrays.asList(
                     e.getTitle(), e.getProjectId(), e.getStatus(), e.getPr(), e.getOwnerId(),
-                    e.getStartDate(), e.getDueDate(), e.getWaiting(), e.getDescription(), parse(e.getDetailJson())));
+                    e.getStartDate(), e.getDueDate(), e.getWaiting(), e.getDescription(), d));
             return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(snapshot));
         } catch (Exception ex) { throw new IllegalStateException("任务编辑版本计算失败", ex); }
     }
@@ -1101,7 +1197,7 @@ public class TaskService {
                 nn(d.linkTasks()), nn(d.comments()), nn(d.custom()), nn(d.activity()), nn(d.images()),
                 e.getCreatedBy(), e.getCompletedAt() == null ? null : e.getCompletedAt().toString(),
                 d.groupId(), d.startAt(), d.endAt(), nn(d.pdcaCycles()),
-                e.getCreatedAt() == null ? null : e.getCreatedAt().toString(), nn(d.hostedPages())).withSubtaskVersion(SubtaskTree.version(d.subs())).withEditVersion(editVersion(e)).withParentTaskId(e.getParentTaskId()).withWorkItemType(d.workItemType() == null ? "task" : d.workItemType()).withSchedule(e.getStartDate(), d.startAt(), d.endAt(), d.schedulePeriod())
+                e.getCreatedAt() == null ? null : e.getCreatedAt().toString(), nn(d.hostedPages())).withSubtaskVersion(SubtaskTree.version(d.subs())).withEditVersion(editVersion(e, d)).withParentTaskId(e.getParentTaskId()).withWorkItemType(d.workItemType() == null ? "task" : d.workItemType()).withSchedule(e.getStartDate(), d.startAt(), d.endAt(), d.schedulePeriod())
                 .withUpdatedAt(e.getUpdatedAt() == null ? null : e.getUpdatedAt().toString())
                 .withSortOrder(e.getSortOrder());
     }

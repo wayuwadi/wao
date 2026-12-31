@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -28,7 +30,30 @@ public class DrawingMemberLibraryController {
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<JsonNode>>> get(HttpServletRequest request) {
-        return response(library.read(member(request)));
+        String memberId = member(request);
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = library.readEtag(memberId);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        List<JsonNode> items = library.read(memberId);
+        if (etag == null) {
+            etag = HttpMediaHeaders.strongEtagFromText("drawing-lib:" + memberId + ":" + items);
+            if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+                return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                        .cacheControl(cacheControl)
+                        .eTag(etag)
+                        .build();
+            }
+        }
+        return ResponseEntity.ok()
+                .cacheControl(cacheControl)
+                .eTag(etag)
+                .body(ApiResponse.ok(items));
     }
 
     @PatchMapping

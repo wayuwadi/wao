@@ -11,6 +11,10 @@ import cn.wayuwa.wao.dto.DocDto;
 import cn.wayuwa.wao.service.KnowledgeService;
 import cn.wayuwa.wao.service.ProjectService;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -51,8 +55,21 @@ public class ProjectController {
     }
 
     @GetMapping
-    public ApiResponse<List<ProjectDto>> list(HttpServletRequest http) {
-        return ApiResponse.ok(projectService.list(currentMember.idOr(http, "wg")));
+    public ResponseEntity<ApiResponse<List<ProjectDto>>> list(HttpServletRequest http) {
+        String memberId = currentMember.idOr(http, "wg");
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = http.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = projectService.listEtag(memberId);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        List<ProjectDto> projects = projectService.list(memberId);
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(projects));
     }
 
     @GetMapping("/{id}")

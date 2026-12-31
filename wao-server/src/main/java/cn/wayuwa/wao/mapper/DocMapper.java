@@ -43,6 +43,78 @@ public interface DocMapper extends BaseMapper<DocEntity> {
             """)
     List<DocEntity> selectBacklinkSources(@Param("id") String id);
 
+    record BacklinkSourceRow(String targetDocId, String id, String kbId, String authorId,
+            String title, String blocksJson, String contentMarkdown) {}
+
+    /** 批量按目标文档 ID 集合通过 doc_link 反链索引查询引用来源及摘要字段，避免归档列表全表正文加载。 */
+    @Select("""
+            <script>
+            SELECT dl.target_doc_id AS targetDocId,
+                   d.id AS id,
+                   d.kb_id AS kbId,
+                   d.author_id AS authorId,
+                   d.title AS title,
+                   d.blocks_json AS blocksJson,
+                   d.content_markdown AS contentMarkdown
+            FROM doc_link dl
+            JOIN doc d ON d.id = dl.source_doc_id
+            WHERE dl.target_doc_id IN
+            <foreach collection='targetIds' item='targetId' open='(' separator=',' close=')'>
+              #{targetId}
+            </foreach>
+              AND d.deleted_at IS NULL
+              AND d.id &lt;&gt; dl.target_doc_id
+            ORDER BY dl.target_doc_id, d.id
+            </script>
+            """)
+    List<BacklinkSourceRow> selectBacklinkSourcesForTargets(@Param("targetIds") Collection<String> targetIds);
+
+    record BacklinkStampRow(String id, String kbId, String authorId, String title, Integer rev, LocalDateTime updatedAt) {}
+
+    /** 单篇文档反链来源的轻量标量水印（不读取正文 LOB 列）。 */
+    @Select("""
+            SELECT d.id AS id,
+                   d.kb_id AS kbId,
+                   d.author_id AS authorId,
+                   d.title AS title,
+                   COALESCE(d.rev, 1) AS rev,
+                   d.updated_at AS updatedAt
+            FROM doc_link dl
+            JOIN doc d ON d.id = dl.source_doc_id
+            WHERE dl.target_doc_id = #{id}
+              AND d.deleted_at IS NULL
+              AND d.id != #{id}
+            ORDER BY d.id
+            """)
+    List<BacklinkStampRow> selectBacklinkSourceStamps(@Param("id") String id);
+
+    record DocLinkPair(String sourceDocId, String targetDocId) {}
+
+    /** 覆盖索引读取全部 doc_link 边，供文档列表与目录 ETag 精确感知 [[wikilink]] 变动。 */
+    @Select("SELECT source_doc_id AS sourceDocId, target_doc_id AS targetDocId FROM doc_link ORDER BY source_doc_id, target_doc_id")
+    List<DocLinkPair> selectAllDocLinks();
+
+    /** 读取单篇文档的出链目标 ID 列表。 */
+    @Select("SELECT target_doc_id FROM doc_link WHERE source_doc_id = #{id} ORDER BY target_doc_id")
+    List<String> selectOutgoingDocLinkTargets(@Param("id") String id);
+
+    record DocAggregateStamp(long totalCount, long activeCount, long revSum,
+            LocalDateTime maxUpdatedAt, LocalDateTime maxCreatedAt,
+            LocalDateTime maxDeletedAt, LocalDateTime maxArchivedAt) {}
+
+    /** 文档表轻量聚合水印（标准可移植 SQL，兼容 H2 与 MySQL，不读取任何正文/JSON LOB 列）。 */
+    @Select("""
+            SELECT COUNT(*) AS totalCount,
+                   COALESCE(SUM(CASE WHEN deleted_at IS NULL AND archived_at IS NULL THEN 1 ELSE 0 END), 0) AS activeCount,
+                   COALESCE(SUM(COALESCE(rev, 1)), 0) AS revSum,
+                   MAX(updated_at) AS maxUpdatedAt,
+                   MAX(created_at) AS maxCreatedAt,
+                   MAX(deleted_at) AS maxDeletedAt,
+                   MAX(archived_at) AS maxArchivedAt
+            FROM doc
+            """)
+    DocAggregateStamp selectAggregateStamp();
+
     @Delete("DELETE FROM doc_link WHERE source_doc_id = #{sourceDocId}")
     int deleteDocLinks(@Param("sourceDocId") String sourceDocId);
 

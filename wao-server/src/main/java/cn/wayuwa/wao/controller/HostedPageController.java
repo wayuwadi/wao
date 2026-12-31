@@ -14,6 +14,7 @@ import cn.wayuwa.wao.service.WorkspaceMcpTokenService.AuthenticatedToken;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -161,11 +162,29 @@ public class HostedPageController {
 
     /** 公开 favicon。 */
     @GetMapping("/pages/{slug}/icon")
-    public ResponseEntity<byte[]> icon(@PathVariable String slug) {
+    public ResponseEntity<byte[]> icon(@PathVariable String slug, HttpServletRequest request) {
         HostedPageEntity page = pages.publicPage(slug);
         if (page.getIconContent() == null) return ResponseEntity.notFound().build();
-        return ResponseEntity.ok().contentType(MediaType.parseMediaType(page.getIconContentType()))
-                .cacheControl(CacheControl.noCache()).header("X-Content-Type-Options", "nosniff")
-                .header("Content-Security-Policy", ImageContentPolicy.SANDBOX).body(page.getIconContent());
+        String etag = HttpMediaHeaders.strongEtagFromBytes(page.getIconContent());
+        String ifNoneMatch = request == null ? null : request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(CacheControl.noCache())
+                    .eTag(etag)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Content-Security-Policy", ImageContentPolicy.SANDBOX)
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(page.getIconContentType()))
+                .cacheControl(CacheControl.noCache())
+                .eTag(etag)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", ImageContentPolicy.SANDBOX)
+                .body(page.getIconContent());
+    }
+
+    public ResponseEntity<byte[]> icon(String slug) {
+        return icon(slug, null);
     }
 }

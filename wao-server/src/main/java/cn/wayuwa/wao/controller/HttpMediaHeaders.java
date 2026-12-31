@@ -1,5 +1,15 @@
 package cn.wayuwa.wao.controller;
 
+import cn.wayuwa.wao.common.BadRequestException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -8,8 +18,52 @@ import org.springframework.http.MediaType;
 /** HTTP 条件请求（ETag / If-None-Match）与字节范围（Range）解析公共工具。 */
 final class HttpMediaHeaders {
     private static final Pattern BYTE_RANGE = Pattern.compile("bytes\\s*=\\s*(\\d*)-(\\d*)", Pattern.CASE_INSENSITIVE);
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
 
     private HttpMediaHeaders() { }
+
+    /** 由任意字节数组生成稳定强 ETag（SHA-256 前 32 位十六进制）。 */
+    static String strongEtagFromBytes(byte[] bytes) {
+        byte[] safe = bytes == null ? new byte[0] : bytes;
+        try {
+            String hex = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(safe));
+            return "\"" + hex.substring(0, 32) + "\"";
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    /** 由任意文本生成稳定强 ETag。 */
+    static String strongEtagFromText(String text) {
+        return strongEtagFromBytes((text == null ? "" : text).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 将已有摘要标识包裹为带引号的强 ETag；为空时返回 null。 */
+    static String quotedEtag(String token) {
+        if (token == null || token.isBlank()) return null;
+        String trimmed = token.trim();
+        if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length() >= 2) {
+            return trimmed;
+        }
+        return "\"" + trimmed + "\"";
+    }
+
+    /** 解析可选 ISO-8601 时间参数为上海时区 LocalDateTime（支持带偏移量、UTC Z 与本地 ISO）。 */
+    static LocalDateTime parseIsoLocalDateTime(String raw, String paramName) {
+        if (raw == null || raw.isBlank()) return null;
+        String text = raw.trim();
+        try {
+            return OffsetDateTime.parse(text).atZoneSameInstant(SHANGHAI).toLocalDateTime();
+        } catch (DateTimeParseException ignored) { }
+        try {
+            return Instant.parse(text).atZone(SHANGHAI).toLocalDateTime();
+        } catch (DateTimeParseException ignored) { }
+        try {
+            return LocalDateTime.parse(text);
+        } catch (DateTimeParseException ex) {
+            throw new BadRequestException(paramName + " 须为有效的 ISO-8601 时间");
+        }
+    }
 
     /** RFC 7232 弱比较匹配 If-None-Match（支持多 ETag 列表、W/ 弱标签及通配符 *）。 */
     static boolean matchesIfNoneMatch(String header, String currentEtag) {
