@@ -238,6 +238,11 @@ function onAttrDetailsToggle() {
   if (!isOpen) activeAttrSection.value = null
 }
 
+function collapseAttrPanel() {
+  attrPanelOpen.value = false
+  activeAttrSection.value = null
+}
+
 watch(identity, () => { createGeneration++; if (createState.value === 'submitting') createState.value = 'error' }, { flush: 'sync' })
 watch([createState, draftState], () => {
   ui.taskComposerLocked = createState.value === 'submitting' || draftState.value === 'error'
@@ -669,6 +674,14 @@ useOverlayDismiss(() => true, requestClose)
               >
                 清除
               </button>
+              <button
+                type="button"
+                class="task-mini-chip task-mini-chip--collapse"
+                aria-label="收起属性面板"
+                @click="collapseAttrPanel"
+              >
+                收起
+              </button>
             </div>
 
             <div class="task-attr-grid">
@@ -893,6 +906,10 @@ useOverlayDismiss(() => true, requestClose)
   flex-direction: column;
   gap: 12px;
   scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.modal-body:hover {
   scrollbar-color: var(--wao-line-strong) transparent;
 }
 
@@ -1171,6 +1188,7 @@ useOverlayDismiss(() => true, requestClose)
   color: var(--wao-text-2);
   font-family: inherit;
   font-size: var(--wao-font-caption);
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color 0.12s ease,
@@ -1189,6 +1207,13 @@ useOverlayDismiss(() => true, requestClose)
 }
 
 .task-mini-chip--clear {
+  background: transparent;
+  color: var(--wao-text-3);
+}
+
+.task-mini-chip--collapse {
+  margin-left: auto;
+  flex-shrink: 0;
   background: transparent;
   color: var(--wao-text-3);
 }
@@ -1229,6 +1254,21 @@ useOverlayDismiss(() => true, requestClose)
   transition:
     border-color 0.14s ease,
     box-shadow 0.14s ease;
+}
+
+.task-attr-field select {
+  padding-right: 28px;
+}
+
+:global(html[data-theme='dark']) .task-attr-field input[type='date'],
+:global(html[data-theme='dark']) .task-attr-field input[type='datetime-local'],
+:global(html[data-theme='dark']) .task-attr-field select {
+  color-scheme: dark;
+}
+
+.task-attr-field input::-webkit-calendar-picker-indicator {
+  opacity: 0.85;
+  cursor: pointer;
 }
 
 .task-attr-field input:focus,

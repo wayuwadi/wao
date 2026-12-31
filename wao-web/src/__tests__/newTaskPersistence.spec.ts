@@ -492,7 +492,13 @@ describe('新建任务的落库反馈', () => {
     await wrapper.get('input[placeholder="用逗号分隔"]').setValue('设计，前端')
     expect(wrapper.findAll('.task-attr-bar .task-pill')[4]!.text()).toContain('标签 2')
 
-    // 再次点按同一胶囊折叠收起
+    // 展开态内一键「收起」按钮可折叠属性面板
+    await wrapper.get('.task-quick-due-row .task-mini-chip--collapse').trigger('click')
+    expect(details.open).toBe(false)
+
+    // 再次点按胶囊展开后，再点按同一胶囊亦可折叠收起
+    await pills[1]!.trigger('click')
+    expect(details.open).toBe(true)
     await pills[1]!.trigger('click')
     expect(details.open).toBe(false)
 
