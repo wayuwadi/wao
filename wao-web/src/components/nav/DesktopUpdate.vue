@@ -107,8 +107,10 @@ onBeforeUnmount(() => clearTimeout(timer))
       </div>
       <div v-else class="update-tip" role="status">
         <template v-if="update.behind">
-          <strong>{{ available ? (update.problem ? '准备未完成' : '后台准备中') : '更新已就绪' }} · 落后 {{ update.behind }} 个版本</strong>
-          <div class="update-versions">{{ update.current }} → {{ update.version }}</div>
+          <div class="update-header-row">
+            <strong>{{ available ? (update.problem ? '准备未完成' : '后台准备中') : '更新已就绪' }} · 落后 {{ update.behind }} 个版本</strong>
+            <span class="update-versions wao-tabular">{{ update.current }} → {{ update.version }}</span>
+          </div>
           <ul v-if="changeItems.length" :class="{ 'with-times': hasChangeMeta }" aria-label="最近更新" tabindex="0">
             <li v-for="(item, index) in changeItems" :key="index">
               <template v-if="hasChangeMeta">
@@ -138,11 +140,29 @@ onBeforeUnmount(() => clearTimeout(timer))
           <p v-else>点击后直接关闭并升级重启，无需等待构建。</p>
         </template>
         <template v-else>
-          <strong>{{ action }}到 {{ update.version }}</strong>
+          <div class="update-header-row">
+            <strong>{{ action }}到 {{ update.version }}</strong>
+          </div>
           <p v-if="update.message.startsWith('请等待')">{{ update.message }}</p>
           <p v-else-if="update.notes">{{ update.notes }}</p>
         </template>
         <p v-if="update.problem" class="update-error" role="alert">{{ update.problem }}</p>
+        <div class="update-actions">
+          <a
+            role="button"
+            tabindex="0"
+            class="update-action-primary"
+            @click.prevent="start"
+            @keydown.enter.space.prevent="start"
+          >{{ action }}</a>
+          <a
+            role="button"
+            tabindex="0"
+            class="update-action-later"
+            @click.prevent="show(false)"
+            @keydown.enter.space.prevent="show(false)"
+          >稍后</a>
+        </div>
       </div>
     </template>
   </Popover>
@@ -206,15 +226,10 @@ onBeforeUnmount(() => clearTimeout(timer))
 [aria-current="step"] .segment::before {
   content: "";
   display: block;
-  width: 55%;
+  width: 60%;
   height: 100%;
   background: var(--wao-primary);
   border-radius: inherit;
-  transform: translateX(40%);
-}
-@media (prefers-reduced-motion: no-preference) {
-  [aria-current="step"] .segment::before { animation: update-scan 1.3s ease-in-out infinite alternate; }
-  @keyframes update-scan { from { transform: translateX(0); } to { transform: translateX(82%); } }
 }
 .update-trigger.compact { justify-content: center; }
 .update-icon {
@@ -232,17 +247,57 @@ onBeforeUnmount(() => clearTimeout(timer))
 .update-trigger:hover, .update-trigger:focus-visible { color: var(--wao-primary-text); }
 .update-trigger:hover .update-icon, .update-trigger:focus-visible .update-icon { border-color: currentColor; }
 .update-trigger:active .update-icon { background: var(--wao-primary); color: var(--wao-on-primary); }
-@media (prefers-reduced-motion: no-preference) {
-  .update-icon svg { animation: update-nudge 2.8s ease-in-out 3; }
-  .update-trigger:is(:hover, :focus-visible, :active) svg { animation: none; transform: translateY(-1px); }
-  .update-trigger:active svg { transform: translateY(1px); }
-  @keyframes update-nudge {
-    0%, 32%, 100% { transform: translateY(0); }
-    12% { transform: translateY(-3px); }
-    22% { transform: translateY(1px); }
-  }
-}
 .update-trigger:focus-visible { outline: 2px solid var(--wao-primary); }
+.update-header-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: var(--wao-space-2);
+}
+.update-action-primary,
+.update-action-later {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: var(--wao-radius-control);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+.update-action-primary {
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  border: 1px solid var(--wao-primary);
+}
+.update-action-primary:hover {
+  background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
+  color: var(--wao-on-primary);
+}
+.update-action-later {
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  border: 1px solid var(--wao-line);
+}
+.update-action-later:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.update-action-primary:focus-visible,
+.update-action-later:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
 .update-tip { max-width: min(440px, 78vw); max-height: 70dvh; overflow: auto; overflow-wrap: anywhere; color: var(--wao-text); }
 .update-tip p { margin: var(--wao-space-1) 0 0; white-space: pre-line; max-height: 10em; overflow: auto; color: var(--wao-text-3); }
 .update-tip ul {

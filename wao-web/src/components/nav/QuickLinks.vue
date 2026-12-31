@@ -69,41 +69,47 @@ onBeforeUnmount(() => {
   <div class="quick-links-wrap">
     <button
       ref="triggerRef"
+      type="button"
       class="ql-trigger"
-      title="快捷链接（Jenkins、GitHub…）"
+      title="快捷链接"
+      aria-label="快捷链接"
       @click="toggle"
     >
-      <i class="ri-links-line"></i>
+      <i class="ri-links-line" aria-hidden="true"></i>
     </button>
 
     <Teleport to="body">
       <Transition name="ql-pop">
         <div v-if="open" ref="panelRef" class="ql-panel" :style="panelStyle">
         <div class="ql-head">
-          <i class="ri-links-line"></i>
+          <i class="ri-links-line" aria-hidden="true"></i>
           <span>快捷链接</span>
-          <button class="ql-manage" title="管理快捷链接" @click="goManage">
-            <i class="ri-settings-3-line"></i>
+          <button type="button" class="ql-manage" title="管理快捷链接" aria-label="管理快捷链接" @click="goManage">
+            <i class="ri-settings-3-line" aria-hidden="true"></i>
           </button>
         </div>
 
-        <div v-if="loading" class="ql-state" aria-busy="true"></div>
-        <div v-else-if="loadError" class="ql-state error">
+        <div v-if="loading" class="ql-state" role="status" aria-busy="true">
+          <i class="ri-time-line" aria-hidden="true"></i>
+          <span>正在读取快捷链接</span>
+        </div>
+        <div v-else-if="loadError" class="ql-state error" role="alert">
+          <i class="ri-error-warning-line" aria-hidden="true"></i>
           <span>读取失败，当前显示默认链接</span>
-          <button @click="retryLoad">重试</button>
+          <button type="button" @click="retryLoad">重试</button>
         </div>
 
-        <button v-for="link in links" :key="link.id" class="ql-item" draggable="true" @dragstart="shortcuts.start({ key: 'link:' + link.id, label: link.label, icon: link.icon, path: quickLinkPath(link.id), quickLinkId: link.id }, $event)" @dragend="shortcuts.end" @click="visit(link)">
-          <i :class="link.icon"></i>
+        <button v-for="link in links" :key="link.id" type="button" class="ql-item" draggable="true" @dragstart="shortcuts.start({ key: 'link:' + link.id, label: link.label, icon: link.icon, path: quickLinkPath(link.id), quickLinkId: link.id }, $event)" @dragend="shortcuts.end" @click="visit(link)">
+          <i :class="link.icon" aria-hidden="true"></i>
           <span class="ql-text">
             <span class="ql-label">{{ link.label }}</span>
             <span v-if="link.subtitle" class="ql-sub">{{ link.subtitle }}</span>
           </span>
-          <i :class="link.openMode === 'TAB' ? 'ri-layout-right-line' : 'ri-external-link-line'" class="ql-ext"></i>
+          <i :class="link.openMode === 'TAB' ? 'ri-layout-right-line' : 'ri-external-link-line'" class="ql-ext" aria-hidden="true"></i>
         </button>
 
-        <div v-if="links.length === 0" class="ql-empty">
-          暂无快捷链接，<a class="ql-empty-link" @click="goManage">前往添加</a>
+        <div v-if="!loading && links.length === 0" class="ql-empty">
+          暂无快捷链接，<button type="button" class="ql-empty-link" @click="goManage">前往添加</button>
         </div>
         </div>
       </Transition>
@@ -138,27 +144,28 @@ onBeforeUnmount(() => {
 .ql-panel {
   position: fixed;
   z-index: 1200;
-  width: 260px;
+  width: 256px;
   max-height: min(70vh, 520px);
   overflow-y: auto;
-  padding: 8px;
+  padding: 6px;
   border: 1px solid var(--wao-line);
-  border-radius: 12px;
+  border-radius: var(--wao-radius-nav);
   background: var(--wao-bg-card);
-  box-shadow: 0 8px 30px rgba(20, 25, 45, 0.12);
+  box-shadow: var(--wao-shadow-pop);
 }
 
 .ql-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px 8px;
-  font-size: 12px;
+  padding: 5px 8px 7px;
+  font-size: var(--wao-font-caption);
   font-weight: 600;
   color: var(--wao-text-2);
 }
 .ql-head i {
   font-size: 14px;
+  color: var(--wao-text-3);
 }
 .ql-head span {
   flex: 1;
@@ -167,44 +174,63 @@ onBeforeUnmount(() => {
   border: none;
   background: none;
   cursor: pointer;
-  color: var(--wao-text-faint);
-  padding: 2px;
-  border-radius: 5px;
+  color: var(--wao-text-3);
+  padding: 3px;
+  border-radius: var(--wao-radius-control-inner);
   display: flex;
   align-items: center;
 }
 .ql-manage:hover {
-  color: var(--wao-text-2);
+  color: var(--wao-text);
   background: var(--wao-bg-hover);
+}
+.ql-manage:focus-visible,
+.ql-trigger:focus-visible,
+.ql-item:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
 }
 .ql-manage i {
   font-size: 13px;
 }
 
 .ql-empty {
-  padding: 16px 8px;
+  padding: 14px 8px;
   text-align: center;
-  font-size: 12px;
-  color: var(--wao-text-weak);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
 }
 .ql-state {
-  margin: 0 5px 5px;
-  padding: 7px 8px;
+  margin: 0 4px 6px;
+  padding: 6px 8px;
   border-radius: 7px;
   background: var(--wao-bg-sub);
-  color: var(--wao-text-weak);
-  font-size: 10.5px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
-.ql-state.error { color: var(--wao-danger-strong); }
+.ql-state.error {
+  color: var(--wao-danger-strong);
+  background: var(--wao-danger-bg);
+}
 .ql-state span { flex: 1; }
-.ql-state button { border: 0; background: none; color: inherit; cursor: pointer; }
-.spin { animation: ql-spin .9s linear infinite; }
-@keyframes ql-spin { to { transform: rotate(360deg); } }
+.ql-state button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  cursor: pointer;
+}
 .ql-empty-link {
+  border: 0;
+  background: none;
+  padding: 0;
   color: var(--wao-primary-text);
+  font: inherit;
   cursor: pointer;
   text-decoration: underline;
 }
@@ -214,12 +240,12 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 8px;
+  padding: 6px 8px;
   border: none;
   border-radius: 7px;
   background: transparent;
   color: var(--wao-text);
-  font-size: 12.5px;
+  font-size: var(--wao-font-caption);
   text-align: left;
   cursor: pointer;
 }
@@ -242,21 +268,22 @@ onBeforeUnmount(() => {
 }
 .ql-label {
   font-weight: 500;
+  color: var(--wao-text);
 }
 .ql-sub {
-  font-size: 10.5px;
-  color: var(--wao-text-weak);
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .ql-ext {
   font-size: 12px;
-  color: var(--wao-text-faint);
+  color: var(--wao-text-3);
   flex-shrink: 0;
 }
 .ql-item:hover .ql-ext {
-  color: var(--wao-text-3);
+  color: var(--wao-text);
 }
 
 /* 过渡动画 */
