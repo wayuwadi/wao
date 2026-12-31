@@ -279,7 +279,8 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     const readonlyNode = document.body.querySelector('.orca-node-readonly')
     expect(readonlyNode?.textContent).toContain('Home-Win32G')
     expect(readonlyNode?.textContent).toContain('Windows')
-    expect(readonlyNode?.textContent).toContain('在线')
+    expect(readonlyNode?.textContent).not.toContain('在线')
+    expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('在线直连')
     expect(document.body.textContent).not.toContain('家中 Mac')
     wrapper.unmount()
     document.body.replaceChildren()
@@ -339,7 +340,7 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     // 下方已有执行节点选择器时，目标 Bot 收起态不重复展示宿主机/在线胶囊
     expect(botTrigger.querySelector('.orca-picker-pill')).toBeNull()
     expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('在线直连')
-    expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('预计数秒内自动投递')
+    expect(document.body.querySelector('.orca-route-hint')?.getAttribute('title')).toContain('预计数秒内自动投递')
 
     // 展开自定义 Bot 选择器，核验去重后的选项内容与统一的「主机 · 状态」顺序
     botTrigger.click()
@@ -378,6 +379,7 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     expect(nodeTrigger.dataset.value).toBe('win_home_24h')
     expect(nodeTrigger.textContent).toContain('Home-Win32G')
     expect(nodeTrigger.textContent).toContain('Windows')
+    expect(nodeTrigger.textContent).not.toContain('在线')
     expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('在线直连')
   })
 
@@ -505,7 +507,7 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     })
     await flushPromises()
 
-    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('已勾选 21 / 60 个附件')
+    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('附件 21/21')
     expect(document.body.querySelector('.orca-att-limit-hint')).toBeNull()
 
     const submitBtn = () =>
@@ -551,7 +553,7 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     })
     await flushPromises()
 
-    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('已勾选 61 / 60 个附件')
+    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('附件 61/61')
     expect(document.body.querySelector('.orca-att-limit-hint.is-danger')?.textContent).toContain(
       '附件数量超限（最多 60 个，当前 61 个）',
     )
@@ -563,7 +565,7 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     firstCheck.dispatchEvent(new Event('change', { bubbles: true }))
     await flushPromises()
 
-    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('已勾选 60 / 60 个附件')
+    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('附件 60/61')
     expect(document.body.querySelector('.orca-att-limit-hint')?.textContent).toContain('已接近单次 60 个附件上限')
     expect(document.body.querySelector('.orca-att-limit-hint.is-danger')).toBeNull()
     expect(submitBtn().disabled).toBe(false)
