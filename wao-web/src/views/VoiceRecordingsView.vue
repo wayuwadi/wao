@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
@@ -7,6 +7,7 @@ import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useWeReadStore } from '@/stores/weread'
 import { useConfirmAction } from '@/composables/confirmAction'
+import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { toast } from '@/composables/toast'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
@@ -84,6 +85,8 @@ const detail = ref<VoiceRecordingDetail | null>(null)
 const loadingDetail = ref(false)
 const detailError = ref('')
 const activeTab = ref<DetailTab>('raw')
+const detailFullscreen = ref(false)
+const detailSectionRef = ref<HTMLElement | null>(null)
 
 const editableTitle = ref('')
 const editableMdDraft = ref('')
@@ -202,6 +205,32 @@ const transcriptMatchCount = computed(() =>
 
 watch(transcriptQuery, () => {
   activeMatchIdx.value = 0
+})
+
+function enterDetailFullscreen() {
+  if (!detail.value) return
+  detailFullscreen.value = true
+}
+
+function exitDetailFullscreen() {
+  if (!detailFullscreen.value) return
+  detailFullscreen.value = false
+  void nextTick(() => {
+    detailSectionRef.value
+      ?.querySelector<HTMLButtonElement>('[data-testid="voice-fullscreen-toggle"]')
+      ?.focus({ preventScroll: true })
+  })
+}
+
+function toggleDetailFullscreen() {
+  if (detailFullscreen.value) exitDetailFullscreen()
+  else enterDetailFullscreen()
+}
+
+useOverlayDismiss(() => detailFullscreen.value, exitDetailFullscreen)
+
+watch(detail, (val) => {
+  if (!val) detailFullscreen.value = false
 })
 
 // -------- Data Loading --------
@@ -787,6 +816,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  detailFullscreen.value = false
   window.removeEventListener(FOCUS_LATEST_EVENT, focusLatestRecording)
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
   if (macImportRefreshTimer) {
@@ -1071,7 +1101,15 @@ onBeforeUnmount(() => {
     </aside>
 
     <!-- Right Column: 单行顶栏 + 满屏阅读区 -->
-    <section class="voice-detail" aria-label="录音纪要阅读区">
+    <Teleport to="body" :disabled="!detailFullscreen">
+    <section
+      ref="detailSectionRef"
+      class="voice-detail"
+      :class="{ 'is-fullscreen': detailFullscreen }"
+      :role="detailFullscreen ? 'dialog' : undefined"
+      :aria-modal="detailFullscreen ? 'true' : undefined"
+      :aria-label="detailFullscreen ? '录音纪要全屏阅读区' : '录音纪要阅读区'"
+    >
       <WaoEmptyState
         v-if="!detail && !loadingDetail"
         icon="ri-mic-line"
@@ -1148,6 +1186,20 @@ onBeforeUnmount(() => {
             >
               {{ detail.archivedDocId ? '再次归档' : '归档' }}
             </WaoButton>
+            <WaoButton
+              variant="ghost"
+              size="small"
+              class="fullscreen-btn"
+              :class="{ active: detailFullscreen }"
+              data-testid="voice-fullscreen-toggle"
+              :aria-label="detailFullscreen ? '退出全屏' : '全屏展开'"
+              :title="detailFullscreen ? '退出全屏（Esc）' : '全屏展开'"
+              :aria-pressed="detailFullscreen"
+              @click="toggleDetailFullscreen"
+            >
+              <i :class="detailFullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'" aria-hidden="true" />
+              <span>{{ detailFullscreen ? '退出全屏' : '全屏展开' }}</span>
+            </WaoButton>
             <button
               ref="moreBtnRef"
               type="button"
@@ -1201,11 +1253,11 @@ onBeforeUnmount(() => {
           </form>
         </WaoPopover>
 
-        <!-- 阅读区：总结 Tab 铺满整个右栏，单滚动条 -->
+        <!-- 阅读区：总结、可编辑、原文均铺满整个右栏 -->
         <div
           v-scroll-indicator
           class="detail-body"
-          :class="{ 'is-bleed': activeTab === 'raw' }"
+          :class="{ 'is-bleed': activeTab === 'raw', 'is-fill': activeTab !== 'raw' }"
           data-testid="voice-detail-body"
         >
           <VoiceRecapSandboxFrame
@@ -1306,7 +1358,7 @@ onBeforeUnmount(() => {
               </WaoButton>
             </div>
 
-            <div class="transcript-content">
+            <div v-scroll-indicator class="transcript-content">
               <p v-if="!highlightedParagraphs.length" class="transcript-empty">这条纪要暂无原文。</p>
               <p v-for="(segs, pIdx) in highlightedParagraphs" :key="pIdx" class="transcript-p">
                 <template v-for="(seg, sIdx) in segs" :key="sIdx">
@@ -1324,6 +1376,7 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </section>
+    </Teleport>
 
     <VoiceRecordingDialogs
       :archive-open="archiveOpen"
@@ -1731,6 +1784,19 @@ onBeforeUnmount(() => {
   background: var(--wao-bg-card);
 }
 
+.voice-detail.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: var(--wao-z-panel);
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  color: var(--wao-text);
+  font-family: var(--wao-font);
+  font-size: var(--wao-font-body);
+}
+
 .detail-loading {
   padding: var(--wao-space-4);
   text-align: center;
@@ -1810,6 +1876,16 @@ onBeforeUnmount(() => {
   color: var(--wao-text-2);
 }
 
+.fullscreen-btn {
+  color: var(--wao-text-2);
+  white-space: nowrap;
+}
+
+.fullscreen-btn.active {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+
 .detail-body {
   flex: 1;
   min-height: 0;
@@ -1823,15 +1899,29 @@ onBeforeUnmount(() => {
   background: var(--wao-bg-card);
 }
 
-.editor-wrap {
-  max-width: 880px;
-  margin-inline: auto;
+.detail-body.is-fill {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  overflow: hidden;
+  padding: 12px 16px 16px;
+}
+
+.voice-detail.is-fullscreen .detail-body.is-fill {
+  padding: 14px 20px 18px;
+}
+
+.editor-wrap {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .protection-banner {
+  flex: 0 0 auto;
   padding: 8px 12px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-warning-bg);
@@ -1853,6 +1943,9 @@ onBeforeUnmount(() => {
 
 /* Editable Document */
 .editor-shell {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
   background: var(--wao-bg-card);
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
@@ -1862,6 +1955,7 @@ onBeforeUnmount(() => {
 }
 
 .editor-bar {
+  flex: 0 0 auto;
   padding: 8px 12px;
   border-bottom: 1px solid var(--wao-line);
   display: flex;
@@ -1902,12 +1996,16 @@ onBeforeUnmount(() => {
 }
 
 .markdown-textarea {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
   width: 100%;
-  min-height: 460px;
-  padding: 18px 20px;
+  box-sizing: border-box;
+  padding: 18px 22px;
   border: 0;
   outline: none;
-  resize: vertical;
+  resize: none;
+  overflow-y: auto;
   background: var(--wao-bg-card);
   color: var(--wao-text);
   font-family: inherit;
@@ -1916,8 +2014,11 @@ onBeforeUnmount(() => {
 }
 
 .markdown-preview {
-  min-height: 460px;
-  padding: 18px 22px;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  padding: 18px 24px;
   color: var(--wao-text);
   font-size: var(--wao-font-doc);
   line-height: var(--wao-line-doc);
@@ -1940,18 +2041,23 @@ onBeforeUnmount(() => {
 
 /* Transcript */
 .transcript-shell {
-  max-width: 880px;
-  margin-inline: auto;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
   background: var(--wao-bg-card);
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
-  padding: 16px 18px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 14px;
 }
 
 .transcript-toolbar {
+  flex: 0 0 auto;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--wao-line);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1999,6 +2105,10 @@ onBeforeUnmount(() => {
 }
 
 .transcript-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 22px 24px;
   display: flex;
   flex-direction: column;
   gap: 12px;

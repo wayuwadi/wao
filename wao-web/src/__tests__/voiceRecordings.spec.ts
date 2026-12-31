@@ -797,4 +797,147 @@ describe('VoiceRecordingsView minimal redesign', () => {
     expect(mac.text()).toContain('按 Fn + A 唤起微信输入法开始录音，定稿后会自动同步到这里。')
     mac.unmount()
   })
+
+  it('fills the right pane on 可编辑/原文, toggles unified fullscreen across all 3 tabs, and handles Esc safely with IME and nested dialogs', async () => {
+    const wrapper = mount(VoiceRecordingsView, {
+      attachTo: document.body,
+      global: { stubs: { WaoPopover: popoverStub } },
+    })
+    await flushPromises()
+
+    const detailSection = () => document.body.querySelector<HTMLElement>('section.voice-detail')!
+    const toggle = () => detailSection().querySelector<HTMLButtonElement>('[data-testid="voice-fullscreen-toggle"]')!
+    const detailBody = () => detailSection().querySelector<HTMLElement>('[data-testid="voice-detail-body"]')!
+    const tabs = () => Array.from(detailSection().querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+
+    // 默认「总结」为 is-bleed，且右上角展示统一「全屏展开」按钮
+    expect(detailBody().classList.contains('is-bleed')).toBe(true)
+    expect(detailBody().classList.contains('is-fill')).toBe(false)
+    expect(toggle().textContent).toContain('全屏展开')
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+    expect(toggle().querySelector('i')?.classList.contains('ri-fullscreen-line')).toBe(true)
+    expect(detailSection().classList.contains('is-fullscreen')).toBe(false)
+
+    // 切到「可编辑」：铺满右栏 is-fill，并保留预览排版与保存保护
+    tabs()[1]!.click()
+    await flushPromises()
+    expect(detailBody().classList.contains('is-fill')).toBe(true)
+    expect(detailBody().classList.contains('is-bleed')).toBe(false)
+    expect(detailSection().querySelector('textarea.markdown-textarea')).toBeTruthy()
+
+    // 点击「全屏展开」进入全屏（Teleport 到 body 避免被容器裁切）
+    toggle().click()
+    await flushPromises()
+    expect(detailSection().classList.contains('is-fullscreen')).toBe(true)
+    expect(detailSection().getAttribute('role')).toBe('dialog')
+    expect(toggle().textContent).toContain('退出全屏')
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+    expect(toggle().querySelector('i')?.classList.contains('ri-fullscreen-exit-line')).toBe(true)
+
+    // 全屏下切换「预览排版」/「返回编辑」保持全屏不退出
+    const previewBtn = () =>
+      Array.from(detailSection().querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.trim() === '预览排版' || b.textContent?.trim() === '返回编辑',
+      )!
+    expect(previewBtn().textContent?.trim()).toBe('预览排版')
+    previewBtn().click()
+    await flushPromises()
+    expect(detailSection().querySelector('.markdown-preview')).toBeTruthy()
+    expect(previewBtn().textContent?.trim()).toBe('返回编辑')
+    expect(detailSection().classList.contains('is-fullscreen')).toBe(true)
+    previewBtn().click()
+    await flushPromises()
+    expect(detailSection().querySelector('textarea.markdown-textarea')).toBeTruthy()
+
+    // 全屏下切换到「原文」仍维持全屏且 is-fill
+    tabs()[2]!.click()
+    await flushPromises()
+    expect(detailBody().classList.contains('is-fill')).toBe(true)
+    expect(detailSection().classList.contains('is-fullscreen')).toBe(true)
+    expect(detailSection().querySelectorAll('.transcript-p')).toHaveLength(2)
+
+    // IME 输入法组合态按 Esc 不退出全屏
+    const imeEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    Object.defineProperty(imeEsc, 'isComposing', { value: true })
+    document.dispatchEvent(imeEsc)
+    await flushPromises()
+    expect(detailSection().classList.contains('is-fullscreen')).toBe(true)
+
+    // 嵌套弹窗（归档弹窗）打开时，按 Esc 仅关闭弹窗，不劫持/退出全屏
+    detailSection().querySelector<HTMLButtonElement>('[data-testid="voice-archive"]')!.click()
+    await flushPromises()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(detailSection().classList.contains('is-fullscreen')).toBe(true)
+
+    // 再次按 Esc 退出全屏
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(detailSection().classList.contains('is-fullscreen')).toBe(false)
+    expect(toggle().textContent).toContain('全屏展开')
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+
+    // 再次进入全屏后卸载组件：完整清理监听且不留残留节点
+    toggle().click()
+    await flushPromises()
+    expect(document.body.querySelector('section.voice-detail.is-fullscreen')).toBeTruthy()
+    wrapper.unmount()
+    expect(document.body.querySelector('section.voice-detail.is-fullscreen')).toBeNull()
+  })
+
+  it('preserves prefill hint and protection notice on save in 可编辑 tab', async () => {
+    apiMocks.fetchVoiceRecordingDetail.mockResolvedValueOnce({
+      id: 'vr-1',
+      folderId: null,
+      source: 'wetype_mac',
+      externalVoiceId: 'v1',
+      externalVersion: 1,
+      title: '未手改录音',
+      recordedAt: Date.now(),
+      durationMs: 10 * 60_000,
+      transcriptText: '录音原文内容',
+      rawHtml: '<html><body><p>总结要点</p></body></html>',
+      shareToken: null,
+      editableMarkdown: null,
+      userEdited: false,
+      waoAnalysisJson: null,
+      waoTemplateId: null,
+      archivedDocId: null,
+    })
+    apiMocks.patchVoiceRecording.mockResolvedValueOnce({
+      id: 'vr-1',
+      folderId: null,
+      source: 'wetype_mac',
+      externalVoiceId: 'v1',
+      externalVersion: 1,
+      title: '未手改录音',
+      recordedAt: Date.now(),
+      durationMs: 10 * 60_000,
+      transcriptText: '录音原文内容',
+      rawHtml: '<html><body><p>总结要点</p></body></html>',
+      shareToken: null,
+      editableMarkdown: '# 未手改录音\n\n已修订内容',
+      userEdited: true,
+      waoAnalysisJson: null,
+      waoTemplateId: null,
+      archivedDocId: null,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
+
+    expect(wrapper.text()).toContain('已根据总结预填，保存后你的修改将受到保护')
+    const textarea = wrapper.get('textarea.markdown-textarea')
+    await textarea.setValue('# 未手改录音\n\n已修订内容')
+    const saveBtn = wrapper.findAll('button').find((b) => b.text().startsWith('保存正文'))!
+    await saveBtn.trigger('click')
+    await flushPromises()
+
+    expect(apiMocks.patchVoiceRecording).toHaveBeenCalledWith('vr-1', {
+      editableMarkdown: '# 未手改录音\n\n已修订内容',
+    })
+    expect(wrapper.text()).toContain('你的修改不会被后续更新覆盖')
+    wrapper.unmount()
+  })
 })
