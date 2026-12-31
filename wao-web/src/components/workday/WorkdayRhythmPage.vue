@@ -169,6 +169,9 @@ const remainingCopy = computed(() => {
 const weekdayLabel = computed(
   () => ['一', '二', '三', '四', '五', '六', '日'][clock.value.weekday - 1],
 )
+const clockTimeLabel = computed(
+  () => `${String(clock.value.hours).padStart(2, '0')}:${String(clock.value.minutes).padStart(2, '0')}`,
+)
 const energyActionBusy = computed(
   () =>
     dayState.value === 'saving' ||
@@ -870,12 +873,9 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <header class="page-head">
-      <div>
-        <div class="eyebrow">WORKDAY RHYTHM · 上海时间</div>
-        <div class="title-line">
-          <h1>今日节奏</h1>
-          <p>守住精力边界，把每一段时间用在它真正该做的事上。</p>
-        </div>
+      <div class="title-line">
+        <h1>今日节奏</h1>
+        <span class="head-meta">{{ clock.date }} · 星期{{ weekdayLabel }} · {{ clockTimeLabel }}</span>
       </div>
       <div class="head-actions">
         <button
@@ -1708,9 +1708,9 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 16px;
+  min-height: 36px;
 }
-.eyebrow,
 article header small,
 aside header small,
 .editor header small {
@@ -1720,18 +1720,22 @@ aside header small,
   letter-spacing: 1.7px;
 }
 h1 {
-  margin: 5px 0 1px;
-  font-size: 25px;
+  margin: 0;
+  font-size: var(--wao-font-title);
+  line-height: 1.25;
 }
 .title-line {
   display: flex;
   align-items: baseline;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
-.page-head p {
-  margin: 0;
-  color: var(--wao-text-weak);
-  font-size: 13px;
+.head-meta {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 button,
 input,
@@ -1795,7 +1799,7 @@ textarea {
 .hero {
   position: relative;
   min-height: 205px;
-  margin-top: 14px;
+  margin-top: 12px;
   padding: 18px 26px;
   border-radius: 20px;
   overflow: hidden;
@@ -1836,8 +1840,11 @@ textarea {
   padding: 12px 14px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 14px;
-  background: rgba(11, 58, 47, 0.22);
-  backdrop-filter: blur(4px);
+  background: rgba(11, 58, 47, 0.3);
+}
+.hero :deep(.hero-hexagram) {
+  backdrop-filter: none;
+  background: rgba(11, 58, 47, 0.3);
 }
 .hero-flow-head {
   display: flex;
@@ -3265,7 +3272,7 @@ textarea {
   .page-head {
     align-items: center;
   }
-  .page-head p {
+  .head-meta {
     display: none;
   }
   .title-line {

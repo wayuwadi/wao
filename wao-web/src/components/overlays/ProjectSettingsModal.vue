@@ -235,6 +235,13 @@ async function requestClose() {
   if (dirty.value) await save()
   else emit('close')
 }
+function onDialogKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (saving.value || memberConflict.value || draftConflict.value || visibility.saving === projectId) return
+    event.preventDefault()
+    void requestClose()
+  }
+}
 
 async function save() {
   if (saving.value || memberConflict.value || draftConflict.value || session.userId !== draftMember) return
@@ -358,7 +365,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissIcon))
 
 <template>
   <SettingsDialogShell title="清单设置" appearance="compact" width="760px" height="min(620px, calc(100dvh - 48px))" :close-disabled="saving || visibility.saving === projectId" @close="requestClose">
-    <div class="project-settings-body" :inert="saving || undefined">
+    <div class="project-settings-body" :inert="saving || undefined" @keydown="onDialogKeydown">
       <div class="project-settings-main">
       <div v-if="saveError || draftWarning || draftRestored || draftConflict" class="settings-feedback">
         <p v-if="saveError" class="save-error" role="alert">{{ saveError }}</p>
@@ -388,11 +395,12 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissIcon))
                     </button>
                   </div>
                 </details>
-                <input :id="field.id" v-model="name" class="title-input" :aria-invalid="field.invalid" :aria-describedby="field.describedBy" required @keydown.enter.prevent="requestClose" @input="nameError = ''" />
+                <input :id="field.id" v-model="name" class="title-input" autofocus :aria-invalid="field.invalid" :aria-describedby="field.describedBy" required @keydown.enter.exact.prevent="requestClose" @input="nameError = ''" />
               </div>
             </WaoField>
-            <WaoField v-slot="field" label="在智能清单中显示" hint="仅影响我的所有、今天、明天和最近 7 天；此清单仍可单独打开。更改后自动保存。">
+            <WaoField v-slot="field" label="在智能清单中显示" hint="仅控制智能清单聚合展示">
               <select :id="field.id" aria-label="在智能清单中显示" :aria-describedby="field.describedBy"
+                title="仅影响我的所有、今天、明天和最近 7 天；此清单仍可单独打开。更改后自动保存。"
                 :value="visibility.isVisible(projectId) ? 'show' : 'hide'"
                 :disabled="!visibility.loaded || visibility.loading || !!visibility.saving || visibility.conflict(projectId)"
                 @change="visibility.setVisible(projectId, ($event.target as HTMLSelectElement).value === 'show')">
@@ -626,18 +634,24 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissIcon))
 <style scoped>
 .project-settings-body { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .project-settings-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.project-settings-main :deep(.settings-tabs) { gap: 6px; padding: 8px var(--wao-space-3); }
+.project-settings-main :deep(.settings-tabs button) { min-height: 34px; padding: 0 12px; border: 1px solid transparent; border-radius: var(--wao-radius-control); color: var(--wao-text-3); }
+.project-settings-main :deep(.settings-tabs button:hover) { background: var(--wao-bg-hover); color: var(--wao-text); }
+.project-settings-main :deep(.settings-tabs button[aria-selected='true']) { background: var(--wao-bg-hover-2); color: var(--wao-text); border-color: var(--wao-line-strong); font-weight: 600; }
 .basic-form { display: grid; gap: var(--wao-space-2); }
 .basic-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--wao-space-2); }
 .visibility-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: var(--wao-space-1); color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .visibility-feedback div { display: flex; flex-wrap: wrap; gap: var(--wao-space-1); }
 .name-editor { display: flex; gap: 10px; min-width: 0; }
 .icon-picker { position: relative; flex: 0 0 44px; }
-.icon-picker summary { list-style: none; display: flex; align-items: center; justify-content: center; height: 44px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-primary-soft); color: var(--wao-primary-text); cursor: pointer; }
+.icon-picker summary { list-style: none; display: flex; align-items: center; justify-content: center; height: 44px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-sub-2); color: var(--wao-text); cursor: pointer; }
+.icon-picker summary:hover { background: var(--wao-bg-hover-2); border-color: var(--wao-line-strong); }
 .icon-picker summary::-webkit-details-marker { display: none; }
 .icon-picker summary i { font-size: 22px; }
 .icon-grid { position: absolute; left: 0; top: calc(100% + 6px); z-index: 1; width: 210px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 8px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); box-shadow: var(--wao-shadow-pop); background: var(--wao-bg-card); }
 .icon-cell { min-height: 44px; border: 1px solid transparent; border-radius: var(--wao-radius-control); color: var(--wao-text); background: transparent; cursor: pointer; font-size: 20px; }
-.icon-cell:hover, .icon-cell.on { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.icon-cell:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.icon-cell.on { background: var(--wao-bg-hover-2); color: var(--wao-text); border-color: var(--wao-line-strong); }
 .name-editor input { flex: 1; }
 .due-editor { display: flex; align-items: center; gap: 4px; }
 .due-editor input { flex: 1; }
@@ -649,7 +663,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissIcon))
 .members-help { margin: 0; color: var(--wao-text-3); font-size: var(--wao-font-help); line-height: 1.7; }
 .member-list { list-style: none; padding: 0; margin: 16px 0 24px; }
 .member-list li { display: flex; align-items: center; gap: 12px; min-height: 68px; border-bottom: 1px solid var(--wao-line); }
-.member-avatar { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; background: var(--wao-primary-soft); color: var(--wao-primary-text); border-radius: var(--wao-radius-control); }
+.member-avatar { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; background: var(--wao-bg-hover-2); color: var(--wao-text); border-radius: var(--wao-radius-control); }
 .member-info { flex: 1; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
 .member-info small { color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .member-add { display: grid; gap: 8px; }
