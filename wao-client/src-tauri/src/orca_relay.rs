@@ -2961,9 +2961,31 @@ impl RelayLifecycleGuard {
 }
 
 static RELAY_LIFECYCLE: OnceLock<Arc<RelayLifecycleGuard>> = OnceLock::new();
+static SSE_CONNECTED: AtomicBool = AtomicBool::new(false);
+static HEARTBEAT_ONLINE: AtomicBool = AtomicBool::new(false);
 
 fn global_relay_lifecycle() -> &'static Arc<RelayLifecycleGuard> {
     RELAY_LIFECYCLE.get_or_init(|| Arc::new(RelayLifecycleGuard::default()))
+}
+
+pub(crate) fn is_relay_online() -> bool {
+    SSE_CONNECTED.load(Ordering::Acquire) || HEARTBEAT_ONLINE.load(Ordering::Acquire)
+}
+
+fn set_sse_connected(app: &tauri::AppHandle, connected: bool) {
+    let was_online = is_relay_online();
+    SSE_CONNECTED.store(connected, Ordering::Release);
+    if is_relay_online() != was_online {
+        super::refresh_tray_menu(app);
+    }
+}
+
+fn set_heartbeat_online(app: &tauri::AppHandle, online: bool) {
+    let was_online = is_relay_online();
+    HEARTBEAT_ONLINE.store(online, Ordering::Release);
+    if is_relay_online() != was_online {
+        super::refresh_tray_menu(app);
+    }
 }
 
 /// macOS 休眠唤醒时调用：安全唤醒既有唯一中继循环立即恢复同步，绝不重复派生并行线程。
@@ -2990,6 +3012,7 @@ fn spawn_sse_wakeup_listener(
             );
             while token.is_active() {
                 let Some(client) = state.http_session().and_then(|s| s.client) else {
+                    set_sse_connected(&app, false);
                     backoff.reset();
                     let _ = wakeup.wait_for(Duration::from_secs(NO_SESSION_SLEEP_SECS));
                     continue;
@@ -3000,15 +3023,18 @@ fn spawn_sse_wakeup_listener(
                     .timeout(Duration::from_secs(75))
                     .send();
                 let Ok(resp) = resp else {
+                    set_sse_connected(&app, false);
                     let delay = backoff.next_delay();
                     let _ = wakeup.wait_for(delay);
                     continue;
                 };
                 if !resp.status().is_success() {
+                    set_sse_connected(&app, false);
                     let delay = backoff.next_delay();
                     let _ = wakeup.wait_for(delay);
                     continue;
                 }
+                set_sse_connected(&app, true);
                 let connected_at = Instant::now();
                 let mut received_valid_frame = false;
                 let mut reader = BufReader::new(resp);
@@ -3040,6 +3066,7 @@ fn spawn_sse_wakeup_listener(
                     }
                 }
                 sse_parser.reset();
+                set_sse_connected(&app, false);
                 if !token.is_active() {
                     break;
                 }
@@ -3084,6 +3111,7 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
             );
             while token.is_active() {
                 let Some(client) = state.http_session().and_then(|s| s.client) else {
+                    set_heartbeat_online(&app, false);
                     has_pending = false;
                     woken_fast = false;
                     last_ae_sync = None;
@@ -3145,10 +3173,12 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
                 }
                 woken_fast = false;
                 let Some(pending) = send_heartbeat(&client, &device_id, &label, &cache) else {
+                    set_heartbeat_online(&app, false);
                     let delay = error_backoff.next_delay();
                     woken_fast = wakeup.wait_for(delay);
                     continue;
                 };
+                set_heartbeat_online(&app, true);
                 error_backoff.reset();
                 if should_spawn_cli_for_tick(pending, false) && cache.running {
                     if let Some(claimed) = claim_dispatch(&client, &device_id, &cache.bots) {

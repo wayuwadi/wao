@@ -422,6 +422,49 @@ async function saveShotPreferences(folder?: "choose" | "reset") {
     screenshotStatusMsg.value = String(e);
   } finally { savingShotPreferences.value = false; }
 }
+type DesktopHealthStatus = {
+  currentVersion: string;
+  currentCommit?: string | null;
+  updateState: "up_to_date" | "preparing" | "ready" | "failed" | "unknown";
+  targetVersion?: string | null;
+  behind: number;
+  relayOnline: boolean;
+  orcaRelayOnline: boolean;
+  autoEvolveStatus: string;
+  summary: string;
+};
+type SoftReloadResult = {
+  reloaded: boolean;
+  message: string;
+};
+const desktopHealth = ref<DesktopHealthStatus | null>(null);
+const softReloading = ref(false);
+const softReloadNotice = ref("");
+async function refreshDesktopHealth() {
+  if (!isTauri()) return;
+  try {
+    const status = await invoke<DesktopHealthStatus>("desktop_health_status");
+    if (status && typeof status.summary === "string") {
+      desktopHealth.value = status;
+    }
+  } catch {
+    /* ignore read-only health degrade */
+  }
+}
+async function softReloadMainWebview() {
+  if (softReloading.value || !isTauri()) return;
+  softReloading.value = true;
+  try {
+    const res = await invoke<SoftReloadResult>("soft_reload_main_webview");
+    if (res && typeof res.message === "string") {
+      softReloadNotice.value = res.message;
+    }
+  } catch (err) {
+    softReloadNotice.value = String(err);
+  } finally {
+    softReloading.value = false;
+  }
+}
 watch(settings, open => {
   if (!open) {
     stopShortcutRecord();
@@ -429,6 +472,7 @@ watch(settings, open => {
   }
   void refreshScreenshotPermissions();
   void refreshMediaStats();
+  void refreshDesktopHealth();
   if (!shotPreferences.value) void invoke<ShotPreferences>("screenshot_preferences")
     .then(value => { shotPreferences.value = value; }).catch(fail);
 });
@@ -3915,6 +3959,21 @@ defineExpose({
       </template>
       <p v-else>本机截图、窗口/控件吸附、贴图与系统离线 OCR 已就绪。</p>
       <h3 data-mac-setting="mac-update" tabindex="-1">版本更新</h3>
+      <div v-if="!windows" class="desktop-health-row" data-testid="desktop-health-row">
+        <span class="desktop-health-summary">
+          {{
+            desktopHealth?.summary ||
+            (installedVersion ? `v${installedVersion} · 主干状态待读取` : "桌面状态待读取")
+          }}
+        </span>
+        <WaoButton
+          size="sm"
+          :disabled="softReloading"
+          @click="softReloadMainWebview"
+          >{{ softReloading ? "重载中…" : "温和重载界面" }}</WaoButton
+        >
+      </div>
+      <p v-if="softReloadNotice" class="desktop-health-notice" role="status">{{ softReloadNotice }}</p>
       <p v-if="installedVersion">安装包版本 {{ installedVersion }}</p>
       <p v-if="ui">界面版本 UI {{ ui.version }}</p>
       <p v-if="ui?.pending" role="status">界面更新已就绪 · UI {{ ui.pending }}</p>
@@ -4280,5 +4339,27 @@ pre {
 }
 .updater-change-title {
   min-width: 0;
+}
+.desktop-health-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  margin: 8px 0;
+  border: 1px solid var(--wao-line);
+  border-radius: 10px;
+  background: var(--wao-bg-card);
+}
+.desktop-health-summary {
+  min-width: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--wao-text);
+}
+.desktop-health-notice {
+  margin: 4px 0 8px;
+  font-size: 12px;
+  color: var(--wao-text-secondary);
 }
 </style>

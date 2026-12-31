@@ -3102,3 +3102,73 @@ it("wave5: 托盘「全局搜索（⌘K）」与「今日复盘」安全聚焦�
     view.unmount();
   }
 });
+
+it("桌面设置区按需展示克制健康状态行，并支持温和重载界面及冷却反馈", async () => {
+  native.mockReturnValue(true);
+  let reloadCalls = 0;
+  remote.mockImplementation(async (cmd: string, payload?: { action?: string }) => {
+    if (cmd === "desktop_health_status") {
+      return {
+        currentVersion: "2.0.0-alpha.2015",
+        currentCommit: "1111111111111111111111111111111111111111",
+        updateState: "ready",
+        targetVersion: "2.0.0-alpha.2016",
+        behind: 1,
+        relayOnline: true,
+        orcaRelayOnline: true,
+        autoEvolveStatus: "idle",
+        summary: "v2.0.0-alpha.2015 · 新包待更新（落后 1） · 中继在线",
+      };
+    }
+    if (cmd === "soft_reload_main_webview") {
+      reloadCalls += 1;
+      if (reloadCalls === 1) {
+        return {
+          reloaded: true,
+          message: "已温和重载界面，登录态与后台中继保持运行",
+        };
+      }
+      return {
+        reloaded: false,
+        message: "重载冷却中，请 3 秒后再试",
+      };
+    }
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (payload?.action === "open" || payload?.action === "info") {
+      return { profile: "local", online: true };
+    }
+    if (payload?.action === "update_windows") return [];
+    if (payload?.action === "media_cache_stats") {
+      return { count: 0, totalBytes: 0, diskBytes: 0 };
+    }
+  });
+
+  const view = mount(Workspace, { attachTo: document.body });
+  try {
+    for (const dialog of view.findAll("dialog")) {
+      Object.assign(dialog.element, { showModal: vi.fn(), close: vi.fn() });
+    }
+    const host = view.vm as unknown as Host & { details(section?: string): Promise<void> };
+    await host.open({ profile: "local" });
+    await host.details("mac-update");
+    await flushPromises();
+
+    const row = view.get('[data-testid="desktop-health-row"]');
+    expect(row.text()).toContain("v2.0.0-alpha.2015 · 新包待更新（落后 1） · 中继在线");
+
+    const reloadBtn = row.findAll("button").find((b) => b.text().includes("温和重载界面"));
+    expect(reloadBtn).toBeTruthy();
+
+    await reloadBtn!.trigger("click");
+    await flushPromises();
+    expect(reloadCalls).toBe(1);
+    expect(view.text()).toContain("已温和重载界面，登录态与后台中继保持运行");
+
+    await reloadBtn!.trigger("click");
+    await flushPromises();
+    expect(reloadCalls).toBe(2);
+    expect(view.text()).toContain("重载冷却中，请 3 秒后再试");
+  } finally {
+    view.unmount();
+  }
+});

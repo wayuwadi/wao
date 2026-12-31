@@ -1,16 +1,75 @@
 use chrono::{DateTime, FixedOffset};
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::Path,
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 
 use super::orca_monitor::OrcaNeedsYouSnapshot;
 
 const MAIN_BUILD_DIR: &str = "Library/Application Support/WAO-Main-Build";
 const MAX_AVAILABLE_JSON_BYTES: u64 = 65_536;
+const MAX_RESULT_JSON_BYTES: u64 = 16_384;
 const MAX_STATUS_FILE_BYTES: u64 = 1_024;
+pub(crate) const SOFT_RELOAD_COOLDOWN: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SoftReloadResult {
+    pub(crate) reloaded: bool,
+    pub(crate) message: String,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SoftReloadGuard {
+    last_triggered: Mutex<Option<Instant>>,
+}
+
+impl SoftReloadGuard {
+    pub(crate) fn try_acquire(&self) -> Result<(), Duration> {
+        self.try_acquire_at(Instant::now(), SOFT_RELOAD_COOLDOWN)
+    }
+
+    pub(crate) fn try_acquire_at(&self, now: Instant, cooldown: Duration) -> Result<(), Duration> {
+        let mut guard = match self.last_triggered.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(prev) = *guard {
+            let elapsed = now.saturating_duration_since(prev);
+            if elapsed < cooldown {
+                return Err(cooldown.saturating_sub(elapsed));
+            }
+        }
+        *guard = Some(now);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopHealthStatus {
+    pub(crate) current_version: String,
+    pub(crate) current_commit: Option<String>,
+    pub(crate) update_state: String,
+    pub(crate) target_version: Option<String>,
+    pub(crate) behind: usize,
+    pub(crate) relay_online: bool,
+    pub(crate) orca_relay_online: bool,
+    pub(crate) auto_evolve_status: String,
+    pub(crate) summary: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MainBuildResultFile {
+    #[serde(default)]
+    commit: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct AgyQuotaTraySnapshot {
@@ -193,6 +252,179 @@ pub(crate) fn read_main_build_snapshot(
     read_main_build_snapshot_from_dir(&home.join(MAIN_BUILD_DIR), current_version)
 }
 
+fn read_result_file(dir: &Path) -> Option<MainBuildResultFile> {
+    let bytes = read_bounded_regular_file(&dir.join("result.json"), MAX_RESULT_JSON_BYTES)?;
+    serde_json::from_slice::<MainBuildResultFile>(&bytes).ok()
+}
+
+/// Pure on-demand read-only assembly of desktop health status from existing `WAO-Main-Build`
+/// metadata (`available.json` / `result.json` / `status`) and in-memory relay states.
+/// Zero new polling threads, timers, or subprocesses.
+pub(crate) fn build_desktop_health_status_from_dir(
+    dir: &Path,
+    current_version: &str,
+    current_commit: Option<&str>,
+    orca_relay_online: bool,
+    auto_evolve: &AutoEvolveTraySnapshot,
+) -> DesktopHealthStatus {
+    let clean_version = current_version.trim().to_owned();
+    let clean_commit = current_commit
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let relay_online = orca_relay_online && auto_evolve.status != AutoEvolveTrayStatus::Offline;
+    let auto_evolve_status = match auto_evolve.status {
+        AutoEvolveTrayStatus::Idle => "idle",
+        AutoEvolveTrayStatus::Running => "running",
+        AutoEvolveTrayStatus::Stopping => "stopping",
+        AutoEvolveTrayStatus::Offline => "offline",
+    }
+    .to_owned();
+
+    let (update_state, target_version, behind, version_part) =
+        inspect_main_build_health(dir, &clean_version, clean_commit.as_deref());
+    let relay_part = if relay_online { "中继在线" } else { "中继离线" };
+    let summary = format!("v{clean_version} · {version_part} · {relay_part}");
+
+    DesktopHealthStatus {
+        current_version: clean_version,
+        current_commit: clean_commit,
+        update_state,
+        target_version,
+        behind,
+        relay_online,
+        orca_relay_online,
+        auto_evolve_status,
+        summary,
+    }
+}
+
+pub(crate) fn build_desktop_health_status(
+    home: &Path,
+    current_version: &str,
+    current_commit: Option<&str>,
+    orca_relay_online: bool,
+    auto_evolve: &AutoEvolveTraySnapshot,
+) -> DesktopHealthStatus {
+    build_desktop_health_status_from_dir(
+        &home.join(MAIN_BUILD_DIR),
+        current_version,
+        current_commit,
+        orca_relay_online,
+        auto_evolve,
+    )
+}
+
+fn inspect_main_build_health(
+    dir: &Path,
+    clean_current: &str,
+    current_commit: Option<&str>,
+) -> (String, Option<String>, usize, String) {
+    let Ok(running_ver) = Version::parse(clean_current) else {
+        return ("unknown".to_owned(), None, 0, "主干状态未知".to_owned());
+    };
+    let Some(bytes) = read_bounded_regular_file(&dir.join("available.json"), MAX_AVAILABLE_JSON_BYTES) else {
+        return ("unknown".to_owned(), None, 0, "主干状态未知".to_owned());
+    };
+    let Ok(available) = serde_json::from_slice::<MainBuildAvailableFile>(&bytes) else {
+        return ("unknown".to_owned(), None, 0, "主干状态未知".to_owned());
+    };
+    let commit = available.commit.trim();
+    let target_version = available.version.trim().to_owned();
+    if !is_valid_commit_sha(commit) {
+        return ("unknown".to_owned(), None, 0, "主干状态未知".to_owned());
+    }
+    let Ok(target_ver) = Version::parse(&target_version) else {
+        return ("unknown".to_owned(), None, 0, "主干状态未知".to_owned());
+    };
+    if current_commit.is_some_and(|c| c == commit) || !target_ver.cmp_precedence(&running_ver).is_gt() {
+        return ("up_to_date".to_owned(), None, 0, "已是最新".to_owned());
+    }
+
+    let behind = match (alpha_sequence(&target_ver), alpha_sequence(&running_ver)) {
+        (Some(t), Some(r)) => t.saturating_sub(r),
+        _ => 0,
+    };
+    let status_line = read_status_line(dir);
+    let result_file = read_result_file(dir);
+    let has_package_id = available
+        .package_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let status_marks_ready = status_line
+        .as_deref()
+        .is_some_and(|line| line.starts_with("本机更新已就绪") && line.contains(&target_version));
+    let result_marks_ready = result_file
+        .as_ref()
+        .and_then(|r| r.commit.as_deref())
+        .map(str::trim)
+        .is_some_and(|c| c == commit);
+    let status_marks_failed = status_line
+        .as_deref()
+        .is_some_and(|line| line.contains("失败"));
+    let result_marks_failed = result_file
+        .as_ref()
+        .is_some_and(|r| {
+            r.commit.as_deref().map(str::trim).unwrap_or("").is_empty()
+                && r.error
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|e| !e.is_empty())
+        });
+
+    if has_package_id || status_marks_ready || result_marks_ready {
+        let label = if behind > 0 {
+            format!("新包待更新（落后 {behind}）")
+        } else {
+            "新包待更新".to_owned()
+        };
+        return ("ready".to_owned(), Some(target_version), behind, label);
+    }
+    if available.failed_at.is_some() || status_marks_failed || result_marks_failed {
+        return (
+            "failed".to_owned(),
+            Some(target_version),
+            behind,
+            "更新准备失败".to_owned(),
+        );
+    }
+    let label = if behind > 0 {
+        format!("新包准备中（落后 {behind}）")
+    } else {
+        "新包准备中".to_owned()
+    };
+    ("preparing".to_owned(), Some(target_version), behind, label)
+}
+
+pub(crate) fn format_tray_health_status_label(
+    update: &MainBuildUpdateSnapshot,
+    relay_online: bool,
+) -> String {
+    let version_part = match &update.status {
+        MainBuildUpdateStatus::UpToDate => format!("v{} 最新", update.current_version),
+        MainBuildUpdateStatus::Ready { behind, .. } => {
+            if *behind > 0 {
+                format!("v{} 落后 {} 版待更新", update.current_version, behind)
+            } else {
+                format!("v{} 新包待更新", update.current_version)
+            }
+        }
+        MainBuildUpdateStatus::Preparing { behind, .. } => {
+            if *behind > 0 {
+                format!("v{} 落后 {} 版准备中", update.current_version, behind)
+            } else {
+                format!("v{} 新包准备中", update.current_version)
+            }
+        }
+        MainBuildUpdateStatus::Failed { .. } => {
+            format!("v{} 更新准备失败", update.current_version)
+        }
+    };
+    let relay_part = if relay_online { "中继在线" } else { "中继离线" };
+    format!("状态 · {version_part} · {relay_part}")
+}
+
 pub(crate) fn format_remaining_duration(remaining_secs: i64) -> String {
     if remaining_secs <= 0 {
         return "即将截止".to_owned();
@@ -348,9 +580,10 @@ pub(crate) fn build_tray_menu_entries(
     agy_quota: &AgyQuotaTraySnapshot,
     auto_evolve: &AutoEvolveTraySnapshot,
     update: &MainBuildUpdateSnapshot,
+    relay_online: bool,
     now_epoch_secs: i64,
 ) -> Vec<TrayMenuEntry> {
-    let mut entries = Vec::with_capacity(34);
+    let mut entries = Vec::with_capacity(38);
 
     // 0. 托盘顶部实时 AGY 额度余量只读展示
     entries.push(TrayMenuEntry::disabled(
@@ -463,6 +696,17 @@ pub(crate) fn build_tray_menu_entries(
         }
         MainBuildUpdateStatus::UpToDate | MainBuildUpdateStatus::Preparing { .. } => {}
     }
+    entries.push(TrayMenuEntry::Separator);
+
+    // 7. 桌面健康状态与温和重载
+    entries.push(TrayMenuEntry::disabled(
+        "desktop-health-status",
+        format_tray_health_status_label(update, relay_online),
+    ));
+    entries.push(TrayMenuEntry::enabled(
+        "soft-reload-webview",
+        "温和重载界面（释放内存）",
+    ));
     entries.push(TrayMenuEntry::Separator);
 
     entries.push(TrayMenuEntry::Quit);
@@ -609,6 +853,7 @@ mod tests {
             &AgyQuotaTraySnapshot::default(),
             &AutoEvolveTraySnapshot::default(),
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
+            true,
             now,
         );
         assert_unique_ids_and_no_sensitive_leaks(&idle_entries);
@@ -626,6 +871,8 @@ mod tests {
         assert!(!idle_tree.contains("auto-evolve-emergency-stop"));
         assert!(idle_tree.contains("(update-version-status) 版本 v2.0.0-alpha.2016 · 已是最新"));
         assert!(!idle_tree.contains("tray-update-restart"));
+        assert!(idle_tree.contains("[status] (desktop-health-status) 状态 · v2.0.0-alpha.2016 最新 · 中继在线"));
+        assert!(idle_tree.contains("[action] (soft-reload-webview) 温和重载界面（释放内存）"));
 
         // 2. 自进化运行中：清晰显示轮次、剩余时间，并露出「紧急停止自进化」（不露出开启项）
         let running_snap = AutoEvolveTraySnapshot {
@@ -641,6 +888,7 @@ mod tests {
             &AgyQuotaTraySnapshot::default(),
             &running_snap,
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
+            true,
             now,
         );
         assert_unique_ids_and_no_sensitive_leaks(&running_entries);
@@ -663,6 +911,7 @@ mod tests {
             &AgyQuotaTraySnapshot::default(),
             &stopping_snap,
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
+            true,
             now,
         );
         assert_unique_ids_and_no_sensitive_leaks(&stopping_entries);
@@ -684,12 +933,14 @@ mod tests {
             &AgyQuotaTraySnapshot::default(),
             &AutoEvolveTraySnapshot::default(),
             &ready_update,
+            true,
             now,
         );
         assert_unique_ids_and_no_sensitive_leaks(&ready_entries);
         let ready_tree = render_tray_menu_tree(&ready_entries);
         assert!(ready_tree.contains("版本 v2.0.0-alpha.2015 → v2.0.0-alpha.2016（新包已就绪）"));
         assert!(ready_tree.contains("[action] (tray-update-restart) 一键重启更新（v2.0.0-alpha.2016）"));
+        assert!(ready_tree.contains("[status] (desktop-health-status) 状态 · v2.0.0-alpha.2015 落后 1 版待更新 · 中继在线"));
 
         // 5. 离线态：不显示急停项也不显示开启项，文案优雅降级
         let offline_entries = build_tray_menu_entries(
@@ -703,12 +954,14 @@ mod tests {
                 ..Default::default()
             },
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
+            false,
             now,
         );
         assert_unique_ids_and_no_sensitive_leaks(&offline_entries);
         let offline_tree = render_tray_menu_tree(&offline_entries);
         assert!(offline_tree.contains("[status] (agy-quota-status) ⚡ AGY 额度 · 离线（暂不可用）"));
         assert!(offline_tree.contains("✨ 自进化 · 离线（等待联网）"));
+        assert!(offline_tree.contains("[status] (desktop-health-status) 状态 · v2.0.0-alpha.2016 最新 · 中继离线"));
         assert!(!offline_tree.contains("auto-evolve-emergency-stop"));
         assert!(!offline_tree.contains("auto-evolve-open"));
     }
@@ -840,6 +1093,7 @@ mod tests {
             &quota_snap,
             &AutoEvolveTraySnapshot::default(),
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
+            true,
             now,
         );
         let running = build_tray_menu_entries(
@@ -854,6 +1108,7 @@ mod tests {
                 last_notice: None,
             },
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
+            true,
             now,
         );
         let update_ready = build_tray_menu_entries(
@@ -872,6 +1127,7 @@ mod tests {
                     behind: 1,
                 },
             },
+            false,
             now,
         );
 
@@ -884,6 +1140,21 @@ mod tests {
             let tree = render_tray_menu_tree(entries);
             assert!(tree.contains("[action] (global-search) 全局搜索（⌘K）"));
             assert!(tree.contains("[action] (daily-review) 今日复盘"));
+            assert!(tree.contains("[status] (desktop-health-status) "));
+            assert!(tree.contains("[action] (soft-reload-webview) 温和重载界面（释放内存）"));
+            let health_pos = entries
+                .iter()
+                .position(|e| matches!(e, TrayMenuEntry::Item { id, .. } if id == "desktop-health-status"))
+                .expect("desktop-health-status must exist");
+            let reload_pos = entries
+                .iter()
+                .position(|e| matches!(e, TrayMenuEntry::Item { id, .. } if id == "soft-reload-webview"))
+                .expect("soft-reload-webview must exist");
+            assert_eq!(
+                reload_pos,
+                health_pos + 1,
+                "soft-reload-webview must be immediately adjacent to desktop-health-status"
+            );
             println!("=== TRAY MENU [{name}] ===\n{tree}\n");
         }
     }
@@ -896,6 +1167,7 @@ mod tests {
             &AgyQuotaTraySnapshot::default(),
             &AutoEvolveTraySnapshot::default(),
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
+            true,
             now,
         );
         assert_unique_ids_and_no_sensitive_leaks(&entries);
@@ -1080,6 +1352,121 @@ mod tests {
         assert_eq!(resolve_tray_quick_action("wao-settings"), Some("settings"));
         assert_eq!(resolve_tray_quick_action("agy-quota-status"), None);
         assert_eq!(resolve_tray_quick_action("auto-evolve-status"), None);
+        assert_eq!(resolve_tray_quick_action("desktop-health-status"), None);
+        assert_eq!(resolve_tray_quick_action("soft-reload-webview"), None);
         assert_eq!(resolve_tray_quick_action("unknown-id"), None);
+    }
+
+    #[test]
+    fn soft_reload_guard_allows_first_rejects_within_cooldown_and_recovers_after_expiry() {
+        let guard = SoftReloadGuard::default();
+        let t0 = Instant::now();
+        let cooldown = Duration::from_secs(3);
+
+        // 首次允许
+        assert_eq!(guard.try_acquire_at(t0, cooldown), Ok(()));
+
+        // 3s 内重复拒绝并返回剩余冷却时长
+        assert_eq!(
+            guard.try_acquire_at(t0 + Duration::from_millis(500), cooldown),
+            Err(Duration::from_millis(2500))
+        );
+        assert_eq!(
+            guard.try_acquire_at(t0 + Duration::from_millis(2999), cooldown),
+            Err(Duration::from_millis(1))
+        );
+
+        // 过期后恢复允许，并重新开始新的冷却窗口
+        assert_eq!(guard.try_acquire_at(t0 + cooldown, cooldown), Ok(()));
+        assert_eq!(
+            guard.try_acquire_at(t0 + cooldown + Duration::from_secs(1), cooldown),
+            Err(Duration::from_secs(2))
+        );
+    }
+
+    #[test]
+    fn desktop_health_status_covers_up_to_date_ready_missing_metadata_and_relay_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let sha = "ba0644d0eeff47cf548fd318140a4cd3bad60ec5";
+        let idle_ae = AutoEvolveTraySnapshot::default();
+        let offline_ae = AutoEvolveTraySnapshot {
+            status: AutoEvolveTrayStatus::Offline,
+            ..Default::default()
+        };
+
+        // 1. 元数据缺失兜底 + 中继离线
+        let missing = build_desktop_health_status_from_dir(
+            dir.path(),
+            "2.0.0-alpha.2016",
+            None,
+            false,
+            &idle_ae,
+        );
+        assert_eq!(missing.update_state, "unknown");
+        assert_eq!(missing.target_version, None);
+        assert_eq!(missing.behind, 0);
+        assert!(!missing.relay_online);
+        assert_eq!(missing.summary, "v2.0.0-alpha.2016 · 主干状态未知 · 中继离线");
+
+        // 2. 已是最新 + 中继在线
+        fs::write(
+            dir.path().join("available.json"),
+            json!({
+                "commit": sha,
+                "version": "2.0.0-alpha.2016"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let up_to_date = build_desktop_health_status_from_dir(
+            dir.path(),
+            "2.0.0-alpha.2016",
+            Some(sha),
+            true,
+            &idle_ae,
+        );
+        assert_eq!(up_to_date.update_state, "up_to_date");
+        assert!(up_to_date.relay_online);
+        assert_eq!(up_to_date.summary, "v2.0.0-alpha.2016 · 已是最新 · 中继在线");
+
+        // 3. 有新包待更新（通过 result.json 命中 commit 就绪）+ 中继在线
+        fs::write(
+            dir.path().join("result.json"),
+            json!({
+                "id": "req-1",
+                "commit": sha
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ready = build_desktop_health_status_from_dir(
+            dir.path(),
+            "2.0.0-alpha.2014",
+            Some("1111111111111111111111111111111111111111"),
+            true,
+            &idle_ae,
+        );
+        assert_eq!(ready.update_state, "ready");
+        assert_eq!(ready.target_version.as_deref(), Some("2.0.0-alpha.2016"));
+        assert_eq!(ready.behind, 2);
+        assert!(ready.relay_online);
+        assert_eq!(
+            ready.summary,
+            "v2.0.0-alpha.2014 · 新包待更新（落后 2） · 中继在线"
+        );
+
+        // 4. 自动进化明确离线时，中继状态降级为离线
+        let ready_offline = build_desktop_health_status_from_dir(
+            dir.path(),
+            "2.0.0-alpha.2014",
+            None,
+            true,
+            &offline_ae,
+        );
+        assert!(!ready_offline.relay_online);
+        assert_eq!(
+            ready_offline.summary,
+            "v2.0.0-alpha.2014 · 新包待更新（落后 2） · 中继离线"
+        );
     }
 }
