@@ -104,13 +104,12 @@ withDefaults(
 .wao-button--small i {
   font-size: var(--wao-font-body);
 }
-.wao-button[aria-busy='true'] i {
-  animation: wao-button-spin 1s linear infinite;
+.wao-button[aria-busy='true'] {
+  opacity: 0.78;
+  cursor: progress;
 }
-@keyframes wao-button-spin {
-  to {
-    transform: rotate(360deg);
-  }
+.wao-button[aria-busy='true'] i {
+  opacity: 0.85;
 }
 @media (pointer: coarse) {
   .wao-button {
@@ -119,11 +118,6 @@ withDefaults(
   .wao-button--small {
     min-height: 36px;
     padding: 6px 12px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .wao-button[aria-busy='true'] i {
-    animation: none;
   }
 }
 </style>

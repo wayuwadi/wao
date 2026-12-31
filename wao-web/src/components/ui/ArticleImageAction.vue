@@ -498,12 +498,7 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 .spin {
-  animation: article-image-spin 1s linear infinite;
-}
-@keyframes article-image-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  opacity: 0.75;
 }
 .image-error {
   flex-basis: 100%;

@@ -499,19 +499,9 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   z-index: -1;
   border-radius: inherit;
   background: var(--wao-ritual-dot);
+  transform: scale(1.75);
+  opacity: 0.28;
   pointer-events: none;
-  animation: sideRitualBreathe 2.6s ease-in-out infinite;
-}
-@keyframes sideRitualBreathe {
-  0% {
-    transform: scale(1);
-    opacity: 0.45;
-  }
-  50%,
-  100% {
-    transform: scale(2.2);
-    opacity: 0;
-  }
 }
 .side {
   position: relative;
@@ -640,9 +630,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   .item,
   .side.collapsed .item .compact-label {
     transition: none;
-  }
-  .side-ritual-dot {
-    animation: none;
   }
   .item:active:not(.active),
   .item:hover :deep(.nav-icon),

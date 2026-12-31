@@ -477,13 +477,12 @@ function commitRename() {
 .faint {
   color: var(--wao-text-faint);
 }
-.spin {
-  animation: spin 1s linear infinite;
+.status-pill.saving {
+  opacity: 0.72;
+  cursor: progress;
 }
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+.spin {
+  opacity: 0.85;
 }
 .task-row.order-before td { box-shadow: inset 0 2px var(--wao-primary); }
 .task-row.order-after td { box-shadow: inset 0 -2px var(--wao-primary); }

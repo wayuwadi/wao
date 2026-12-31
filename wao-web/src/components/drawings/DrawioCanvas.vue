@@ -1158,17 +1158,7 @@ defineExpose({
 
 .spin {
   display: inline-block;
-  animation: drawioSpin 0.9s linear infinite;
-}
-@keyframes drawioSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .spin {
-    animation: none;
-  }
+  opacity: 0.75;
 }
 @media (pointer: coarse) {
   .topbar-btn,
