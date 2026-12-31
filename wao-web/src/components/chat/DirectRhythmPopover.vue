@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Participant, Room } from '@/api/conversations'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import { useWallClock } from '@/composables/now'
@@ -88,8 +88,21 @@ const needsFastTick = computed(
 useWallClock(now, needsFastTick)
 
 let alive = true
+
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit('close')
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown)
+})
+
 onBeforeUnmount(() => {
   alive = false
+  window.removeEventListener('keydown', onWindowKeydown)
 })
 
 const active = () =>
@@ -300,7 +313,7 @@ function onRemindReady() {
   >
     <div class="rhythm-pop-head">
       <strong class="rhythm-pop-title">日常节奏与状态</strong>
-      <span class="rhythm-pop-sub im-clip">我 / {{ peerDisplayName }} · 一键直达</span>
+      <span class="rhythm-pop-sub im-clip">我 / {{ peerDisplayName }}</span>
     </div>
 
     <div class="rhythm-rows" data-testid="rhythm-overview">
@@ -585,7 +598,8 @@ function onRemindReady() {
         <div v-if="restReminder.isResting" class="rhythm-live-actions">
           <button
             type="button"
-            class="rhythm-btn rhythm-btn--breeze"
+            class="rhythm-btn"
+            :class="waterOverdue && !waterCooling ? 'rhythm-btn--breeze' : 'rhythm-btn--primary'"
             data-testid="rhythm-meditate-expand"
             @click="onExpandMeditate"
           >
@@ -612,7 +626,7 @@ function onRemindReady() {
         </div>
 
         <p v-else-if="!supportsMeditateCheckIn" class="rhythm-card-note">
-          服务端尚未支持冥想同步，本地 5 分钟静息与提醒对方可用。
+          服务端尚未支持冥想同步，本地静息与提醒可用。
         </p>
       </section>
     </div>
@@ -629,8 +643,8 @@ function onRemindReady() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 2px 9px;
-  margin-bottom: 9px;
+  padding: 0 4px 9px;
+  margin-bottom: 6px;
   border-bottom: 1px solid var(--wao-divider);
 }
 
@@ -652,28 +666,44 @@ function onRemindReady() {
 .rhythm-rows {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 
 .rhythm-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 9px 10px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-nav);
-  background: var(--wao-bg-sub);
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
   transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 
-.rhythm-card.is-water-due {
-  background: var(--wao-water-rest-accent-soft);
-  border-color: var(--wao-water-rest-accent-line);
+.rhythm-card + .rhythm-card {
+  position: relative;
 }
 
+.rhythm-card + .rhythm-card::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: 8px;
+  right: 8px;
+  height: 1px;
+  background: var(--wao-divider);
+  pointer-events: none;
+}
+
+.rhythm-card.is-water-due,
 .rhythm-card.is-meditating {
-  background: var(--wao-water-rest-breeze-soft);
-  border-color: var(--wao-water-rest-breeze-line);
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line-strong);
+}
+
+.rhythm-card.is-water-due::before,
+.rhythm-card.is-meditating::before {
+  opacity: 0;
 }
 
 .rhythm-card-main {
@@ -687,7 +717,7 @@ function onRemindReady() {
 .rhythm-card-left {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
   flex: 1;
 }
@@ -706,6 +736,7 @@ function onRemindReady() {
 .rhythm-icon {
   flex: none;
   font-size: var(--wao-font-body);
+  color: var(--wao-text-2);
 }
 
 .rhythm-icon.is-water {
@@ -718,10 +749,6 @@ function onRemindReady() {
 
 .rhythm-icon.is-offline {
   color: var(--wao-offline-accent);
-}
-
-.rhythm-icon.is-breathing {
-  animation: waoPulse 3.2s ease-in-out infinite;
 }
 
 .rhythm-state-dot {
@@ -748,21 +775,18 @@ function onRemindReady() {
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
-  border-radius: var(--wao-radius-pill);
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.25;
-}
-
-.rhythm-badge.is-water {
-  background: var(--wao-bg-card);
-  border: 1px solid var(--wao-water-rest-accent-line);
-  color: var(--wao-water-rest-accent);
 }
 
 .rhythm-live-clock {
   margin-inline-start: auto;
-  color: var(--wao-water-rest-breeze);
+  color: var(--wao-text);
   font-size: var(--wao-font-help);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -797,25 +821,14 @@ function onRemindReady() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--wao-text-2);
 }
 
-.rhythm-meta-val.is-ready {
-  color: var(--wao-ready-accent);
-  font-weight: 500;
-}
-
-.rhythm-meta-val.is-offline {
-  color: var(--wao-offline-accent);
-  font-weight: 500;
-}
-
-.rhythm-meta-val.is-water {
-  color: var(--wao-water-rest-accent);
-  font-weight: 500;
-}
-
+.rhythm-meta-val.is-ready,
+.rhythm-meta-val.is-offline,
+.rhythm-meta-val.is-water,
 .rhythm-meta-val.is-breeze {
-  color: var(--wao-water-rest-breeze);
+  color: var(--wao-text);
   font-weight: 500;
 }
 
@@ -852,20 +865,28 @@ function onRemindReady() {
   color: var(--wao-text);
   font-family: inherit;
   font-size: var(--wao-font-caption);
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.25;
   white-space: nowrap;
   cursor: pointer;
   transition:
     background-color 0.15s ease,
     border-color 0.15s ease,
-    color 0.15s ease,
-    opacity 0.15s ease;
+    color 0.15s ease;
+}
+
+.rhythm-card-actions > button.rhythm-btn[type='button']:hover:not(:disabled),
+.rhythm-live-actions > button.rhythm-btn[type='button']:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
 }
 
 .rhythm-card-actions > button.rhythm-btn[type='button']:disabled,
 .rhythm-live-actions > button.rhythm-btn[type='button']:disabled {
-  opacity: 0.62;
+  background: var(--wao-bg-sub-2);
+  border-color: var(--wao-line);
+  color: var(--wao-text-3);
   cursor: not-allowed;
 }
 
@@ -873,106 +894,47 @@ function onRemindReady() {
   width: 28px;
   padding: 0;
   color: var(--wao-text-2);
-  font-weight: 500;
-}
-
-.rhythm-card-actions > button.rhythm-btn--icon[type='button']:hover:not(:disabled) {
-  background: var(--wao-bg-hover);
-  border-color: var(--wao-line-strong);
-  color: var(--wao-text);
 }
 
 .rhythm-card-actions > button.rhythm-btn--icon.is-reminded[type='button']:disabled {
-  opacity: 0.85;
-  color: var(--wao-ready-accent);
-  border-color: var(--wao-ready-line);
-  background: var(--wao-ready-soft);
-  cursor: default;
-}
-
-.rhythm-card-actions > button.rhythm-btn--ready[type='button'] {
-  background: var(--wao-ready-soft);
-  border-color: var(--wao-ready-line);
-  color: var(--wao-ready-accent);
-}
-
-.rhythm-card-actions > button.rhythm-btn--ready[type='button']:hover:not(:disabled) {
-  border-color: var(--wao-ready-accent);
-}
-
-.rhythm-card-actions > button.rhythm-btn--offline[type='button'] {
-  background: var(--wao-offline-soft);
-  border-color: var(--wao-offline-line);
-  color: var(--wao-offline-accent);
-}
-
-.rhythm-card-actions > button.rhythm-btn--offline[type='button']:hover:not(:disabled) {
-  border-color: var(--wao-offline-accent);
-}
-
-.rhythm-card-actions > button.rhythm-btn--water[type='button'] {
-  background: var(--wao-water-rest-accent-soft);
-  border-color: var(--wao-water-rest-accent-line);
-  color: var(--wao-water-rest-accent);
-}
-
-.rhythm-card-actions > button.rhythm-btn--water[type='button']:hover:not(:disabled) {
-  border-color: var(--wao-water-rest-accent);
-}
-
-.rhythm-card-actions > button.rhythm-btn--water-solid[type='button'] {
-  background: var(--wao-water-rest-primary-bg);
-  border-color: var(--wao-water-rest-primary-bg);
-  color: var(--wao-water-rest-primary-fg);
-}
-
-.rhythm-card-actions > button.rhythm-btn--water-solid[type='button']:hover:not(:disabled) {
-  background: var(--wao-water-rest-primary-hover);
-  border-color: var(--wao-water-rest-primary-hover);
-}
-
-.rhythm-card-actions > button.rhythm-btn.is-cooling[type='button']:disabled {
-  opacity: 0.92;
-  background: var(--wao-water-rest-accent-soft);
-  border-color: var(--wao-water-rest-accent-line);
-  color: var(--wao-water-rest-accent);
-  cursor: default;
-}
-
-.rhythm-card-actions > button.rhythm-btn--secondary.is-cooling-breeze[type='button']:disabled {
-  opacity: 0.92;
-  background: var(--wao-water-rest-breeze-soft);
-  border-color: var(--wao-water-rest-breeze-line);
-  color: var(--wao-water-rest-breeze);
-  cursor: default;
-}
-
-.rhythm-card-actions > button.rhythm-btn--breeze[type='button'],
-.rhythm-live-actions > button.rhythm-btn--breeze[type='button'] {
-  background: var(--wao-water-rest-breeze-soft);
-  border-color: var(--wao-water-rest-breeze-line);
-  color: var(--wao-water-rest-breeze);
-}
-
-.rhythm-card-actions > button.rhythm-btn--breeze[type='button']:hover:not(:disabled),
-.rhythm-live-actions > button.rhythm-btn--breeze[type='button']:hover:not(:disabled) {
-  border-color: var(--wao-water-rest-breeze);
-}
-
-.rhythm-card-actions > button.rhythm-btn--secondary[type='button']:hover:not(:disabled),
-.rhythm-live-actions > button.rhythm-btn--secondary[type='button']:hover:not(:disabled) {
-  background: var(--wao-bg-hover);
+  background: var(--wao-bg-sub-2);
   border-color: var(--wao-line-strong);
   color: var(--wao-text);
+  cursor: default;
+}
+
+.rhythm-card-actions > button.rhythm-btn--water-solid[type='button'],
+.rhythm-live-actions > button.rhythm-btn--primary[type='button'] {
+  background: var(--wao-primary);
+  border-color: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-weight: 600;
+}
+
+.rhythm-card-actions > button.rhythm-btn--water-solid[type='button']:hover:not(:disabled),
+.rhythm-live-actions > button.rhythm-btn--primary[type='button']:hover:not(:disabled) {
+  background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
+  color: var(--wao-on-primary);
+}
+
+.rhythm-card-actions > button.rhythm-btn.is-cooling[type='button']:disabled,
+.rhythm-card-actions > button.rhythm-btn--secondary.is-cooling-breeze[type='button']:disabled {
+  background: var(--wao-bg-sub-2);
+  border-color: var(--wao-line);
+  color: var(--wao-text-2);
+  cursor: default;
 }
 
 .rhythm-live-actions > button.rhythm-btn--ghost[type='button'] {
   background: transparent;
+  border-color: transparent;
   color: var(--wao-text-2);
 }
 
 .rhythm-live-actions > button.rhythm-btn--ghost[type='button']:hover:not(:disabled) {
   background: var(--wao-bg-hover);
+  border-color: var(--wao-line);
   color: var(--wao-text);
 }
 
@@ -1005,9 +967,6 @@ function onRemindReady() {
   .rhythm-card-actions > button.rhythm-btn[type='button'],
   .rhythm-live-actions > button.rhythm-btn[type='button'] {
     transition: none;
-  }
-  .rhythm-icon.is-breathing {
-    animation: none;
   }
 }
 </style>
