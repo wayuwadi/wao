@@ -463,7 +463,7 @@ function hangup() {
   padding: 0 8px;
   border: 1px solid var(--wao-dm-stage-control-line);
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-media-overlay-bg);
+  background: var(--wao-dm-pip-bg);
   color: var(--wao-media-overlay-fg);
   font-family: inherit;
   font-size: var(--wao-font-caption);
@@ -471,7 +471,6 @@ function hangup() {
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  backdrop-filter: blur(8px);
   transition:
     background-color 0.16s ease,
     border-color 0.16s ease,

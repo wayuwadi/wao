@@ -49,7 +49,6 @@ onBeforeUnmount(() => clearInterval(timer))
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 14px;
   background: rgba(11, 58, 47, 0.28);
-  backdrop-filter: blur(4px);
   color: #fff;
 }
 .hexagram-head {
