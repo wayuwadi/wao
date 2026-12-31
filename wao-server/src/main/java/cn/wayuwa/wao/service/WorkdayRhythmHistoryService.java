@@ -69,6 +69,11 @@ public class WorkdayRhythmHistoryService {
         List<WorkdayRhythmHistoryDayDto> items = new ArrayList<>();
         Map<LocalDate, List<WorkdayRhythmChecklistOccurrenceEntity>> checklistByDate = new LinkedHashMap<>();
         occurrences.selectList(new LambdaQueryWrapper<WorkdayRhythmChecklistOccurrenceEntity>()
+                        .select(WorkdayRhythmChecklistOccurrenceEntity::getOccurrenceDate,
+                                WorkdayRhythmChecklistOccurrenceEntity::getTitle,
+                                WorkdayRhythmChecklistOccurrenceEntity::getCategory,
+                                WorkdayRhythmChecklistOccurrenceEntity::getCompletedAt,
+                                WorkdayRhythmChecklistOccurrenceEntity::getCompletedOnTime)
                         .eq(WorkdayRhythmChecklistOccurrenceEntity::getMemberId, memberId)
                         .between(WorkdayRhythmChecklistOccurrenceEntity::getOccurrenceDate, from, to)
                         .orderByAsc(WorkdayRhythmChecklistOccurrenceEntity::getCreatedAt))
@@ -207,9 +212,7 @@ public class WorkdayRhythmHistoryService {
                 new WorkdayRhythmHistoryChecklistDto(value.getTitle(), value.getCategory(),
                         value.getCompletedAt() == null ? null : value.getCompletedAt().toString(),
                         value.getCompletedOnTime())).toList();
-        DocEntity document = rhythmDay == null || !StringUtils.hasText(rhythmDay.getDocumentId())
-                ? null : docs.selectById(rhythmDay.getDocumentId());
-        if (document != null && knowledgeAccess != null && !knowledgeAccess.documentVisible(document, rhythmDay.getMemberId())) document = null;
+        DocEntity document = findVisibleDocument(rhythmDay);
         return new WorkdayRhythmHistoryDayDto(date, day.path("workdayActive").asBoolean(false),
                 List.copyOf(focus), List.copyOf(focusCompleted), List.of(), energyItems, checklistDto, document == null ? null : document.getId(),
                 document == null ? null : document.getKbId(), document == null ? null : document.getTitle());
@@ -221,15 +224,25 @@ public class WorkdayRhythmHistoryService {
                 new WorkdayRhythmHistoryChecklistDto(value.getTitle(), value.getCategory(),
                         value.getCompletedAt() == null ? null : value.getCompletedAt().toString(),
                         value.getCompletedOnTime())).toList();
-        DocEntity document = rhythmDay == null || !StringUtils.hasText(rhythmDay.getDocumentId())
-                ? null : docs.selectById(rhythmDay.getDocumentId());
-        if (document != null && knowledgeAccess != null && !knowledgeAccess.documentVisible(document, rhythmDay.getMemberId())) document = null;
+        DocEntity document = findVisibleDocument(rhythmDay);
         boolean workdayActive = rhythmDay != null && rhythmDay.getWorkdayOverride() != null
                 ? rhythmDay.getWorkdayOverride()
                 : checklist.stream().anyMatch(value -> "WORK".equals(value.getCategory()));
         return new WorkdayRhythmHistoryDayDto(date, rhythmDay == null && checklist.isEmpty() ? null : workdayActive, List.of(), List.of(), List.of(), List.of(), checklistDto,
                 document == null ? null : document.getId(), document == null ? null : document.getKbId(),
                 document == null ? null : document.getTitle());
+    }
+
+    private DocEntity findVisibleDocument(WorkdayRhythmDayEntity rhythmDay) {
+        if (rhythmDay == null || !StringUtils.hasText(rhythmDay.getDocumentId())) return null;
+        DocEntity document = docs.selectOne(new LambdaQueryWrapper<DocEntity>()
+                .select(DocEntity::getId, DocEntity::getKbId, DocEntity::getTitle, DocEntity::getAuthorId)
+                .eq(DocEntity::getId, rhythmDay.getDocumentId())
+                .last("LIMIT 1"));
+        if (document != null && knowledgeAccess != null && !knowledgeAccess.documentVisible(document, rhythmDay.getMemberId())) {
+            return null;
+        }
+        return document;
     }
 
     private Map<String, EnergyMeta> currentEnergyItems(String memberId) {

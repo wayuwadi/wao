@@ -131,6 +131,18 @@ public class HomeDateReminderService {
         if (!settings.enabled()) return List.of();
         List<Notice> notices = new ArrayList<>();
         List<FamilyImportantDateEntity> items = dates.selectList(new LambdaQueryWrapper<FamilyImportantDateEntity>()
+                .select(FamilyImportantDateEntity::getId,
+                        FamilyImportantDateEntity::getMemberId,
+                        FamilyImportantDateEntity::getName,
+                        FamilyImportantDateEntity::getEventDate,
+                        FamilyImportantDateEntity::getCalendarType,
+                        FamilyImportantDateEntity::getLunarMonth,
+                        FamilyImportantDateEntity::getLunarDay,
+                        FamilyImportantDateEntity::getLunarLeapMonth,
+                        FamilyImportantDateEntity::getEventKind,
+                        FamilyImportantDateEntity::getBirthdaySubject,
+                        FamilyImportantDateEntity::getHomeReminderEnabled,
+                        FamilyImportantDateEntity::getReminderDaysBefore)
                 .eq(FamilyImportantDateEntity::getMemberId, member));
         for (FamilyImportantDateEntity item : items) {
             if (!member.equals(item.getMemberId()) || Boolean.FALSE.equals(item.getHomeReminderEnabled())) continue;

@@ -13,7 +13,11 @@ import cn.wayuwa.wao.mapper.WorkdayRhythmReminderDeliveryMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
@@ -24,6 +28,8 @@ import org.springframework.util.StringUtils;
 /** 每日必做的私聊、群聊与 Webhook 后台提醒。 */
 @Service
 public class WorkdayRhythmReminderService {
+    static final int DELIVERY_PREFETCH_BATCH_SIZE = 500;
+
     private final WorkdayRhythmChecklistItemMapper items;
     private final WorkdayRhythmChecklistOccurrenceMapper occurrences;
     private final WorkdayRhythmReminderDeliveryMapper deliveries;
@@ -57,6 +63,19 @@ public class WorkdayRhythmReminderService {
         }
         List<WorkdayRhythmChecklistOccurrenceEntity> candidates = occurrences.selectList(
                 new LambdaQueryWrapper<WorkdayRhythmChecklistOccurrenceEntity>()
+                        .select(WorkdayRhythmChecklistOccurrenceEntity::getId,
+                                WorkdayRhythmChecklistOccurrenceEntity::getMemberId,
+                                WorkdayRhythmChecklistOccurrenceEntity::getOccurrenceDate,
+                                WorkdayRhythmChecklistOccurrenceEntity::getKind,
+                                WorkdayRhythmChecklistOccurrenceEntity::getTitle,
+                                WorkdayRhythmChecklistOccurrenceEntity::getDueTime,
+                                WorkdayRhythmChecklistOccurrenceEntity::getDueNextDay,
+                                WorkdayRhythmChecklistOccurrenceEntity::getReminderTime,
+                                WorkdayRhythmChecklistOccurrenceEntity::getReminderNextDay,
+                                WorkdayRhythmChecklistOccurrenceEntity::getNotifyDirect,
+                                WorkdayRhythmChecklistOccurrenceEntity::getNotifyChat,
+                                WorkdayRhythmChecklistOccurrenceEntity::getNotifyWebhook,
+                                WorkdayRhythmChecklistOccurrenceEntity::getCompletedAt)
                         .isNull(WorkdayRhythmChecklistOccurrenceEntity::getCompletedAt)
                         .isNotNull(WorkdayRhythmChecklistOccurrenceEntity::getReminderTime)
                         .between(WorkdayRhythmChecklistOccurrenceEntity::getOccurrenceDate,
@@ -69,33 +88,70 @@ public class WorkdayRhythmReminderService {
                     String[] parts=key.split("\0");
                     attendance.refreshBeforeReminder(parts[0], LocalDate.parse(parts[1]), LocalDateTime.parse(parts[2]));
                 });
-        due.forEach(value -> {
-            WorkdayRhythmChecklistOccurrenceEntity fresh=attendance!=null&&Set.of("CLOCK_IN","CLOCK_OUT").contains(value.getKind())
-                    ? occurrences.findOwned(value.getId(),value.getMemberId()) : value;
-            if(fresh==null||fresh.getCompletedAt()!=null) return;
-            if (Boolean.TRUE.equals(fresh.getNotifyDirect())) deliver(fresh, "DIRECT", now);
-            if (Boolean.TRUE.equals(fresh.getNotifyChat())) deliver(fresh, "CHAT", now);
-            if (Boolean.TRUE.equals(fresh.getNotifyWebhook())) deliver(fresh, "WEBHOOK", now);
+        List<WorkdayRhythmChecklistOccurrenceEntity> activeDue = new ArrayList<>();
+        Set<String> occurrenceIds = new LinkedHashSet<>();
+        for (WorkdayRhythmChecklistOccurrenceEntity value : due) {
+            WorkdayRhythmChecklistOccurrenceEntity fresh = attendance != null && Set.of("CLOCK_IN", "CLOCK_OUT").contains(value.getKind())
+                    ? occurrences.findOwned(value.getId(), value.getMemberId()) : value;
+            if (fresh == null || fresh.getCompletedAt() != null) continue;
+            if (Boolean.TRUE.equals(fresh.getNotifyDirect()) || Boolean.TRUE.equals(fresh.getNotifyChat())
+                    || Boolean.TRUE.equals(fresh.getNotifyWebhook())) {
+                activeDue.add(fresh);
+                if (StringUtils.hasText(fresh.getId())) occurrenceIds.add(fresh.getId());
+            }
+        }
+        if (activeDue.isEmpty()) return;
+        Map<String, WorkdayRhythmReminderDeliveryEntity> prefetched = prefetchDeliveries(new ArrayList<>(occurrenceIds));
+        activeDue.forEach(fresh -> {
+            if (Boolean.TRUE.equals(fresh.getNotifyDirect())) deliver(fresh, "DIRECT", now, prefetched);
+            if (Boolean.TRUE.equals(fresh.getNotifyChat())) deliver(fresh, "CHAT", now, prefetched);
+            if (Boolean.TRUE.equals(fresh.getNotifyWebhook())) deliver(fresh, "WEBHOOK", now, prefetched);
         });
     }
 
     @Autowired(required=false)
     void setAttendance(AttendanceService attendance) { this.attendance=attendance; }
 
-    private void deliver(WorkdayRhythmChecklistOccurrenceEntity occurrence, String channel, LocalDateTime now) {
+    private Map<String, WorkdayRhythmReminderDeliveryEntity> prefetchDeliveries(List<String> occurrenceIds) {
+        Map<String, WorkdayRhythmReminderDeliveryEntity> result = new HashMap<>();
+        if (occurrenceIds.isEmpty()) return result;
+        for (int start = 0; start < occurrenceIds.size(); start += DELIVERY_PREFETCH_BATCH_SIZE) {
+            List<String> chunk = occurrenceIds.subList(start,
+                    Math.min(start + DELIVERY_PREFETCH_BATCH_SIZE, occurrenceIds.size()));
+            List<WorkdayRhythmReminderDeliveryEntity> rows = deliveries.selectList(
+                    new LambdaQueryWrapper<WorkdayRhythmReminderDeliveryEntity>()
+                            .select(WorkdayRhythmReminderDeliveryEntity::getId,
+                                    WorkdayRhythmReminderDeliveryEntity::getOccurrenceId,
+                                    WorkdayRhythmReminderDeliveryEntity::getChannel,
+                                    WorkdayRhythmReminderDeliveryEntity::getStatus,
+                                    WorkdayRhythmReminderDeliveryEntity::getAttempts,
+                                    WorkdayRhythmReminderDeliveryEntity::getAttemptedAt)
+                            .in(WorkdayRhythmReminderDeliveryEntity::getOccurrenceId, chunk));
+            if (rows != null) {
+                for (WorkdayRhythmReminderDeliveryEntity row : rows) {
+                    if (row != null && row.getOccurrenceId() != null && row.getChannel() != null) {
+                        result.putIfAbsent(deliveryKey(row.getOccurrenceId(), row.getChannel()), row);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private void deliver(WorkdayRhythmChecklistOccurrenceEntity occurrence, String channel, LocalDateTime now,
+            Map<String, WorkdayRhythmReminderDeliveryEntity> prefetched) {
         if (!"DIRECT".equals(channel) && !notificationSettings.allowsReminders()) {
-            skip(occurrence, channel, now, notificationSettings.blockedReason());
+            skip(occurrence, channel, now, notificationSettings.blockedReason(), prefetched);
             return;
         }
-        WorkdayRhythmReminderDeliveryEntity delivery = deliveries.selectOne(
-                new LambdaQueryWrapper<WorkdayRhythmReminderDeliveryEntity>()
-                        .eq(WorkdayRhythmReminderDeliveryEntity::getOccurrenceId, occurrence.getId())
-                        .eq(WorkdayRhythmReminderDeliveryEntity::getChannel, channel).last("LIMIT 1"));
+        String key = deliveryKey(occurrence.getId(), channel);
+        WorkdayRhythmReminderDeliveryEntity delivery = prefetched.get(key);
         if (delivery == null) {
             delivery = new WorkdayRhythmReminderDeliveryEntity(); delivery.setId(id());
             delivery.setOccurrenceId(occurrence.getId()); delivery.setChannel(channel); delivery.setStatus("PROCESSING");
             delivery.setAttempts(1); delivery.setAttemptedAt(now);
             try { deliveries.insert(delivery); } catch (DuplicateKeyException ignored) { return; }
+            prefetched.put(key, delivery);
         } else {
             if ("SENT".equals(delivery.getStatus()) || delivery.getAttempts() >= 6
                     || !delivery.getAttemptedAt().isBefore(now.minusMinutes(5))) return;
@@ -114,18 +170,21 @@ public class WorkdayRhythmReminderService {
     }
 
     private void skip(WorkdayRhythmChecklistOccurrenceEntity occurrence, String channel,
-            LocalDateTime now, String reason) {
-        WorkdayRhythmReminderDeliveryEntity existing = deliveries.selectOne(
-                new LambdaQueryWrapper<WorkdayRhythmReminderDeliveryEntity>()
-                        .eq(WorkdayRhythmReminderDeliveryEntity::getOccurrenceId, occurrence.getId())
-                        .eq(WorkdayRhythmReminderDeliveryEntity::getChannel, channel)
-                        .last("LIMIT 1"));
-        if (existing != null) return;
+            LocalDateTime now, String reason, Map<String, WorkdayRhythmReminderDeliveryEntity> prefetched) {
+        String key = deliveryKey(occurrence.getId(), channel);
+        if (prefetched.containsKey(key)) return;
         WorkdayRhythmReminderDeliveryEntity skipped = new WorkdayRhythmReminderDeliveryEntity();
         skipped.setId(id()); skipped.setOccurrenceId(occurrence.getId()); skipped.setChannel(channel);
         skipped.setStatus("SKIPPED"); skipped.setAttempts(0); skipped.setAttemptedAt(now);
         skipped.setErrorMessage(reason.substring(0, Math.min(512, reason.length())));
-        try { deliveries.insert(skipped); } catch (DuplicateKeyException ignored) { }
+        try {
+            deliveries.insert(skipped);
+            prefetched.put(key, skipped);
+        } catch (DuplicateKeyException ignored) { }
+    }
+
+    private static String deliveryKey(String occurrenceId, String channel) {
+        return occurrenceId + "\0" + channel;
     }
 
     private void send(WorkdayRhythmChecklistOccurrenceEntity value, String channel) {
