@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 
 @MainActor
-private final class LookupSpeechPlayer: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+final class LookupSpeechPlayer: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published private(set) var isSpeaking = false
     private let synthesizer = AVSpeechSynthesizer()
 
@@ -145,6 +145,11 @@ private struct AiLookupContentView: View {
     @State private var wordbookError: String?
     @State private var wordbookNotice: String?
 
+    @State private var showFlashcardReview = false
+    @State private var reviewPool: [WordbookEntry] = []
+    @State private var reviewPoolLoading = false
+    @State private var reviewStoreRevision = 0
+
     @State private var didRunInitial = false
     @FocusState private var queryFocused: Bool
     @FocusState private var followUpFocused: Bool
@@ -166,6 +171,17 @@ private struct AiLookupContentView: View {
     }
 
     private var trimmedQuery: String { queryText.trimmed }
+
+    private var reviewAccountKey: String {
+        let acct = space.account.trimmed
+        return acct.isEmpty ? space.me : acct
+    }
+
+    private var dueReviewCount: Int {
+        _ = reviewStoreRevision
+        let store = VocabReviewEngine.readStore(owner: reviewAccountKey)
+        return VocabReviewEngine.buildReviewQueue(words: reviewPool, store: store, mode: .due).dueCount
+    }
 
     private var inlineCardDisplay: AiLookupInlineCardDisplay {
         AiLookupInlineCardDisplay.resolve(
@@ -192,6 +208,60 @@ private struct AiLookupContentView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("AI 解释")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showFlashcardReview = true
+                    if reviewPool.isEmpty {
+                        Task { await loadReviewPool() }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "rectangle.on.rectangle.angled")
+                            .font(.caption.weight(.semibold))
+                        Text("闪卡复习")
+                            .font(.caption.weight(.semibold))
+                        if dueReviewCount > 0 {
+                            Text("\(dueReviewCount)")
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Color.wao, in: Capsule())
+                        }
+                    }
+                    .foregroundStyle(Color.wao)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.wao.opacity(0.11), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("aiLookupFlashcardEntryButton")
+            }
+        }
+        .fullScreenCover(isPresented: $showFlashcardReview) {
+            VocabFlashcardReviewView(
+                owner: reviewAccountKey,
+                words: reviewPool,
+                loading: reviewPoolLoading,
+                onWordMastered: { synced in
+                    if let idx = reviewPool.firstIndex(where: { $0.id == synced.id }) {
+                        reviewPool[idx] = synced
+                    }
+                    if let idx = wordbook.firstIndex(where: { $0.id == synced.id }) {
+                        wordbook[idx] = synced
+                    }
+                    reviewStoreRevision += 1
+                },
+                onStoreUpdated: {
+                    reviewStoreRevision += 1
+                },
+                onReloadPool: {
+                    Task { await loadReviewPool() }
+                }
+            )
+            .environmentObject(space)
+        }
         .overlay(alignment: .top) {
             if let message = copiedToast ?? wordbookNotice {
                 Text(message)
@@ -211,6 +281,7 @@ private struct AiLookupContentView: View {
             history = space.drafts.cachedLookupHistory()
             if !didRunInitial {
                 didRunInitial = true
+                Task { await loadReviewPool() }
                 if initialInput?.autoRun == true, !trimmedQuery.isEmpty {
                     await runLookup(refresh: false)
                 }
@@ -1247,6 +1318,28 @@ private struct AiLookupContentView: View {
         followUpError = nil
         let parsed = LookupDefinitionParser.parse(entry.meaning)
         result = LookupResult(answer: entry.meaning, word: entry, pending: false, ipa: parsed.ipa)
+    }
+
+    private func loadReviewPool() async {
+        guard !reviewPoolLoading, space.network.isOnline else { return }
+        reviewPoolLoading = true
+        defer { reviewPoolLoading = false }
+        var collected: [WordbookEntry] = []
+        var seen = Set<String>()
+        for page in 0..<2 {
+            guard let batch = try? await space.api.searchWordbook(
+                search: "",
+                frequent: false,
+                mastered: nil,
+                page: page
+            ) else { break }
+            for item in batch where seen.insert(item.id).inserted {
+                collected.append(item)
+            }
+            if batch.count < 50 { break }
+        }
+        reviewPool = collected
+        reviewStoreRevision += 1
     }
 
     private func loadWordbook(reset: Bool) async {

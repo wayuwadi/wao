@@ -2636,5 +2636,80 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(activeBanner.waitForExistence(timeout: 6))
         app.terminate()
     }
+
+    // MARK: - Wave 8C · AI Lookup Flashcard Review & LiveKit Whiteboard Annotations (4 Core 393pt PNGs)
+
+    func testWave8CFlashcardAndAnnotateSnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_WAVE8C_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch(
+            "-flashcardDemo",
+            "-directCall",
+            "-directCallScene", "active",
+            "-directCallNowMs", "1798620192000",
+            "-presenceMultiDevice",
+            "-livekitStageDemo",
+            "-livekitAnnotationsDemo",
+            account: fixtureAccount + "-wave8c"
+        )
+        // Hard Baseline: 5-Tab bar intact
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+
+        // 1. Open AI Lookup from Settings -> verify top bar "闪卡复习" capsule with due badge
+        tap(app.tabBars.buttons["设置"])
+        let lookupEntry = app.buttons["aiLookupAndWordbook"]
+        XCTAssertTrue(lookupEntry.waitForExistence(timeout: 6))
+        tap(lookupEntry)
+
+        let flashcardBtn = app.buttons["aiLookupFlashcardEntryButton"]
+        XCTAssertTrue(flashcardBtn.waitForExistence(timeout: 6))
+        // Wait briefly for review pool to populate due badge (3 learning words)
+        Thread.sleep(forTimeInterval: 0.65)
+        saveShot("01-lookup-flashcard-entry.png")
+
+        // 2. Flashcard front face (large headword, IPA, speak button, progress bar)
+        tap(flashcardBtn)
+        XCTAssertTrue(app.descendants(matching: .any)["vocabFlashcardStage"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["flashcardHeadword"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["flashcardSpeakButton"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["flashcardFlipButton"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("02-flashcard-front.png")
+
+        // 3. Flashcard flipped face (definition, examples, 3 thumb rating buttons)
+        tap(app.buttons["flashcardFlipButton"])
+        XCTAssertTrue(app.buttons["flashcardRateAgain"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["flashcardRateHard"].exists)
+        XCTAssertTrue(app.buttons["flashcardRateMastered"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("03-flashcard-flipped.png")
+
+        // Close flashcard review and return to Messages tab
+        tap(app.buttons["flashcardCloseButton"])
+        XCTAssertTrue(flashcardBtn.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap(app.tabBars.buttons["消息"])
+
+        // 4. LiveKit #11141D stage with laser pointer + amber/coral/indigo strokes & rounded rect
+        tap(app.buttons["room-chat"])
+        let joinBannerBtn = app.buttons["directMediaActiveBannerJoinButton"]
+        XCTAssertTrue(joinBannerBtn.waitForExistence(timeout: 6))
+        tap(joinBannerBtn)
+        XCTAssertTrue(app.descendants(matching: .any)["directMediaStage"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["directMediaHangupButton"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("04-livekit-stage-annotations.png")
+
+        tap(app.buttons["directMediaHangupButton"])
+        app.terminate()
+    }
 }
 #endif
