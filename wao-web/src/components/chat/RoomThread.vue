@@ -3080,6 +3080,14 @@ let pinnedTop: number | undefined
 let lastStreamClientHeight: number | undefined
 let lastStreamScrollHeight: number | undefined
 let lastStreamScrollTop: number | undefined
+const TOUCH_COAST_GUARD_MS = 380
+const TOUCH_COAST_EXTEND_MS = 220
+let touchGestureActive = false
+let touchLastClientY: number | undefined
+let touchCoastUntil = 0
+let followLatestRaf = 0
+let followLatestQueued = false
+let followLatestMicroQueued = false
 let layoutBottomGuard = false
 let layoutBottomGuardToken = 0
 let layoutBottomGuardRaf: number | undefined
@@ -3110,6 +3118,64 @@ function hasUsableStreamLayout(el: HTMLElement | undefined): el is HTMLElement {
   return Boolean(el && el.clientHeight > 0 && el.scrollHeight > 0 && el.getClientRects().length > 0)
 }
 
+function isTouchScrollProtected(): boolean {
+  return touchGestureActive || Date.now() < touchCoastUntil
+}
+
+function clearTouchScrollProtection() {
+  touchGestureActive = false
+  touchLastClientY = undefined
+  touchCoastUntil = 0
+}
+
+function cancelScheduledFollowLatest() {
+  followLatestQueued = false
+  followLatestMicroQueued = false
+  if (followLatestRaf) {
+    cancelAnimationFrame(followLatestRaf)
+    followLatestRaf = 0
+  }
+}
+
+function scheduleMicroFollowLatest() {
+  if (!active() || !props.visible || document.hidden || !canFollowBottom()) return
+  if (followLatestMicroQueued) return
+  followLatestMicroQueued = true
+  void nextTick(() => {
+    followLatestMicroQueued = false
+    if (!active() || !props.visible || document.hidden || !canFollowBottom()) return
+    followLatest()
+  })
+}
+
+function scheduleFollowLatest() {
+  if (!active() || !props.visible || document.hidden || !canFollowBottom()) return
+  if (typeof requestAnimationFrame !== 'function') {
+    followLatest()
+    return
+  }
+  if (followLatestQueued) return
+  followLatestQueued = true
+  const id = requestAnimationFrame(() => {
+    followLatestQueued = false
+    followLatestRaf = 0
+    if (!active() || !props.visible || document.hidden || !canFollowBottom()) return
+    const el = stream.value
+    if (!hasUsableStreamLayout(el)) return
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (distanceToBottom > 1 || lastStreamClientHeight !== el.clientHeight) {
+      bottom()
+      if (sameLogin() && ready.value) {
+        store.saveRoomViewport(props.room, { mode: 'bottom' })
+      }
+    } else {
+      pinnedTop = el.scrollTop
+      recordStreamGeometry(el)
+    }
+  })
+  if (followLatestQueued) followLatestRaf = id
+}
+
 function canFollowBottom(): boolean {
   return (
     !away.value &&
@@ -3118,7 +3184,8 @@ function canFollowBottom(): boolean {
     !pendingAnchor &&
     !props.focusMessage &&
     pageEnd.value === undefined &&
-    !older.value
+    !older.value &&
+    !isTouchScrollProtected()
   )
 }
 
@@ -3350,7 +3417,14 @@ function scheduleBottomSettle() {
   bottomSettlePending = true
   const token = ++pendingBottomSettleToken
   const trySettle = (finish: boolean) => {
-    if (!active() || token !== pendingBottomSettleToken || away.value || pendingAnchor || pageEnd.value !== undefined) {
+    if (
+      !active() ||
+      token !== pendingBottomSettleToken ||
+      away.value ||
+      pendingAnchor ||
+      pageEnd.value !== undefined ||
+      isTouchScrollProtected()
+    ) {
       return
     }
     const el = stream.value
@@ -3459,7 +3533,8 @@ async function restoreSavedViewport(): Promise<boolean> {
   return true
 }
 
-function bottom() {
+function bottom(options?: { force?: boolean }) {
+  if (!options?.force && isTouchScrollProtected()) return
   const el = stream.value
   if (el) {
     const usable = el.clientHeight > 0 && el.scrollHeight > 0 && el.getClientRects().length > 0
@@ -3537,9 +3612,10 @@ function trimBottomRowsAndKeepBottom(): boolean {
   return true
 }
 function jumpToBottom() {
+  clearTouchScrollProtection()
   cancelPendingAnchorRestore()
   pendingBottomRestore = false
-  bottom()
+  bottom({ force: true })
   trimBottomRowsAndKeepBottom()
   store.saveRoomViewport(props.room, { mode: 'bottom' })
   autoReadVisible()
@@ -3652,7 +3728,7 @@ function onStreamPreviewImage(source: ChatPhoto['source']) {
   previewSource.value = source
 }
 function onStreamImageLoad() {
-  void nextTick(followLatest)
+  scheduleMicroFollowLatest()
 }
 function onStreamRetryOutgoing(pending: Outgoing) {
   outbox.retry(pending)
@@ -3754,7 +3830,29 @@ function scrollIntent() {
   if (pendingBottomRestore) pendingBottomRestore = false
   if (bottomSettlePending) cancelPendingBottomSettle()
   if (layoutBottomGuard) cancelLayoutBottomGuard()
+  cancelScheduledFollowLatest()
   if (readingSurface(true)) intentUntil = Date.now() + 2500
+}
+function onStreamTouchStart(event: TouchEvent) {
+  touchGestureActive = true
+  touchLastClientY = event.touches?.[0]?.clientY
+  touchCoastUntil = 0
+  scrollIntent()
+}
+function onStreamTouchMove(event: TouchEvent) {
+  touchGestureActive = true
+  const clientY = event.touches?.[0]?.clientY
+  if (clientY !== undefined && touchLastClientY !== undefined && clientY - touchLastClientY > 2) {
+    pinnedTop = undefined
+  }
+  if (clientY !== undefined) touchLastClientY = clientY
+  scrollIntent()
+}
+function onStreamTouchEnd() {
+  if (!touchGestureActive && touchLastClientY === undefined) return
+  touchGestureActive = false
+  touchLastClientY = undefined
+  touchCoastUntil = Date.now() + TOUCH_COAST_GUARD_MS
 }
 function resetIntent() {
   engaged = false
@@ -4065,6 +4163,43 @@ function scrolled() {
     lastStreamScrollHeight !== undefined && el.scrollHeight > lastStreamScrollHeight + 0.5
   const scrolledUpFromLast =
     lastStreamScrollTop !== undefined && el.scrollTop < lastStreamScrollTop - 1.5
+  const touchProtected = isTouchScrollProtected()
+  if (touchProtected) {
+    if (!touchGestureActive && scrolledUpFromLast) {
+      touchCoastUntil = Math.max(touchCoastUntil, Date.now() + TOUCH_COAST_EXTEND_MS)
+    }
+    if (scrolledUpFromLast) {
+      pinnedTop = undefined
+      cancelPendingBottomSettle()
+      cancelLayoutBottomGuard()
+      cancelScheduledFollowLatest()
+    }
+    const nextAway = distanceToBottom > 72
+    if (nextAway) {
+      pinnedTop = undefined
+    } else if (
+      !scrolledUpFromLast &&
+      distanceToBottom <= 4 &&
+      !hasNewer.value &&
+      pageEnd.value === undefined &&
+      !pendingAnchor &&
+      !props.focusMessage
+    ) {
+      pinnedTop = el.scrollTop
+    } else {
+      pinnedTop = undefined
+    }
+    away.value = nextAway
+    if (!away.value) newCount.value = 0
+    recordStreamGeometry(el)
+    scheduleSaveCurrentViewport()
+    if ((Date.now() <= intentUntil && readingSurface(true)) || (!away.value && readingSurface())) {
+      engaged = true
+      clearTimeout(readTimer)
+      readTimer = setTimeout(() => readVisible(true), 100)
+    }
+    return
+  }
   // A queued scroll event can arrive after an image grows, before its load handler,
   // after the composer/toolbar shrinks the stream viewport before ResizeObserver runs,
   // or with fractional Retina scrollTop rounding. Only an actual scroll movement away
@@ -4308,7 +4443,14 @@ async function reload(options?: { force?: boolean }) {
         refreshStaleLoadedConversions(false)
       }
       trimBottomRowsAndKeepBottom()
-      if (bottomSettlePending && !away.value && !pendingAnchor && pageEnd.value === undefined && hasUsableStreamLayout(stream.value)) {
+      if (
+        bottomSettlePending &&
+        !away.value &&
+        !pendingAnchor &&
+        pageEnd.value === undefined &&
+        !isTouchScrollProtected() &&
+        hasUsableStreamLayout(stream.value)
+      ) {
         bottom()
         autoReadVisible()
         bottomSettlePending = false
@@ -4397,7 +4539,14 @@ async function reload(options?: { force?: boolean }) {
       if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
       trimBottomRowsAndKeepBottom()
       issue.value = ''
-      if (bottomSettlePending && !away.value && !pendingAnchor && pageEnd.value === undefined && hasUsableStreamLayout(stream.value)) {
+      if (
+        bottomSettlePending &&
+        !away.value &&
+        !pendingAnchor &&
+        pageEnd.value === undefined &&
+        !isTouchScrollProtected() &&
+        hasUsableStreamLayout(stream.value)
+      ) {
         bottom()
         autoReadVisible()
         bottomSettlePending = false
@@ -4466,7 +4615,7 @@ async function reload(options?: { force?: boolean }) {
         }
       } else if (survivingAnchor && stream.value) {
         restoreSurvivingAnchor(stream.value, survivingAnchor)
-      } else if (!editing.value && !away.value && !hasNewer.value && !pendingAnchor) {
+      } else if (!editing.value && !away.value && !hasNewer.value && !pendingAnchor && !isTouchScrollProtected()) {
         bottom()
         if (readingSurface() && (props.room.unread > 0 || lastLoaded.value > prior)) readVisible()
       } else if (!pendingAnchor) newCount.value += Math.max(0, lastLoaded.value - prior)
@@ -4508,8 +4657,12 @@ async function history() {
     if (!active()) return false
     if (before && incoming.messages.some(message => message.seq >= before)) return false
     const page = store.applyRecalls(props.room, incoming)
-    const el = stream.value,
-      h = el?.scrollHeight || 0
+    const el = stream.value
+    const prevScrollHeight = el?.scrollHeight ?? 0
+    cancelLayoutBottomGuard()
+    cancelPendingBottomSettle()
+    cancelScheduledFollowLatest()
+    pinnedTop = undefined
     rows.value = [...page.messages, ...rows.value]
     reactions.value = [...page.reactions, ...reactions.value]
     if (page.attachments?.length) pageAttachments.value = [...page.attachments, ...pageAttachments.value]
@@ -4524,8 +4677,24 @@ async function history() {
     hasOlder.value = hasOlderInPage(page.messages, props.room.joinedSeq)
     await nextTick()
     if (el) {
-      el.scrollTop += el.scrollHeight - h
-      scrolled()
+      const delta = el.scrollHeight - prevScrollHeight
+      if (delta !== 0) {
+        applyingViewportRestore = true
+        try {
+          el.scrollTop = Math.max(0, el.scrollTop + delta)
+          recordStreamGeometry(el)
+        } finally {
+          queueMicrotask(() => {
+            applyingViewportRestore = false
+          })
+        }
+      } else {
+        recordStreamGeometry(el)
+      }
+      const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+      away.value = hasNewer.value || distanceToBottom > 72
+      if (!away.value) newCount.value = 0
+      scheduleSaveCurrentViewport()
     }
     return true
   } catch (e) {
@@ -4842,13 +5011,14 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
     void flushRead()
   }
   // Sending always returns to the live page, including from a history window.
+  clearTouchScrollProtection()
   cancelPendingAnchorRestore()
   const leavingHistory = leaveHistory()
   void nextTick(() => {
     if (!active()) return
     editor.value?.focus({ preventScroll: true })
     syncEditorSize()
-    bottom()
+    bottom({ force: true })
     store.saveRoomViewport(props.room, { mode: 'bottom' })
     if (leavingHistory) void reload()
   })
@@ -6410,11 +6580,12 @@ function leaveHistory() {
   return paged
 }
 function openLatest() {
+  clearTouchScrollProtection()
   cancelPendingAnchorRestore()
   resetIntent()
   const leavingHistoryPage = leaveHistory()
   pendingBottomRestore = !hasUsableStreamLayout(stream.value)
-  bottom()
+  bottom({ force: true })
   trimBottomRowsAndKeepBottom()
   store.saveRoomViewport(props.room, { mode: 'bottom' })
   autoReadVisible()
@@ -6423,6 +6594,7 @@ function openLatest() {
   else void poll.trigger()
 }
 function jumpToLatest() {
+  clearTouchScrollProtection()
   cancelPendingAnchorRestore()
   resetIntent()
   if (groupTabActive.value) groupTabs.value?.openMessages()
@@ -6430,7 +6602,7 @@ function jumpToLatest() {
   if (expanded.value) expanded.value = false
   const leavingHistoryPage = leaveHistory()
   pendingBottomRestore = !hasUsableStreamLayout(stream.value)
-  bottom()
+  bottom({ force: true })
   trimBottomRowsAndKeepBottom()
   store.saveRoomViewport(props.room, { mode: 'bottom' })
   autoReadVisible()
@@ -6566,7 +6738,16 @@ let streamResizeRaf = 0
 let streamResizeQueued = false
 function onStreamMediaLoad(event: Event) {
   if (!(event.target instanceof HTMLImageElement)) return
-  void nextTick(followLatest)
+  scheduleMicroFollowLatest()
+}
+function onVisualViewportResize() {
+  if (!active() || !props.visible || document.hidden) return
+  const vv = window.visualViewport
+  if (vv && Math.abs(vv.scale - 1) > 0.01) return
+  scheduleSyncEditorSize()
+  if (canFollowBottom()) {
+    scheduleFollowLatest()
+  }
 }
 onMounted(() => {
   stream.value?.addEventListener('load', onStreamMediaLoad, true)
@@ -6581,7 +6762,13 @@ onMounted(() => {
         syncStreamVisibility()
         const el = stream.value
         if (pendingAnchor && props.visible) void restoreSavedViewport()
-        else if ((pendingBottomRestore || bottomSettlePending) && props.visible && !away.value && pageEnd.value === undefined) {
+        else if (
+          (pendingBottomRestore || bottomSettlePending) &&
+          props.visible &&
+          !away.value &&
+          pageEnd.value === undefined &&
+          !isTouchScrollProtected()
+        ) {
           if (hasUsableStreamLayout(el)) {
             bottom()
             autoReadVisible()
@@ -6620,6 +6807,7 @@ onMounted(() => {
   window.addEventListener('resize', scheduleSyncEditorSize)
   window.addEventListener('resize', syncDrawerScrollFades)
   window.addEventListener('keydown', onWindowKeydown)
+  window.visualViewport?.addEventListener('resize', onVisualViewportResize)
   nativeTypingPoller.sync()
   const needsAnchorWindowFetch =
     Boolean(pendingAnchor && !props.focusMessage && !rows.value.some((m) => m.seq === pendingAnchor!.seq))
@@ -6651,6 +6839,8 @@ onBeforeUnmount(() => {
   pendingBottomRestore = false
   cancelPendingBottomSettle()
   cancelLayoutBottomGuard()
+  cancelScheduledFollowLatest()
+  clearTouchScrollProtection()
   saveCurrentViewport(true)
   stream.value?.removeEventListener('load', onStreamMediaLoad, true)
   streamResize?.disconnect()
@@ -6676,6 +6866,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', scheduleSyncEditorSize)
   window.removeEventListener('resize', syncDrawerScrollFades)
   window.removeEventListener('keydown', onWindowKeydown)
+  window.visualViewport?.removeEventListener('resize', onVisualViewportResize)
   messageSegmentCache.clear()
   messageBubbleSegmentCache.clear()
   timeFormatter.clear()
@@ -6819,7 +7010,10 @@ onBeforeUnmount(() => {
       aria-label="聊天记录"
       tabindex="0"
       @wheel.passive="scrollIntent"
-      @touchmove.passive="scrollIntent"
+      @touchstart.passive="onStreamTouchStart"
+      @touchmove.passive="onStreamTouchMove"
+      @touchend.passive="onStreamTouchEnd"
+      @touchcancel.passive="onStreamTouchEnd"
       @pointerdown="scrollIntent"
       @keydown.up="scrollIntent"
       @keydown.pageup="scrollIntent"
