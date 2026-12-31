@@ -510,7 +510,7 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
       <WaoButton variant="ghost" :disabled="!searched.length" @click="batchSelected=searched.map(t=>t.id)">全选当前结果</WaoButton>
       <WaoButton variant="ghost" :disabled="!batchSelected.length" @click="batchSelected=[]">取消选择</WaoButton>
      </div>
-     <TaskBatchActions v-model:selected-ids="batchSelected" :items="projection.items" :item-refs="projection.refs" />
+     <TaskBatchActions v-model:selected-ids="batchSelected" :items="projection.items" :item-refs="projection.refs" @exit="batchMode=false;batchSelected=[]" />
     </div>
    </section>
   </Teleport>
@@ -538,15 +538,15 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
   min-height:26px;
   padding:2px 10px;
   margin-left:auto;
-  border:1px solid var(--wao-primary-line);
+  border:1px solid var(--wao-line-control);
   border-radius:var(--wao-radius-pill);
-  background:var(--wao-primary-soft);
-  color:var(--wao-primary-text);
+  background:var(--wao-bg-card);
+  color:var(--wao-text-2);
   font-size:var(--wao-font-caption);
   font-weight:var(--wao-weight-heading);
   white-space:nowrap;
 }
-.reschedule-button:hover:not(:disabled) { background:var(--wao-primary-soft-2); }
+.reschedule-button:hover:not(:disabled) { background:var(--wao-bg-hover); color:var(--wao-text); }
 .reschedule-button:disabled { opacity:.6; cursor:default; }
 .task-workspace.navigation-collapsed {grid-template-columns:minmax(0,1fr);}
 .navigation-toggle {display:inline-flex;align-items:center;justify-content:center;min-width:var(--wao-control-height);min-height:var(--wao-control-height);color:var(--wao-text-3);}
@@ -640,7 +640,7 @@ button { font:inherit; color:inherit; border:0; border-radius:var(--wao-radius-c
 .task-navigation>button,.nav-footer>button { display:flex; gap:var(--wao-space-1); align-items:center; text-align:left; width:100%; min-height:38px; padding:var(--wao-space-1); overflow-wrap:anywhere; }
 .task-navigation p { color:var(--wao-text-3); font-size:var(--wao-font-caption); margin:var(--wao-space-3) var(--wao-space-1) var(--wao-space-1); }
 button:hover { background:var(--wao-bg-hover); }
-.active,button[aria-pressed=true] { background:var(--wao-primary-soft); color:var(--wao-primary-text); }
+.active,button[aria-pressed=true] { background:var(--wao-bg-hover-2); color:var(--wao-text); font-weight:var(--wao-weight-heading); }
 .task-navigation > .task-drop-target,.task-navigation :deep(.task-drop-target > button:first-child) {
   outline:1px solid var(--wao-primary); outline-offset:-1px; background:var(--wao-primary-soft); color:var(--wao-primary-text);
 }
@@ -649,26 +649,51 @@ button:hover { background:var(--wao-bg-hover); }
   display:inline-flex; align-items:center; min-width:0; max-width:100%; min-height:0; padding:0;
   background:transparent; border-radius:var(--wao-radius-pill);
 }
-.nav-tags .label-chip { padding:2px var(--wao-space-1); font-size:var(--wao-font-help); }
-.nav-tags button:is(:hover,.active,.task-drop-target) .label-chip { outline:1px solid var(--wao-text-3); outline-offset:1px; }
-.nav-tags button:is(.active,.task-drop-target) .label-chip { outline-color:var(--wao-text); font-weight:var(--wao-weight-heading); }
+.nav-tags :deep(.label-chip) {
+  padding:2px var(--wao-space-1);
+  font-size:var(--wao-font-help);
+  background:var(--wao-bg-sub-2);
+  border:1px solid var(--wao-line);
+  color:var(--wao-text-2);
+}
+.nav-tags button:is(:hover,.active,.task-drop-target) :deep(.label-chip) { outline:1px solid var(--wao-text-3); outline-offset:1px; }
+.nav-tags button:is(.active,.task-drop-target) :deep(.label-chip) { outline-color:var(--wao-text); color:var(--wao-text); font-weight:var(--wao-weight-heading); }
 @media(pointer:coarse) { .navigation-pane .task-navigation .nav-tags button { min-height:44px; min-width:44px; } }
 .nav-footer { border-top:1px solid var(--wao-line); margin-top:var(--wao-space-2); padding-top:var(--wao-space-2); }
 .workspace-main { min-width:0; padding:var(--wao-space-3); }
+.workspace-main :deep(.todo-list-header button[aria-pressed=true]) {
+  background:var(--wao-bg-hover-2);
+  color:var(--wao-text);
+  border:1px solid var(--wao-line-control);
+  font-weight:var(--wao-weight-heading);
+}
+.workspace-main :deep(.todo-list-header .quick-add button:not(:disabled)) {
+  background:var(--wao-primary);
+  color:var(--wao-on-primary);
+  padding-inline:12px;
+  font-weight:var(--wao-weight-heading);
+}
+.workspace-main :deep(.todo-list-header .quick-add button:not(:disabled):hover) {
+  background:var(--wao-primary-hover);
+}
 .batch-toolbar {
  position:fixed; z-index:90; left:50%; bottom:calc(var(--wao-space-1) + env(safe-area-inset-bottom)); transform:translateX(-50%);
- width:max-content; max-width:calc(100% - var(--wao-space-2)); padding:var(--wao-space-1);
+ width:max-content; max-width:calc(100% - var(--wao-space-2)); padding:6px 10px;
  border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-card); background:var(--wao-bg-card); box-shadow:var(--wao-shadow-pop);
  color:var(--wao-text); font:400 var(--wao-font-body)/1.5 var(--wao-font);
 }
-.batch-toolbar,.batch-tools,.batch-selection { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:var(--wao-space-1); }
-.batch-count { white-space:nowrap; }
+.batch-toolbar,.batch-tools,.batch-selection { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:6px; }
+.batch-selection { padding-right:6px; border-right:1px solid var(--wao-divider); }
+.batch-count { white-space:nowrap; font-weight:var(--wao-weight-heading); font-variant-numeric:tabular-nums; color:var(--wao-text); padding-inline:4px; }
 .batch-toolbar .batch-expand { display:none; }
-.batch-toolbar :deep(.wao-button) { padding-inline:var(--wao-space-1); white-space:nowrap; }
+.batch-toolbar :deep(.wao-button) { min-height:30px; padding:3px 10px; font-size:var(--wao-font-caption); white-space:nowrap; }
+.batch-toolbar :deep(.wao-button--ghost) { color:var(--wao-text-2); }
+.batch-toolbar :deep(.wao-button--ghost:hover:not(:disabled)) { color:var(--wao-text); background:var(--wao-bg-hover); }
 .batch-toolbar :deep(.wao-button:disabled) { opacity:.5; cursor:default; }
 .batch-toolbar :deep(.batch-actions) { justify-content:center; }
 @media (max-width:760px) {
- .batch-toolbar { bottom:calc(54px + var(--wao-space-1) + env(safe-area-inset-bottom)); width:calc(100% - var(--wao-space-2)); justify-content:space-between; padding-block:0; }
+ .batch-toolbar { bottom:calc(54px + var(--wao-space-1) + env(safe-area-inset-bottom)); width:calc(100% - var(--wao-space-2)); justify-content:space-between; padding-block:4px; }
+ .batch-selection { padding-right:0; border-right:0; }
  .batch-toolbar .batch-expand { display:inline-flex; }
  .batch-tools {
   display:none; position:absolute; inset-inline:0; bottom:calc(100% + var(--wao-space-1)); max-height:40dvh; overflow:auto;

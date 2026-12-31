@@ -18,7 +18,7 @@ function formatChineseDate(iso: string): string {
   return `${match[1]}年${Number(match[2])}月${Number(match[3])}日`
 }
 const props = defineProps<{ selectedIds: string[]; items: Task[]; itemRefs: ProjectItemRefs }>()
-const emit = defineEmits<{ 'update:selectedIds': [ids: string[]] }>()
+const emit = defineEmits<{ 'update:selectedIds': [ids: string[]]; exit: [] }>()
 const data = useDataStore(), labels = useTaskLabelsStore(), session = useSessionStore(), todoUndo = useTodoUndoStore()
 const mode = ref<'' | 'tags' | 'priority' | 'complete' | 'move' | 'date' | 'delete'>('')
 const tagText = ref(''), removeTags = ref(false), priority = ref<Priority>('P2'), project = ref('')
@@ -29,7 +29,26 @@ let alive = true, identityEpoch = 0
 const attempted = new Set<string>()
 const originalDates=new Map<string,DeadlineChange>()
 watch(()=>labels.identity,()=>{identityEpoch++;due.value='';tagText.value='';removeTags.value=false;priority.value='P2';project.value='';mode.value='';snapshot.value=[];errors.value=[];saving.value=false;attempted.clear();originalDates.clear()},{flush:'sync'})
-onBeforeUnmount(() => { alive = false; identityEpoch++ })
+function onBatchEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+  if (mode.value || !props.selectedIds.length) return
+  if (document.querySelector('[role="dialog"]')) return
+  const target = event.target
+  if (target instanceof Element && target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return
+  event.preventDefault()
+  emit('update:selectedIds', [])
+  emit('exit')
+}
+watch(() => props.selectedIds.length > 0 && !mode.value, (active, _, onCleanup) => {
+  if (!active || typeof window === 'undefined') return
+  window.addEventListener('keydown', onBatchEscape)
+  onCleanup(() => window.removeEventListener('keydown', onBatchEscape))
+}, { immediate: true })
+onBeforeUnmount(() => {
+  alive = false
+  identityEpoch++
+  if (typeof window !== 'undefined') window.removeEventListener('keydown', onBatchEscape)
+})
 const movable = computed(() => props.selectedIds.every(id => {
   const ref = props.itemRefs[id], task = data.taskById(ref?.taskId ?? id)
   return task && !ref?.subId && !task.parentTaskId && !data.tasks.some(child => child.parentTaskId === task.id)
@@ -154,24 +173,24 @@ async function apply() {
         items: undoItems,
       })
     } else if (succeeded.size) {
-      toast(`已更新 ${succeeded.size} 项任务，筛选和四象限已同步`, 'ri-check-line')
+      toast(`已更新 ${succeeded.size} 项任务`, 'ri-check-line')
     }
   } else if (operation === 'delete') {
     if (succeeded.size) toast(`已删除 ${succeeded.size} 项任务`, 'ri-delete-bin-line')
   } else if (succeeded.size) {
-    toast(`已更新 ${succeeded.size} 项任务，筛选和四象限已同步`, 'ri-check-line')
+    toast(`已更新 ${succeeded.size} 项任务`, 'ri-check-line')
   }
   if (!errors.value.length) mode.value = ''
 }
 </script>
 <template>
   <div class="batch-actions" aria-label="批量任务操作">
-    <WaoButton :disabled="!selectedIds.length" @click="open('tags')">设置标签</WaoButton>
-    <WaoButton :disabled="!selectedIds.length" @click="open('date')">修改日期</WaoButton>
-    <WaoButton :disabled="!selectedIds.length" @click="open('priority')">优先级</WaoButton>
-    <WaoButton :disabled="!selectedIds.length" @click="open('complete')">完成任务</WaoButton>
-    <WaoButton :disabled="!selectedIds.length || !movable" title="内嵌子项随主任务移动；有关联父子关系的任务需先解除关系" @click="open('move')">移动清单</WaoButton>
-    <WaoButton variant="danger" :disabled="!selectedIds.length" @click="open('delete')">删除</WaoButton>
+    <WaoButton size="small" variant="primary" :disabled="!selectedIds.length" @click="open('complete')">完成任务</WaoButton>
+    <WaoButton size="small" :disabled="!selectedIds.length" @click="open('date')">修改日期</WaoButton>
+    <WaoButton size="small" :disabled="!selectedIds.length" @click="open('priority')">优先级</WaoButton>
+    <WaoButton size="small" :disabled="!selectedIds.length" @click="open('tags')">设置标签</WaoButton>
+    <WaoButton size="small" :disabled="!selectedIds.length || !movable" title="内嵌子项随主任务移动；有关联父子关系的任务需先解除关系" @click="open('move')">移动清单</WaoButton>
+    <WaoButton size="small" class="batch-delete-btn" :disabled="!selectedIds.length" @click="open('delete')">删除</WaoButton>
     <SettingsDialogShell v-if="mode" :title="`批量${{date:'修改截止日期',tags:'设置标签',priority:'修改优先级',complete:'完成任务',move:'移动清单',delete:'删除任务'}[mode]}`" width="480px" height="auto" @close="!saving && (mode='')">
       <form @submit.prevent="apply">
         <p v-if="mode==='delete'">确定删除已选中的 {{ snapshot.length }} 项任务？此操作不可撤回。</p>
@@ -188,6 +207,17 @@ async function apply() {
 </template>
 <style scoped>
 .batch-actions,footer { display:flex; align-items:center; gap:var(--wao-space-1); flex-wrap:wrap; }
+.batch-actions :deep(.batch-delete-btn) {
+  background:var(--wao-bg-card);
+  border-color:var(--wao-line-control);
+  color:var(--wao-danger-strong);
+}
+.batch-actions :deep(.batch-delete-btn:hover:not(:disabled)),
+.batch-actions :deep(.batch-delete-btn:focus-visible:not(:disabled)) {
+  background:var(--wao-danger-bg);
+  border-color:var(--wao-danger-line);
+  color:var(--wao-danger-strong);
+}
 form { padding:var(--wao-space-2); display:flex; flex-direction:column; gap:var(--wao-space-2); color:var(--wao-text); font:400 var(--wao-font-body)/1.5 var(--wao-font); }
 p { margin:0; } label { display:flex; align-items:center; gap:var(--wao-space-1); flex-wrap:wrap; }
 input:not([type=checkbox]),select { flex:1; min-width:0; padding:var(--wao-space-1); font:inherit; color:inherit; background:var(--wao-bg-card); border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-control); }

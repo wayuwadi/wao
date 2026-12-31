@@ -59,7 +59,6 @@ const key = computed(() => props.navigation
   ? `wao-nav-task-draft:${session.account?.accountId}:${session.userId}`
   : `wao-quadrant-draft:${session.account?.accountId}:${session.userId}:${props.projectId}:${props.priority}`)
 let generation = 0
-onBeforeUnmount(() => { generation++ })
 watch(key, () => {
   generation++
   expanded.value = false
@@ -152,7 +151,10 @@ onMounted(() => {
   input.value?.focus()
   document.addEventListener('click', outsideClick, true)
 })
-onBeforeUnmount(() => document.removeEventListener('click', outsideClick, true))
+onBeforeUnmount(() => {
+  generation++
+  document.removeEventListener('click', outsideClick, true)
+})
 </script>
 
 <template>
@@ -169,7 +171,7 @@ onBeforeUnmount(() => document.removeEventListener('click', outsideClick, true))
           <i class="ri-equalizer-line" aria-hidden="true" />
         </button>
         <button type="submit" class="add" :disabled="saving || !title.trim()" :aria-label="saving ? '保存中' : confirmed ? '重试标签' : error ? '重试' : '添加任务'" title="回车添加">
-          <i v-if="saving" class="ri-loader-4-line spin" aria-hidden="true" />
+          <i v-if="saving" class="ri-loader-4-line" aria-hidden="true" />
           <span v-else-if="error || confirmed">{{ confirmed ? '重试标签' : '重试' }}</span>
           <i v-else class="ri-corner-down-left-line" aria-hidden="true" />
         </button>
@@ -200,14 +202,14 @@ button:disabled { opacity: .5; cursor: default; }
 .quadrant-quick-add.compact {
   margin: 4px 0;
   padding: 3px 4px 3px 2px;
-  border: 1px solid var(--wao-line);
+  border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-3);
 }
-.quadrant-quick-add.compact:focus-within { border-color: color-mix(in srgb, var(--quadrant-color, var(--wao-text)) 38%, var(--wao-line)); }
+.quadrant-quick-add.compact:focus-within { border-color: var(--wao-primary); }
 .compact .input-row { gap: 2px; }
-.add-mark { width: 26px; text-align: center; color: var(--quadrant-color, var(--wao-text-3)); font-size: var(--wao-font-section); }
+.add-mark { width: 26px; text-align: center; color: var(--wao-text-3); font-size: var(--wao-font-section); }
 .compact input { padding: 4px; line-height: 22px; font-size: var(--wao-font-body); }
 .compact input:focus-visible { outline: none; }
 .compact .input-row button {
@@ -219,8 +221,8 @@ button:disabled { opacity: .5; cursor: default; }
 .compact button span { font-size: var(--wao-font-help); }
 .compact .input-row button:enabled { cursor: pointer; }
 .compact .input-row button:enabled:hover, .compact .options[aria-expanded="true"] { background: var(--wao-bg-hover); color: var(--wao-text); }
-.compact .input-row .add:enabled { color: var(--wao-primary-text); background: var(--wao-primary-soft); }
-.compact .input-row .add:enabled:hover { background: var(--wao-primary); color: var(--wao-on-primary); }
+.compact .input-row .add:enabled { color: var(--wao-on-primary); background: var(--wao-primary); }
+.compact .input-row .add:enabled:hover { background: var(--wao-primary-hover); color: var(--wao-on-primary); }
 @media (pointer: coarse) {
   .compact .input-row button { min-width: 44px; min-height: 44px; }
 }
