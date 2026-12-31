@@ -169,6 +169,15 @@ function earlier() {
 function pickDate(event: MouseEvent) {
   try { (event.target as HTMLInputElement).showPicker?.() } catch { /* Native input handles the click. */ }
 }
+function clearQuery() {
+  if (!query.value) return
+  query.value = ''
+  field.value?.focus()
+}
+function onSearchEsc() {
+  if (query.value) clearQuery()
+  else emit('close')
+}
 function reset(delay = 0) {
   generation++
   clearTimeout(timer)
@@ -197,10 +206,27 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
     </nav>
     <form role="search" @submit.prevent="reset()">
       <i class="ri-search-2-line" aria-hidden="true" />
-      <input ref="field" v-model="query" type="search" aria-label="搜索聊天记录" placeholder="搜索聊天记录" maxlength="120" />
+      <input
+        ref="field"
+        v-model="query"
+        type="search"
+        aria-label="搜索聊天记录"
+        placeholder="搜索聊天记录"
+        maxlength="120"
+        @keydown.esc.stop="onSearchEsc"
+      />
+      <button
+        v-if="query"
+        type="button"
+        class="search-clear"
+        aria-label="清除搜索"
+        @click="clearQuery"
+      >
+        <i class="ri-close-circle-line" aria-hidden="true" />
+      </button>
     </form>
     <div class="filters">
-      <select v-model="sender" aria-label="发送人">
+      <select v-model="sender" :class="{ active: !!sender }" aria-label="发送人">
         <option value="">发送人</option>
         <option v-for="p in people" :key="p.memberId" :value="p.memberId">{{ p.memberId === member ? '我' : p.name }}</option>
       </select>
@@ -229,11 +255,13 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
 
 <style scoped>
 .im-drawer.chat-history {
-  padding: 10px 14px 0;
+  padding: 12px 14px 0;
   background: var(--wao-bg-card);
+  color: var(--wao-text);
   gap: 10px;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 .chat-history nav, .filters, .history-hit small, form {
   display: flex;
@@ -248,27 +276,38 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
 .chat-history nav button {
   position: relative;
   padding: 0 0 9px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
   white-space: nowrap;
   color: var(--wao-text-3);
 }
-.chat-history nav button[aria-pressed=true] { color: var(--wao-text); font-weight: 600; }
+.chat-history nav button:hover {
+  color: var(--wao-text);
+}
+.chat-history nav button[aria-pressed=true] {
+  color: var(--wao-text);
+  font-weight: 600;
+}
 .chat-history nav button[aria-pressed=true]::after {
   content: '';
   position: absolute;
   inset: auto 0 0;
-  height: 3px;
-  background: var(--wao-primary);
+  height: 2px;
+  background: var(--wao-text);
   border-radius: var(--wao-radius-pill);
 }
 form {
   margin: 0;
-  padding: 0 10px;
+  padding: 0 8px 0 10px;
   border-radius: var(--wao-radius-control);
   color: var(--wao-text-3);
   background: var(--wao-bg-sub);
-  border: 1px solid var(--wao-line);
+  border: 1px solid var(--wao-line-control);
 }
-form:focus-within { border-color: var(--wao-primary); }
+form:focus-within {
+  border-color: var(--wao-primary);
+}
 .chat-history form input {
   flex: 1;
   min-width: 0;
@@ -279,18 +318,41 @@ form:focus-within { border-color: var(--wao-primary); }
   height: 34px;
   font: inherit;
 }
+.search-clear {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+}
+.search-clear:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
 .filters { flex-wrap: wrap; }
 .filters select, .filters label {
   max-width: 45%;
   min-height: 30px;
   position: relative;
-  border: 0;
+  border: 1px solid var(--wao-line-control);
   font: inherit;
   color: var(--wao-text-2);
   padding: 4px 8px;
   border-radius: var(--wao-radius-control);
   background-color: var(--wao-bg-sub);
   cursor: pointer;
+}
+.filters select.active, .filters label.filtered {
+  border-color: var(--wao-line-strong);
+  background-color: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .filters select {
   padding-right: 28px;
@@ -302,19 +364,52 @@ form:focus-within { border-color: var(--wao-primary); }
 .filters label:not(.filtered) input { opacity: 0; position: absolute; inset: 0; width: 100%; }
 .filters label:focus-within { outline: 2px solid var(--wao-primary); }
 .chat-history .history-list { flex: 1 1 auto; min-height: 80px; overflow-anchor: none; }
-.history-list p { padding: 10px 0; text-align: center; color: var(--wao-text-3); }
-.history-list p button, .filters button.clear, .mine { color: var(--wao-primary-text); }
+.history-list p { padding: 12px 0; text-align: center; color: var(--wao-text-3); }
+.history-list p button, .filters button.clear {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--wao-text-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.history-list p button:hover, .filters button.clear:hover {
+  color: var(--wao-text);
+}
+.mine {
+  color: var(--wao-text);
+  font-weight: 600;
+}
 .chat-history button.history-hit {
   display: block;
   text-align: left;
-  padding: 10px 8px;
+  padding: 10px 10px;
   width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
   border-radius: var(--wao-radius-control);
+  color: var(--wao-text);
   overflow-wrap: anywhere;
 }
-.chat-history button.history-hit:hover { background: var(--wao-bg-hover); }
-.chat-history button.history-hit[aria-current=true], mark { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
-.history-hit small { margin-bottom: 4px; }
+.chat-history button.history-hit:hover {
+  background: var(--wao-bg-hover);
+}
+.chat-history button.history-hit[aria-current=true] {
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
+}
+mark {
+  background: var(--wao-warning-bg);
+  color: var(--wao-text);
+  border-radius: var(--wao-radius-checkbox);
+  padding: 0 2px;
+}
+.history-hit small {
+  margin-bottom: 4px;
+  color: var(--wao-text-3);
+}
 .history-hit time { flex: none; }
 .history-hit .quote {
   display: block;

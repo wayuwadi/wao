@@ -24,6 +24,8 @@ const data = useDataStore()
 const session = useSessionStore()
 const uploads = useUploadStore()
 const tab = ref<'files' | 'images' | 'pages'>('files')
+const search = ref('')
+const searchInput = ref<HTMLInputElement | null>(null)
 const input = ref<HTMLInputElement | null>(null)
 const projectUploads = computed(() => uploads.uploadAttempts.filter(item => item.projectId === props.projectId))
 const uploading = computed(() => projectUploads.value.some(item => item.state === 'waiting' || item.state === 'uploading'))
@@ -65,7 +67,27 @@ onBeforeUnmount(() => { disposed = true; generation++; htmlFile.value = null; wi
 const files = computed(() => data.files.filter((item) => item.projectId === props.projectId))
 const images = computed(() => data.imgs.filter((item) => item.projectId === props.projectId))
 const pages = computed(() => data.hostedPages.filter((item) => item.projectId === props.projectId))
+const keyword = computed(() => search.value.trim().toLowerCase())
+const visibleFiles = computed(() =>
+  keyword.value
+    ? files.value.filter((item) => fileDisplayName(item).toLowerCase().includes(keyword.value) || item.name.toLowerCase().includes(keyword.value))
+    : files.value,
+)
+const visibleImages = computed(() =>
+  keyword.value
+    ? images.value.filter((item) => item.name.toLowerCase().includes(keyword.value))
+    : images.value,
+)
+const visiblePages = computed(() =>
+  keyword.value
+    ? pages.value.filter((item) => item.title.toLowerCase().includes(keyword.value) || item.fileName.toLowerCase().includes(keyword.value))
+    : pages.value,
+)
 const total = computed(() => files.value.length + images.value.length + pages.value.length)
+function clearSearch() {
+  search.value = ''
+  searchInput.value?.focus()
+}
 
 onMounted(() => {
   void Promise.all([data.refreshFiles(), data.refreshImages(), data.refreshHostedPages()])
@@ -286,19 +308,40 @@ async function removePage(page: HostedPage) {
   <section class="project-assets">
     <div class="asset-toolbar">
       <div class="asset-tabs" role="tablist" aria-label="项目文件类型">
-        <button :class="{ on: tab === 'files' }" @click="tab = 'files'">
+        <button type="button" :class="{ on: tab === 'files' }" @click="tab = 'files'">
           文件 <em>{{ files.length }}</em>
         </button>
-        <button :class="{ on: tab === 'images' }" @click="tab = 'images'">
+        <button type="button" :class="{ on: tab === 'images' }" @click="tab = 'images'">
           图床 <em>{{ images.length }}</em>
         </button>
-        <button :class="{ on: tab === 'pages' }" @click="tab = 'pages'">
+        <button type="button" :class="{ on: tab === 'pages' }" @click="tab = 'pages'">
           HTML <em>{{ pages.length }}</em>
         </button>
       </div>
+      <div class="asset-search" role="search">
+        <i class="ri-search-2-line" aria-hidden="true"></i>
+        <input
+          ref="searchInput"
+          v-model="search"
+          type="search"
+          aria-label="筛选项目素材"
+          placeholder="筛选名称"
+          maxlength="120"
+          @keydown.esc.stop="clearSearch"
+        />
+        <button
+          v-if="search"
+          type="button"
+          class="asset-search-clear"
+          aria-label="清除筛选"
+          @click="clearSearch"
+        >
+          <i class="ri-close-circle-line" aria-hidden="true"></i>
+        </button>
+      </div>
       <span class="asset-summary">共 {{ total }} 项</span>
-      <button class="upload-button" :disabled="uploading" @click="input?.click()">
-        <i :class="uploading ? 'ri-loader-4-line spin' : 'ri-upload-2-line'"></i
+      <button type="button" class="upload-button" :disabled="uploading" @click="input?.click()">
+        <i :class="uploading ? 'ri-loader-4-line' : 'ri-upload-2-line'" aria-hidden="true"></i
         >{{ uploading ? '上传中…' : '上传资料' }}
       </button>
       <input ref="input" type="file" multiple hidden @change="pick" />
@@ -312,11 +355,11 @@ async function removePage(page: HostedPage) {
       @dragleave.prevent="dragging = false"
       @drop.prevent="drop"
     >
-      <i class="ri-drag-drop-line"></i>
-      <span>拖入任意资料：图片进项目图床，HTML 进入隔离托管，其余进入项目文件</span>
+      <i class="ri-drag-drop-line" aria-hidden="true"></i>
+      <span>拖入文件、图片或 HTML 到此上传</span>
     </div>
     <div v-if="uploadError" class="asset-error" role="alert">
-      <i class="ri-error-warning-line"></i>{{ uploadError }}
+      <i class="ri-error-warning-line" aria-hidden="true"></i>{{ uploadError }}
       <WaoButton v-if="failedUploads.some(item => item.retryable)" :disabled="uploading" @click="retryProjectUploads">重试失败项</WaoButton>
       <RouterLink :to="{ path: '/files', query: { uploads: '1' } }">查看上传队列</RouterLink>
     </div>
@@ -324,14 +367,15 @@ async function removePage(page: HostedPage) {
     <div v-if="tab === 'files'" class="asset-list">
       <div v-if="data.fileLoadState === 'loading' && !files.length" class="asset-empty" aria-busy="true"></div>
       <div v-if="data.fileLoadState === 'error'" class="asset-error" role="alert">{{ data.fileLoadError }}<WaoButton @click="data.refreshFiles()">重新加载</WaoButton></div>
-      <div v-for="file in files" :key="file.id" class="asset-row">
-        <i :class="file.icon"></i>
+      <div v-for="file in visibleFiles" :key="file.id" class="asset-row">
+        <i :class="file.icon" aria-hidden="true"></i>
         <div>
           <FileDisplayNameEditor :file="file" />
           <span>{{ file.size }} · {{ file.by }} · {{ file.time }}</span>
         </div>
         <button
           v-if="file.id && (isReadableText(file.name) || isPlayableVideo(file.name, file.contentType || ''))"
+          type="button"
           @click="
             preview = isPlayableVideo(file.name, file.contentType || '')
               ? {
@@ -346,27 +390,28 @@ async function removePage(page: HostedPage) {
               : { kind: isMarkdown(file.name) ? 'markdown' : 'text', originalName: file.name, id: file.id, name: fileDisplayName(file) }
           "
         >
-          <i class="ri-eye-line"></i>预览
+          <i class="ri-eye-line" aria-hidden="true"></i>预览
         </button>
-        <button @click="copyText(fileShareUrl(file.id!), '已复制公网分享链接')">
-          <i class="ri-links-line"></i>分享
+        <button type="button" @click="copyText(fileShareUrl(file.id!), '已复制公网分享链接')">
+          <i class="ri-links-line" aria-hidden="true"></i>分享
         </button>
-        <button v-if="file.id" title="重新上传文件" @click="replacement = { kind: 'file', id: file.id, name: fileDisplayName(file), url: fileShareUrl(file.id) }"><i class="ri-upload-2-line"></i>重新上传</button>
-        <a :href="absoluteUrl(file.link)" title="下载"><i class="ri-download-2-line"></i></a>
-        <button class="danger" @click="removeFile(file.id, fileDisplayName(file))">
-          <i class="ri-delete-bin-line"></i>
+        <button v-if="file.id" type="button" title="重新上传文件" @click="replacement = { kind: 'file', id: file.id, name: fileDisplayName(file), url: fileShareUrl(file.id) }"><i class="ri-upload-2-line" aria-hidden="true"></i>重新上传</button>
+        <a :href="absoluteUrl(file.link)" title="下载"><i class="ri-download-2-line" aria-hidden="true"></i></a>
+        <button type="button" class="danger" aria-label="删除文件" @click="removeFile(file.id, fileDisplayName(file))">
+          <i class="ri-delete-bin-line" aria-hidden="true"></i>
         </button>
       </div>
-      <div v-if="data.fileLoadState === 'loaded' && !files.length" class="asset-empty">
-        <i class="ri-file-add-line"></i>还没有项目文件，可上传 Markdown 或其它资料。
+      <div v-if="data.fileLoadState === 'loaded' && !visibleFiles.length" class="asset-empty">
+        <i class="ri-file-add-line" aria-hidden="true"></i>{{ keyword ? '未找到匹配的项目文件' : '暂无项目文件' }}
       </div>
     </div>
 
     <div v-else-if="tab === 'images'" class="image-grid">
       <div v-if="data.loadStates.images === 'loading' && !images.length" class="asset-empty" aria-busy="true"></div>
       <div v-if="data.loadStates.images === 'error'" class="asset-error" role="alert">{{ data.loadErrors.images }}<WaoButton @click="data.refreshImages()">重新加载</WaoButton></div>
-      <article v-for="image in images" :key="image.id" class="image-card">
+      <article v-for="image in visibleImages" :key="image.id" class="image-card">
         <button
+          type="button"
           class="image-open"
           @click="preview = { kind: 'image', name: image.name, url: image.url }"
         >
@@ -376,15 +421,15 @@ async function removePage(page: HostedPage) {
           <b>{{ image.name }}</b
           ><span>{{ image.size }} · {{ image.time }}</span>
         </div>
-        <button @click="copyText(absoluteUrl(image.url), '已复制公网图片链接')">
-          <i class="ri-links-line"></i>分享
+        <button type="button" @click="copyText(absoluteUrl(image.url), '已复制公网图片链接')">
+          <i class="ri-links-line" aria-hidden="true"></i>分享
         </button>
-        <button class="danger" @click="removeImage(image.id, image.name)">
-          <i class="ri-delete-bin-line"></i>
+        <button type="button" class="danger" aria-label="删除图片" @click="removeImage(image.id, image.name)">
+          <i class="ri-delete-bin-line" aria-hidden="true"></i>
         </button>
       </article>
-      <div v-if="data.loadStates.images === 'loaded' && !images.length" class="asset-empty">
-        <i class="ri-image-add-line"></i>还没有项目图片。
+      <div v-if="data.loadStates.images === 'loaded' && !visibleImages.length" class="asset-empty">
+        <i class="ri-image-add-line" aria-hidden="true"></i>{{ keyword ? '未找到匹配的项目图片' : '暂无项目图片' }}
       </div>
     </div>
 
@@ -392,28 +437,28 @@ async function removePage(page: HostedPage) {
       <div v-if="data.hostedPageLoadState === 'loading'" class="asset-empty" aria-busy="true"></div>
       <div v-else-if="data.hostedPageLoadState === 'error'" class="asset-error" role="alert">
         {{ data.hostedPageLoadError }}
-        <button @click="data.refreshHostedPages()">重新加载</button>
+        <button type="button" @click="data.refreshHostedPages()">重新加载</button>
       </div>
-      <div v-for="page in pages" :key="page.id" class="asset-row">
-        <i class="ri-html5-line"></i>
+      <div v-for="page in visiblePages" :key="page.id" class="asset-row">
+        <i class="ri-html5-line" aria-hidden="true"></i>
         <div>
           <b>{{ page.title }}{{page.published===false?' · 已下线':''}}</b
           ><span>{{ page.fileName }} · {{ page.updatedAt }}</span>
         </div>
-        <button v-if="page.published!==false" @click="preview = { kind: 'html', name: page.title, url: page.url, sourceType: page.sourceType }">
-          <i class="ri-eye-line"></i>预览
+        <button v-if="page.published!==false" type="button" @click="preview = { kind: 'html', name: page.title, url: page.url, sourceType: page.sourceType }">
+          <i class="ri-eye-line" aria-hidden="true"></i>预览
         </button>
-        <button v-if="page.published!==false" @click="copyText(absoluteUrl(page.url), '已复制公网分享链接')">
-          <i class="ri-links-line"></i>分享
+        <button v-if="page.published!==false" type="button" @click="copyText(absoluteUrl(page.url), '已复制公网分享链接')">
+          <i class="ri-links-line" aria-hidden="true"></i>分享
         </button>
-        <button title="重新上传 HTML" @click="replacement = { kind: 'html', id: page.id, name: page.title, url: page.url, revision: page.revision }"><i class="ri-upload-2-line" aria-hidden="true"></i>重新上传</button>
-        <button title="修改 WAO 显示名称" @click="editPage(page)">
-          <i class="ri-edit-line"></i>改名
+        <button type="button" title="重新上传 HTML" @click="replacement = { kind: 'html', id: page.id, name: page.title, url: page.url, revision: page.revision }"><i class="ri-upload-2-line" aria-hidden="true"></i>重新上传</button>
+        <button type="button" title="修改 WAO 显示名称" @click="editPage(page)">
+          <i class="ri-edit-line" aria-hidden="true"></i>改名
         </button>
-        <button class="danger" @click="removePage(page)"><i class="ri-delete-bin-line"></i></button>
+        <button type="button" class="danger" aria-label="删除托管页面" @click="removePage(page)"><i class="ri-delete-bin-line" aria-hidden="true"></i></button>
       </div>
-      <div v-if="data.hostedPageLoadState === 'loaded' && !pages.length" class="asset-empty">
-        <i class="ri-html5-line"></i>还没有项目 HTML 报告。
+      <div v-if="data.hostedPageLoadState === 'loaded' && !visiblePages.length" class="asset-empty">
+        <i class="ri-html5-line" aria-hidden="true"></i>{{ keyword ? '未找到匹配的项目 HTML' : '暂无项目 HTML' }}
       </div>
     </div>
 
@@ -428,10 +473,8 @@ async function removePage(page: HostedPage) {
       @close="closeHtmlDialog"
     >
       <form class="html-dialog" @submit.prevent="saveHtml">
-        <p v-if="editingPage">
-          修改后会同步到项目列表、站内预览和浏览器标题；HTML 内容和公网分享地址保持不变。
-        </p>
-        <p v-else>页面会归入当前项目，在隔离窗口中运行；演示数据保存在当前浏览器，刷新后仍可恢复。</p>
+        <p v-if="editingPage">仅修改显示名称，分享链接保持不变。</p>
+        <p v-else>发布后归入当前项目并生成分享链接。</p>
         <WaoField v-slot="field" label="WAO 显示名称" required>
           <input :id="field.id" v-model="htmlTitle" :aria-describedby="field.describedBy" :required="field.required" :disabled="htmlSaving" maxlength="200" autofocus />
         </WaoField>
@@ -467,6 +510,8 @@ async function removePage(page: HostedPage) {
 <style scoped>
 .project-assets {
   padding-top: 14px;
+  color: var(--wao-text);
+  overflow-x: hidden;
 }
 .asset-toolbar {
   display: flex;
@@ -477,73 +522,133 @@ async function removePage(page: HostedPage) {
 .asset-tabs {
   display: flex;
   padding: 3px;
-  border-radius: 9px;
-  background: var(--wao-divider);
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
 }
 .asset-tabs button {
-  border: 0;
-  border-radius: 7px;
-  padding: 6px 11px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control-inner);
+  padding: 5px 11px;
   background: transparent;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   cursor: pointer;
+}
+.asset-tabs button:hover {
+  color: var(--wao-text);
 }
 .asset-tabs button.on {
   background: var(--wao-bg-card);
+  border-color: var(--wao-line-strong);
   color: var(--wao-text);
-  box-shadow: 0 1px 3px rgba(20, 24, 38, 0.12);
+  font-weight: 600;
 }
 .asset-tabs em {
   margin-left: 4px;
   font-style: normal;
-  opacity: 0.7;
+  color: var(--wao-text-3);
+}
+.asset-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 160px;
+  max-width: 240px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+}
+.asset-search:focus-within {
+  border-color: var(--wao-primary);
+}
+.asset-search input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text);
+  font: inherit;
+  outline: none;
+}
+.asset-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+}
+.asset-search-clear:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .asset-summary {
   flex: 1;
-  color: var(--wao-text-weak);
-  font-size: 12px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
 }
 .upload-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--wao-radius-control);
   padding: 8px 13px;
   background: var(--wao-primary);
-  color: #fff;
+  color: var(--wao-on-primary);
   cursor: pointer;
+}
+.upload-button:hover:not(:disabled) {
+  background: var(--wao-primary-hover);
+}
+.upload-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 .asset-drop {
   margin: 12px 0;
-  min-height: 58px;
+  min-height: 50px;
   border: 1px dashed var(--wao-line-strong);
-  border-radius: 10px;
-  color: var(--wao-text-weak);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 12px;
+  padding: 10px 12px;
   text-align: center;
+  font-size: var(--wao-font-help);
 }
 .asset-drop.dragging {
   border-color: var(--wao-primary);
   color: var(--wao-primary-text);
-  background: var(--wao-primary-soft);
+  background: var(--wao-bg-hover);
 }
 .asset-error {
   margin-bottom: 10px;
   padding: 9px 11px;
-  border-radius: 8px;
-  color: var(--wao-danger);
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-danger-line);
+  color: var(--wao-danger-strong);
   background: var(--wao-danger-bg);
 }
 .asset-list {
   border: 1px solid var(--wao-line);
-  border-radius: 11px;
+  border-radius: var(--wao-radius-card);
   overflow: hidden;
   background: var(--wao-bg-card);
 }
 .asset-row {
-  min-height: 62px;
+  min-height: 58px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--wao-line);
   display: flex;
@@ -556,11 +661,12 @@ async function removePage(page: HostedPage) {
 .asset-row > i {
   width: 34px;
   height: 34px;
-  border-radius: 8px;
-  background: var(--wao-bg-page);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
   display: grid;
   place-items: center;
-  font-size: 18px;
+  font-size: var(--wao-font-card-title);
 }
 .asset-row > div {
   flex: 1;
@@ -574,40 +680,51 @@ async function removePage(page: HostedPage) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--wao-text);
 }
 .asset-row span,
 .image-card span {
-  color: var(--wao-text-weak);
-  font-size: 12px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
 }
 .asset-row button,
 .asset-row a,
 .image-card > button:not(.image-open) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  white-space: nowrap;
   border: 0;
   background: transparent;
   color: var(--wao-text-3);
-  padding: 6px 7px;
-  border-radius: 7px;
+  padding: 6px 8px;
+  border-radius: var(--wao-radius-control-inner);
   cursor: pointer;
   text-decoration: none;
+  font-size: var(--wao-font-help);
 }
 .asset-row button:hover,
-.asset-row a:hover {
+.asset-row a:hover,
+.image-card > button:not(.image-open):hover {
   background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
-.danger {
-  color: var(--wao-danger) !important;
+.danger:hover {
+  color: var(--wao-danger-strong);
+  background: var(--wao-danger-bg);
 }
 .asset-empty {
-  min-height: 150px;
-  display: grid;
-  place-content: center;
-  justify-items: center;
+  min-height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   gap: 8px;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
 }
 .asset-empty i {
-  font-size: 30px;
+  font-size: var(--wao-font-card-title);
 }
 .image-grid {
   display: grid;
@@ -618,7 +735,7 @@ async function removePage(page: HostedPage) {
   min-width: 0;
   padding: 9px;
   border: 1px solid var(--wao-line);
-  border-radius: 10px;
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
 }
 .image-open {
@@ -626,9 +743,9 @@ async function removePage(page: HostedPage) {
   height: 130px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--wao-radius-control);
   overflow: hidden;
-  background: var(--wao-bg-page);
+  background: var(--wao-bg-sub);
   cursor: pointer;
 }
 .image-open img {
@@ -679,14 +796,6 @@ async function removePage(page: HostedPage) {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--wao-space-1);
-}
-.spin {
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 @media (max-width: 640px) {
   .asset-row {

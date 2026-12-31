@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   fetchRhythmDashboard,
   setRhythmOccurrenceCompleted,
@@ -13,6 +13,9 @@ import { toast } from '@/composables/toast'
 const props = defineProps<{ date: string; reloadKey?: number }>()
 const emit = defineEmits<{ loaded: [dashboard: RhythmDashboard] }>()
 const dashboard = ref<RhythmDashboard | null>(null)
+const firstPendingCountdownId = computed(
+  () => dashboard.value?.checklist.find((item) => item.itemType === 'COUNTDOWN' && !item.completedAt)?.id ?? '',
+)
 const loading = ref(true)
 const error = ref('')
 const toggling = ref('')
@@ -215,22 +218,22 @@ onBeforeUnmount(() => {
 <template>
   <div class="daily-panel">
     <div v-if="loading" class="panel-state">
-      <i class="ri-loader-4-line spin"></i>正在整理今天的必做事项…
+      <i class="ri-loader-4-line" aria-hidden="true"></i>正在加载今日必做…
     </div>
     <div v-else-if="error" class="panel-state error" role="alert">
-      <i class="ri-error-warning-line"></i><span>{{ error }}</span
-      ><button @click="load">重试</button>
+      <i class="ri-error-warning-line" aria-hidden="true"></i><span>{{ error }}</span
+      ><button type="button" @click="load">重试</button>
     </div>
     <template v-else-if="dashboard">
       <article class="daily-card checklist-card">
         <header class="panel-head">
           <div>
-            <small>DAILY MUST-DO</small>
             <h2>每日必做</h2>
             <p>
               {{ dashboard.workWeekLabel }} · {{ dashboard.workday ? '按工作日执行' : '今天休息' }}
               <button
                 v-if="dashboard.workdayOverride !== null"
+                type="button"
                 class="restore-auto"
                 @click="restoreAutomaticWorkday"
               >
@@ -240,7 +243,7 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <div v-if="!dashboard.checklist.length" class="empty-list">
-          <i class="ri-checkbox-circle-line"></i>今天没有适用的必做项
+          <i class="ri-checkbox-circle-line" aria-hidden="true"></i>今日无必做事项
         </div>
         <div v-else class="checklist-list">
           <article
@@ -263,28 +266,29 @@ onBeforeUnmount(() => {
                 "
               ></i>
             </button>
-            <i v-else class="ri-timer-line timer-icon"></i>
+            <i v-else class="ri-timer-line timer-icon" aria-hidden="true"></i>
             <span>
               <b>{{ item.title }}</b>
               <small>
-                · {{ statusText(item)
+                {{ statusText(item)
                 }}<em v-if="item.occurrenceDate !== date">
                   · {{ item.occurrenceDate }} 的跨日事项</em
                 >
               </small>
             </span>
-            <strong v-if="item.itemType !== 'COUNTDOWN'">{{
-              item.completionSource === 'ATTENDANCE' ? '考勤同步' : item.kind === 'PLAN' ? '自动联动' : item.completedAt ? '撤销' : '完成'
+            <strong v-if="item.itemType !== 'COUNTDOWN'" class="row-status">{{
+              item.completionSource === 'ATTENDANCE' ? '考勤同步' : item.kind === 'PLAN' ? '自动联动' : item.completedAt ? '已完成' : '待完成'
             }}</strong>
             <div v-else class="timer-controls" :aria-label="`${item.title}倒计时`">
               <b class="timer-value" aria-live="polite">{{ timerText(item) }}</b>
               <button
                 v-if="!item.completedAt"
                 type="button"
+                :class="{ 'timer-primary': firstPendingCountdownId === item.id }"
                 :disabled="toggling === item.id"
                 @click="timerAction(item, item.timerRunning ? 'PAUSE' : 'START')"
               >
-                <i :class="item.timerRunning ? 'ri-pause-line' : 'ri-play-line'"></i
+                <i :class="item.timerRunning ? 'ri-pause-line' : 'ri-play-line'" aria-hidden="true"></i
                 >{{
                   item.timerRunning
                     ? '暂停'
@@ -299,7 +303,7 @@ onBeforeUnmount(() => {
                 :disabled="toggling === item.id"
                 @click="timerAction(item, 'RESET')"
               >
-                <i class="ri-restart-line"></i>重置
+                <i class="ri-restart-line" aria-hidden="true"></i>重置
               </button>
             </div>
           </article>
@@ -321,21 +325,27 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 9px;
   border: 1px solid var(--wao-line);
-  border-radius: 16px;
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
 }
 .panel-state.error {
   color: var(--wao-danger-strong);
 }
 .panel-state button,
 .restore-auto {
-  min-height: 44px;
-  font-size: 13px;
+  min-height: 36px;
+  font-size: var(--wao-font-help);
   border: 0;
   background: none;
-  color: var(--wao-success-strong);
+  color: var(--wao-text-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
   cursor: pointer;
+}
+.panel-state button:hover,
+.restore-auto:hover {
+  color: var(--wao-text);
 }
 .daily-card {
   height: 100%;
@@ -344,9 +354,10 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   padding: 18px;
   border: 1px solid var(--wao-line);
-  border-radius: 16px;
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
   overflow-y: auto;
+  overflow-x: hidden;
 }
 .checklist-card {
   grid-area: mustdo;
@@ -356,54 +367,58 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 14px;
   align-items: flex-start;
-}
-.panel-head small {
-  font-size: 12px;
-  letter-spacing: 0.18em;
-  color: var(--wao-success-strong);
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--wao-line);
 }
 .panel-head h2 {
-  margin: 3px 0;
-  font-size: 16px;
+  margin: 0 0 4px;
+  font-size: var(--wao-font-card-title);
+  color: var(--wao-text);
 }
 .panel-head p {
   margin: 0;
-  color: var(--wao-text-weak);
-  font-size: 12px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
 }
 .checklist-list {
-  margin-top: 14px;
+  margin-top: 6px;
 }
 .check-row {
   box-sizing: border-box;
   width: 100%;
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto;
-  gap: 10px;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  gap: 12px;
   align-items: center;
-  min-height: 63px;
-  margin-top: 8px;
-  padding: 9px 11px;
-  border: 1px solid var(--wao-line);
-  border-radius: 11px;
-  background: var(--wao-bg-page);
-  color: inherit;
+  min-height: 60px;
+  padding: 10px 6px;
+  border-bottom: 1px solid var(--wao-line);
+  background: transparent;
+  color: var(--wao-text);
   text-align: left;
+}
+.check-row:last-child {
+  border-bottom: 0;
 }
 .check-toggle,
 .check-row > i {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
-  background: var(--wao-success-bg);
+  width: 40px;
+  height: 40px;
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-sub);
   display: grid;
   place-items: center;
-  font-size: 17px;
-  color: var(--wao-success-strong);
+  font-size: var(--wao-font-card-title);
+  color: var(--wao-text-2);
 }
 .check-toggle {
-  border: 0;
   cursor: pointer;
+}
+.check-toggle:hover {
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
 }
 .timer-icon {
   box-sizing: border-box;
@@ -413,19 +428,20 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: 3px;
 }
 .check-row b {
   flex: none;
   white-space: normal;
   overflow-wrap: anywhere;
   line-height: 1.5;
-  font-size: 14px;
+  font-size: var(--wao-font-body);
+  color: var(--wao-text);
 }
 .check-row small {
   min-width: 0;
-  color: var(--wao-text-2);
-  font-size: 12px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
   line-height: 1.5;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -433,9 +449,14 @@ onBeforeUnmount(() => {
 .check-row em {
   font-style: normal;
 }
-.check-row strong {
-  font-size: 12px;
-  color: var(--wao-success-strong);
+.row-status {
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  color: var(--wao-text-2);
+  padding: 3px 8px;
+  border-radius: var(--wao-radius-pill);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-sub);
 }
 .timer-controls {
   grid-column: 2 / -1;
@@ -444,70 +465,80 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
-  gap: 5px;
+  gap: 8px;
 }
 .timer-controls .timer-value {
   min-width: 48px;
-  color: var(--wao-primary-text);
-  font-size: 14px;
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
 .timer-controls button {
-  min-height: 44px;
-  padding: 0 7px;
+  min-height: 36px;
+  padding: 0 12px;
   border: 1px solid var(--wao-line-control);
-  border-radius: 7px;
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
-  color: var(--wao-primary-text);
+  color: var(--wao-text);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--wao-font-help);
+}
+.timer-controls button:hover {
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
+}
+.timer-controls button.timer-primary {
+  background: var(--wao-primary);
+  border-color: var(--wao-primary);
+  color: var(--wao-on-primary);
+}
+.timer-controls button.timer-primary:hover {
+  background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
 }
 .timer-controls button i {
-  margin-right: 3px;
-}
-.check-row.late {
-  border-color: color-mix(in srgb, var(--wao-danger) 42%, var(--wao-line));
-  background: color-mix(in srgb, var(--wao-danger) 5%, var(--wao-bg-card));
+  margin-right: 4px;
 }
 .check-row.late small {
   color: var(--wao-danger-strong);
 }
-.check-row.done {
-  opacity: 0.7;
+.check-row.late .row-status {
+  border-color: var(--wao-danger-line);
+  color: var(--wao-danger-strong);
+  background: var(--wao-bg-sub);
 }
+.check-row.done b {
+  color: var(--wao-text-3);
+  text-decoration: line-through;
+}
+.check-row.done .check-toggle,
 .check-row.done > i {
-  color: #2f9674;
+  color: var(--wao-success-strong);
+  border-color: var(--wao-line);
 }
 .empty-list {
   margin-top: 14px;
   padding: 20px;
   border: 1px dashed var(--wao-line);
-  border-radius: 11px;
+  border-radius: var(--wao-radius-control);
   text-align: center;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
 }
 .check-toggle:focus-visible,
 .timer-controls button:focus-visible,
 .panel-state button:focus-visible,
 .restore-auto:focus-visible {
   outline: 2px solid var(--wao-primary);
-  outline-offset: 3px;
-}
-.spin {
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+  outline-offset: 2px;
 }
 @media (max-width: 760px) {
   .daily-card {
     padding: 14px;
   }
   .check-row {
-    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-columns: 40px minmax(0, 1fr);
   }
   .check-row > strong,
   .timer-controls {
