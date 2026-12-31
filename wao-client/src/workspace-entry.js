@@ -24,8 +24,10 @@ import {
 } from './mac/screenshotBridge'
 import {
   cancelQueuedHandoff,
+  getNeedsYouSnapshot,
   getRegiaSnapshot,
   listQueuedHandoffs,
+  openWorker,
   orcaBridgeCall as invokeOrcaBridge,
   retryQueuedHandoff,
 } from './mac/orcaBridge'
@@ -133,12 +135,13 @@ if (isBridgeChat || /Mac/.test(navigator.platform)) {
     listBots: (options = {}) => orcaBridgeCall('orca_bots', options),
     send: request => orcaBridgeCall('orca_send', request),
     openBot: request => orcaBridgeCall('orca_open_bot', request),
+    openWorker: request => openWorker(request, { isBridgeChat }),
     warmAttachments: paths => orcaBridgeCall('orca_warm_attachments', { paths }),
     cancelWarmAttachments: generation => orcaBridgeCall('orca_cancel_warm_attachments', { generation }),
     listQueuedHandoffs: () => listQueuedHandoffs({ isBridgeChat }),
     retryQueuedHandoff: queueId => retryQueuedHandoff(queueId, { isBridgeChat }),
     cancelQueuedHandoff: queueId => cancelQueuedHandoff(queueId, { isBridgeChat }),
-    getNeedsYouSnapshot: (options = {}) => orcaBridgeCall('orca_needs_you_snapshot', options),
+    getNeedsYouSnapshot: (options = {}) => getNeedsYouSnapshot(options, { isBridgeChat }),
     triggerNeedsYou: () => orcaBridgeCall('orca_needs_you_trigger', {}),
     getItemDetail: itemUid => orcaBridgeCall('orca_needs_you_item_detail', { itemUid }),
     getMonitorPrefs: () => orcaBridgeCall('orca_needs_you_prefs', {}),

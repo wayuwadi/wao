@@ -391,16 +391,26 @@ pub(crate) fn build_bot_deep_link(bot_id: &str, bot_item: Option<u64>) -> Result
     }
 }
 
-pub(crate) fn open_bot_item(
+pub(crate) fn open_bot_item_in_env(
     app: &tauri::AppHandle,
     bot_id: &str,
     bot_item: Option<u64>,
+    environment: Option<&str>,
 ) -> Result<()> {
     let url = build_bot_deep_link(bot_id, bot_item)?;
     app.opener()
         .open_url(&url, None::<&str>)
         .map_err(|_| "无法打开 Orca，请确认已安装 Orca。")?;
+    super::orca_monitor::record_pending_return(app, environment, Some(bot_id), bot_item);
     Ok(())
+}
+
+pub(crate) fn open_bot_item(
+    app: &tauri::AppHandle,
+    bot_id: &str,
+    bot_item: Option<u64>,
+) -> Result<()> {
+    open_bot_item_in_env(app, bot_id, bot_item, None)
 }
 
 pub(super) fn normalize_chat_id(raw: &str) -> Option<String> {
@@ -4369,7 +4379,8 @@ pub(crate) fn open_bot(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
         if !is_valid_bot_id(bot_id) {
             return Err("Orca Bot 标识无效".into());
         }
-        open_bot_item(app, bot_id, bot_item)?;
+        let env = args["environment"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        open_bot_item_in_env(app, bot_id, bot_item, env)?;
         return Ok(json!(true));
     }
 
@@ -4383,13 +4394,282 @@ pub(crate) fn open_bot(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
     })? {
         OpenBotOutcome::OpenedChat { .. } => {
             activate_orca_app()?;
+            super::orca_monitor::record_pending_return(
+                app,
+                Some(&target.environment),
+                target.bot_id.as_deref(),
+                None,
+            );
             Ok(json!(true))
         }
         OpenBotOutcome::FallbackDeepLink { bot_id } => {
-            open_bot_item(app, &bot_id, None)?;
+            open_bot_item_in_env(app, &bot_id, None, Some(&target.environment))?;
             Ok(json!(true))
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenWorkerTarget {
+    pub(crate) dispatch_id: Option<String>,
+    pub(crate) chat_id: Option<String>,
+    pub(crate) worktree: Option<String>,
+    pub(crate) bot_id: Option<String>,
+    pub(crate) environment: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OpenWorkerOutcome {
+    OpenedChat { bot_name: String, chat_id: String },
+    OpenedWorktree { selector: String },
+    FallbackDeepLink { bot_id: String },
+}
+
+fn is_valid_dispatch_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && !raw.starts_with('-')
+        && raw.len() <= 128
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b':')
+}
+
+fn is_valid_worktree_input(raw: &str) -> bool {
+    !raw.is_empty()
+        && !raw.starts_with('-')
+        && raw.chars().count() <= 256
+        && !raw.chars().any(char::is_control)
+}
+
+pub(crate) fn normalize_worktree_selector(raw: &str) -> String {
+    let trimmed = raw.trim();
+    for prefix in [
+        "identity:",
+        "id:",
+        "folder:",
+        "name:",
+        "branch:",
+        "issue:",
+        "path:",
+    ] {
+        if trimmed.starts_with(prefix) {
+            return trimmed.to_owned();
+        }
+    }
+    if trimmed.contains("::") {
+        return format!("id:{trimmed}");
+    }
+    if trimmed.starts_with('/') {
+        return format!("path:{trimmed}");
+    }
+    if let Some(last) = trimmed
+        .rsplit('/')
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+    {
+        if trimmed.contains('/') {
+            return format!("name:{last}");
+        }
+    }
+    format!("name:{trimmed}")
+}
+
+pub(crate) fn parse_open_worker_target(args: &Value) -> Result<OpenWorkerTarget> {
+    let raw_dispatch = args["dispatchId"].as_str().map(str::trim).unwrap_or("");
+    let dispatch_id = if raw_dispatch.is_empty() {
+        None
+    } else if is_valid_dispatch_id(raw_dispatch) {
+        Some(raw_dispatch.to_owned())
+    } else {
+        return Err("Worker dispatchId 无效".into());
+    };
+
+    let raw_chat = args["chatId"].as_str().map(str::trim).unwrap_or("");
+    let chat_id = if raw_chat.is_empty() {
+        None
+    } else if let Some(cid) = normalize_chat_id(raw_chat) {
+        Some(cid)
+    } else {
+        return Err("Orca 会话标识无效".into());
+    };
+
+    let raw_wt = args["worktree"].as_str().map(str::trim).unwrap_or("");
+    let worktree = if raw_wt.is_empty() {
+        None
+    } else if is_valid_worktree_input(raw_wt) {
+        Some(raw_wt.to_owned())
+    } else {
+        return Err("Worker worktree 标识无效".into());
+    };
+
+    let raw_bot_id = args["botId"].as_str().map(str::trim).unwrap_or("");
+    let bot_id = if raw_bot_id.is_empty() {
+        None
+    } else if is_valid_bot_id(raw_bot_id) {
+        Some(raw_bot_id.to_owned())
+    } else {
+        return Err("Orca Bot 标识无效".into());
+    };
+
+    let raw_env = args["environment"].as_str().map(str::trim).unwrap_or("");
+    let environment = if raw_env.is_empty() {
+        "local".to_owned()
+    } else if is_valid_environment(raw_env) {
+        raw_env.to_owned()
+    } else {
+        return Err("Orca 环境标识无效".into());
+    };
+
+    if chat_id.is_none() && worktree.is_none() && bot_id.is_none() {
+        return Err("缺少目标 Worker 标识信息".into());
+    }
+
+    Ok(OpenWorkerTarget {
+        dispatch_id,
+        chat_id,
+        worktree,
+        bot_id,
+        environment,
+    })
+}
+
+fn try_activate_worktree<F>(
+    run_cli: &mut F,
+    environment: &str,
+    selector: &str,
+) -> std::result::Result<(), String>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    let activate_args = vec![
+        "worktree".to_owned(),
+        "activate".to_owned(),
+        "--worktree".to_owned(),
+        selector.to_owned(),
+        "--environment".to_owned(),
+        environment.to_owned(),
+        "--json".to_owned(),
+    ];
+    let out = run_cli(&activate_args, OPEN_TIMEOUT)
+        .map_err(|err| cli_run_error_message(err, "打开 Orca 工作区超时，请确认 Orca 正在运行。"))?;
+    if out.success {
+        let parsed = serde_json::from_str::<Value>(&out.stdout).ok();
+        if parsed.as_ref().and_then(|v| v["ok"].as_bool()) != Some(false) {
+            return Ok(());
+        }
+    }
+    if environment == "local" {
+        let open_args = vec![
+            "open".to_owned(),
+            "--new-window".to_owned(),
+            "--worktree".to_owned(),
+            selector.to_owned(),
+            "--json".to_owned(),
+        ];
+        if let Ok(open_out) = run_cli(&open_args, OPEN_TIMEOUT) {
+            if open_out.success {
+                let parsed = serde_json::from_str::<Value>(&open_out.stdout).ok();
+                if parsed.as_ref().and_then(|v| v["ok"].as_bool()) != Some(false) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Err(extract_cli_error_message(
+        &out,
+        "无法打开目标 Worker 工作区，请确认 Orca 正在运行。",
+    ))
+}
+
+pub(crate) fn open_worker_with_runner<F>(
+    target: &OpenWorkerTarget,
+    mut run_cli: F,
+) -> Result<OpenWorkerOutcome>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    // 1. Prefer direct bot chat focus when both botId and chatId are available.
+    if let (Some(bot_id), Some(chat_id)) = (target.bot_id.as_deref(), target.chat_id.as_deref()) {
+        let bot_target = OpenBotTarget {
+            bot_id: Some(bot_id.to_owned()),
+            bot_name: None,
+            chat_id: Some(chat_id.to_owned()),
+            environment: target.environment.clone(),
+        };
+        if let Ok(OpenBotOutcome::OpenedChat { bot_name, chat_id }) =
+            open_bot_chat_with_runner(&bot_target, &mut run_cli)
+        {
+            return Ok(OpenWorkerOutcome::OpenedChat { bot_name, chat_id });
+        }
+    }
+
+    // 2. Otherwise activate the worker worktree directly.
+    let mut last_wt_err = None;
+    if let Some(wt) = target.worktree.as_deref() {
+        let selector = normalize_worktree_selector(wt);
+        match try_activate_worktree(&mut run_cli, &target.environment, &selector) {
+            Ok(()) => return Ok(OpenWorkerOutcome::OpenedWorktree { selector }),
+            Err(err) => last_wt_err = Some(err),
+        }
+    }
+
+    // 3. Fallback to owning bot chat / deep link when botId is present.
+    if let Some(bot_id) = target.bot_id.as_deref() {
+        let bot_target = OpenBotTarget {
+            bot_id: Some(bot_id.to_owned()),
+            bot_name: None,
+            chat_id: target.chat_id.clone(),
+            environment: target.environment.clone(),
+        };
+        return match open_bot_chat_with_runner(&bot_target, &mut run_cli)? {
+            OpenBotOutcome::OpenedChat { bot_name, chat_id } => {
+                Ok(OpenWorkerOutcome::OpenedChat { bot_name, chat_id })
+            }
+            OpenBotOutcome::FallbackDeepLink { bot_id } => {
+                Ok(OpenWorkerOutcome::FallbackDeepLink { bot_id })
+            }
+        };
+    }
+
+    Err(last_wt_err
+        .unwrap_or_else(|| "无法打开目标 Worker，请确认 Orca 正在运行。".to_owned())
+        .into())
+}
+
+pub(crate) fn open_worker(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
+    let target = parse_open_worker_target(args)?;
+    let home = app.path().home_dir()?;
+    let exe = resolve_orca_executable(&home)
+        .ok_or("未检测到本机 Orca，请先安装官方 Orca 桌面端。")?;
+
+    match open_worker_with_runner(&target, |cli_args, timeout| {
+        run_orca_command(&exe, &home, cli_args, timeout)
+    })? {
+        OpenWorkerOutcome::OpenedChat { .. } | OpenWorkerOutcome::OpenedWorktree { .. } => {
+            activate_orca_app()?;
+            super::orca_monitor::record_pending_return(
+                app,
+                Some(&target.environment),
+                target.bot_id.as_deref(),
+                None,
+            );
+            Ok(json!(true))
+        }
+        OpenWorkerOutcome::FallbackDeepLink { bot_id } => {
+            open_bot_item_in_env(app, &bot_id, None, Some(&target.environment))?;
+            Ok(json!(true))
+        }
+    }
+}
+
+#[tauri::command]
+pub(super) fn orca_open_worker(
+    app: tauri::AppHandle,
+    request: Value,
+) -> std::result::Result<bool, String> {
+    open_worker(&app, &request)
+        .map(|v| v.as_bool().unwrap_or(true))
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -6205,6 +6485,148 @@ mod tests {
         assert_eq!(
             classify_delivery_failure(&json!({ "ok": false, "errorCode": "bot_paused", "error": "目标 Bot 已暂停" })),
             DeliveryFailureKind::Permanent
+        );
+    }
+
+    #[test]
+    fn open_worker_prioritizes_chat_id_then_worktree_then_bot_fallback_and_rejects_flag_injection() {
+        // Reject flag injection and empty target.
+        assert!(parse_open_worker_target(&json!({})).is_err());
+        assert!(parse_open_worker_target(&json!({ "worktree": "--rm" })).is_err());
+        assert!(parse_open_worker_target(&json!({ "dispatchId": "-evil", "botId": "bot-1" })).is_err());
+        assert!(parse_open_worker_target(&json!({ "environment": "--bad", "botId": "bot-1" })).is_err());
+
+        // Selector normalization.
+        assert_eq!(normalize_worktree_selector("wao/pacu"), "name:pacu");
+        assert_eq!(normalize_worktree_selector("repo-1::/Users/a/wt"), "id:repo-1::/Users/a/wt");
+        assert_eq!(normalize_worktree_selector("/Users/a/wt"), "path:/Users/a/wt");
+        assert_eq!(normalize_worktree_selector("branch:feat/x"), "branch:feat/x");
+        assert_eq!(normalize_worktree_selector("pacu"), "name:pacu");
+
+        // 1. Both botId + chatId opens chat directly.
+        let t1 = parse_open_worker_target(&json!({
+            "botId": "bot-1",
+            "chatId": "chat:orca_session_id:sess_1",
+            "worktree": "wao/pacu",
+            "dispatchId": "ctx_1",
+            "environment": "Home-Win32G"
+        }))
+        .unwrap();
+        let o1 = open_worker_with_runner(&t1, |args, _| {
+            if args[0] == "bot" && args[1] == "list" {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: r#"{"ok":true,"result":{"bots":[{"id":"bot-1","name":"WAO研发"}]}}"#.to_owned(),
+                    stderr: String::new(),
+                });
+            }
+            if args[0] == "bot" && args[1] == "chats" && args[2] == "open" {
+                assert_eq!(args[3], "sess_1");
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: r#"{"ok":true}"#.to_owned(),
+                    stderr: String::new(),
+                });
+            }
+            panic!("unexpected args: {args:?}");
+        })
+        .unwrap();
+        assert_eq!(
+            o1,
+            OpenWorkerOutcome::OpenedChat {
+                bot_name: "WAO研发".to_owned(),
+                chat_id: "sess_1".to_owned(),
+            }
+        );
+
+        // 2. Without chatId (or if chat open fails), activates worktree.
+        let t2 = parse_open_worker_target(&json!({
+            "worktree": "wao/pacu",
+            "botId": "bot-1",
+            "environment": "Home-Win32G"
+        }))
+        .unwrap();
+        let o2 = open_worker_with_runner(&t2, |args, _| {
+            assert_eq!(args[0], "worktree");
+            assert_eq!(args[1], "activate");
+            assert_eq!(args[3], "name:pacu");
+            assert_eq!(args[5], "Home-Win32G");
+            Ok(CommandOutput {
+                success: true,
+                stdout: r#"{"ok":true}"#.to_owned(),
+                stderr: String::new(),
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            o2,
+            OpenWorkerOutcome::OpenedWorktree {
+                selector: "name:pacu".to_owned()
+            }
+        );
+
+        // 3. When worktree activation fails, falls back cleanly to owning bot deep link.
+        let o3 = open_worker_with_runner(&t2, |args, _| {
+            if args[0] == "worktree" {
+                return Ok(CommandOutput {
+                    success: false,
+                    stdout: r#"{"ok":false,"error":{"message":"not found"}}"#.to_owned(),
+                    stderr: String::new(),
+                });
+            }
+            if args[0] == "bot" && args[1] == "list" {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: r#"{"ok":true,"result":{"bots":[{"id":"bot-1","name":"WAO研发"}]}}"#.to_owned(),
+                    stderr: String::new(),
+                });
+            }
+            if args[0] == "bot" && args[1] == "chats" {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: r#"{"ok":true,"result":{"chats":[]}}"#.to_owned(),
+                    stderr: String::new(),
+                });
+            }
+            panic!("unexpected args: {args:?}");
+        });
+        assert!(o3.is_err());
+
+        let t3_local = parse_open_worker_target(&json!({
+            "worktree": "wao/pacu",
+            "botId": "bot-1"
+        }))
+        .unwrap();
+        let o4 = open_worker_with_runner(&t3_local, |args, _| {
+            if args[0] == "worktree" || args[0] == "open" {
+                return Ok(CommandOutput {
+                    success: false,
+                    stdout: r#"{"ok":false}"#.to_owned(),
+                    stderr: String::new(),
+                });
+            }
+            if args[0] == "bot" && args[1] == "list" {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: r#"{"ok":true,"result":{"bots":[{"id":"bot-1","name":"WAO研发"}]}}"#.to_owned(),
+                    stderr: String::new(),
+                });
+            }
+            if args[0] == "bot" && args[1] == "chats" {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: r#"{"ok":true,"result":{"chats":[]}}"#.to_owned(),
+                    stderr: String::new(),
+                });
+            }
+            panic!("unexpected args: {args:?}");
+        })
+        .unwrap();
+        assert_eq!(
+            o4,
+            OpenWorkerOutcome::FallbackDeepLink {
+                bot_id: "bot-1".to_owned()
+            }
         );
     }
 }

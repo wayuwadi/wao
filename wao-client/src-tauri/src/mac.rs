@@ -2751,7 +2751,7 @@ async fn workspace(
     let label = window.label().to_owned();
     if label != "main"
         && !(label.starts_with("reader-") && action == "read")
-        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "chat_copy_media" | "chat_conversions" | "sync_appearance" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot" | "orca_warm_attachments" | "orca_cancel_warm_attachments" | "orca_handoff_queue_list" | "orca_handoff_queue_retry" | "orca_handoff_queue_cancel" | "orca_handoff_queue_kick"))
+        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "chat_copy_media" | "chat_conversions" | "sync_appearance" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot" | "orca_open_worker" | "orca_warm_attachments" | "orca_cancel_warm_attachments" | "orca_handoff_queue_list" | "orca_handoff_queue_retry" | "orca_handoff_queue_cancel" | "orca_handoff_queue_kick"))
     {
         return Err("此窗口仅供阅读".into());
     }
@@ -3181,6 +3181,10 @@ async fn workspace(
         #[cfg(target_os = "macos")]
         if action == "orca_open_bot" {
             return orca_bridge::open_bot(&app, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_open_worker" {
+            return orca_bridge::open_worker(&app, &args);
         }
         #[cfg(target_os = "macos")]
         if action == "orca_warm_attachments" {
@@ -4028,7 +4032,7 @@ fn orca_picker_control() -> std::result::Result<Value, String> {
 
 #[cfg(not(target_os = "macos"))]
 #[tauri::command]
-fn orca_regia_snapshot(_force: Option<bool>) -> Value {
+fn orca_regia_snapshot(_force: Option<bool>, _target_env: Option<String>) -> Value {
     let fetched_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -4041,8 +4045,15 @@ fn orca_regia_snapshot(_force: Option<bool>) -> Value {
         "summary": { "needsYou": 0, "workingBots": 0, "activeWorkers": 0, "openPrs": 0 },
         "bots": [],
         "workers": [],
-        "items": []
+        "items": [],
+        "openPrs": []
     })
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn orca_open_worker(_request: Value) -> std::result::Result<bool, String> {
+    Err("仅支持 macOS".into())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -4135,6 +4146,10 @@ pub fn run() {
             orca_regia::orca_regia_snapshot,
             #[cfg(not(target_os = "macos"))]
             orca_regia_snapshot,
+            #[cfg(target_os = "macos")]
+            orca_bridge::orca_open_worker,
+            #[cfg(not(target_os = "macos"))]
+            orca_open_worker,
             #[cfg(target_os = "macos")]
             orca_handoff_queue::orca_list_queued_handoffs,
             #[cfg(not(target_os = "macos"))]

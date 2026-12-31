@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::Duration,
@@ -354,6 +355,276 @@ const COMPANY_BOT_DENY_KEYWORDS: &[&str] = &[
 const PERSONAL_WAO_ALLOW_NAME_KEYWORDS: &[&str] = &["娃哥", "wao"];
 const PERSONAL_WAO_ALLOW_ID_KEYWORDS: &[&str] = &["wao", "wage"];
 
+/// 个人域 WAO GitHub 仓库与 PR 聚合硬上限（严守公私域物理隔离）。
+pub(crate) const PERSONAL_WAO_GITHUB_REPO: &str = "wayuwadi/wao";
+pub(crate) const PERSONAL_WAO_PR_URL_PREFIX: &str = "https://github.com/wayuwadi/wao/pull/";
+pub(crate) const MAX_AGGREGATED_DELIVERED_PRS: usize = 20;
+const COMPANY_DOMAIN_DENY_PATTERNS: &[&str] = &[
+    "codeup.aliyun.com",
+    "devops.aliyun.com",
+    "xingshiapp.cn",
+];
+
+pub(crate) fn is_company_repo_or_url(repo: Option<&str>, url: Option<&str>) -> bool {
+    for candidate in [repo, url].into_iter().flatten() {
+        let lower = candidate.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            continue;
+        }
+        if COMPANY_DOMAIN_DENY_PATTERNS
+            .iter()
+            .any(|pat| lower.contains(pat))
+        {
+            return true;
+        }
+        if COMPANY_BOT_DENY_KEYWORDS
+            .iter()
+            .any(|deny| contains_ascii_token_or_cjk(&lower, deny))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn is_personal_wao_git_remote(remote_url: &str) -> bool {
+    let trimmed = remote_url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '?' || c == '#')
+    {
+        return false;
+    }
+    let normalized = trimmed
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    let without_git = normalized.strip_suffix(".git").unwrap_or(&normalized);
+    matches!(
+        without_git,
+        "https://github.com/wayuwadi/wao"
+            | "git@github.com:wayuwadi/wao"
+            | "ssh://git@github.com/wayuwadi/wao"
+    )
+}
+
+pub(crate) fn is_personal_wao_pr_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '?' || c == '#')
+    {
+        return false;
+    }
+    if is_company_repo_or_url(None, Some(trimmed)) {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix(PERSONAL_WAO_PR_URL_PREFIX) else {
+        return false;
+    };
+    let num_part = rest.strip_suffix('/').unwrap_or(rest);
+    if num_part.is_empty() || num_part.len() > 7 || !num_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    num_part
+        .parse::<u32>()
+        .is_ok_and(|n| (1..=9_999_999).contains(&n))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeliveredPrDto {
+    pub(crate) number: i32,
+    pub(crate) title: String,
+    pub(crate) url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sha: Option<String>,
+}
+
+fn truncate_pr_title(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(max_chars).collect()
+}
+
+pub(crate) fn sanitize_personal_wao_delivered_prs(
+    raw: Vec<DeliveredPrDto>,
+    limit: usize,
+) -> Vec<DeliveredPrDto> {
+    let cap = limit.min(MAX_AGGREGATED_DELIVERED_PRS);
+    if cap == 0 {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(cap.min(raw.len()));
+    for pr in raw {
+        if out.len() >= cap {
+            break;
+        }
+        if pr.number <= 0 || !is_personal_wao_pr_url(&pr.url) {
+            continue;
+        }
+        if is_company_repo_or_url(None, Some(&pr.url)) {
+            continue;
+        }
+        if !seen.insert(pr.number) {
+            continue;
+        }
+        let title = {
+            let clean = truncate_pr_title(&pr.title, 120);
+            if clean.is_empty() {
+                format!("PR #{}", pr.number)
+            } else {
+                clean
+            }
+        };
+        let sha = pr
+            .sha
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(|s| s[..s.len().min(40)].to_owned());
+        out.push(DeliveredPrDto {
+            number: pr.number,
+            title,
+            url: pr.url.trim().trim_end_matches('/').to_owned(),
+            sha,
+        });
+    }
+    out
+}
+
+pub(crate) fn parse_merged_pr_commit_line(line: &str) -> Option<DeliveredPrDto> {
+    let (raw_sha, raw_subject) = line.split_once('\x1f')?;
+    let sha = raw_sha.trim();
+    let subject = raw_subject.trim();
+    if sha.is_empty() || subject.is_empty() {
+        return None;
+    }
+    let open_idx = subject.rfind("(#")?;
+    let after = &subject[open_idx + 2..];
+    let close_rel = after.find(')')?;
+    if !after[close_rel + 1..].trim().is_empty() {
+        return None;
+    }
+    let digits = after[..close_rel].trim();
+    if digits.is_empty() || digits.len() > 7 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = digits.parse::<i32>().ok().filter(|&n| n > 0)?;
+    let title = truncate_pr_title(subject[..open_idx].trim(), 120);
+    let url = format!("{PERSONAL_WAO_PR_URL_PREFIX}{number}");
+    if !is_personal_wao_pr_url(&url) {
+        return None;
+    }
+    let clean_sha = sha
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit())
+        .then(|| sha[..sha.len().min(40)].to_owned());
+    Some(DeliveredPrDto {
+        number,
+        title: if title.is_empty() {
+            format!("PR #{number}")
+        } else {
+            title
+        },
+        url,
+        sha: clean_sha,
+    })
+}
+
+pub(crate) fn collect_personal_wao_merged_prs_from_repo(
+    repo_dir: &Path,
+    since_epoch_secs: i64,
+    limit: usize,
+) -> Vec<DeliveredPrDto> {
+    if since_epoch_secs <= 0 || limit == 0 {
+        return Vec::new();
+    }
+    if is_company_repo_or_url(Some(&repo_dir.to_string_lossy()), None) {
+        return Vec::new();
+    }
+    if !repo_dir.join(".git").exists() {
+        return Vec::new();
+    }
+    let remote_out = match Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["remote", "get-url", "origin"])
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(out) if out.status.success() => out,
+        _ => return Vec::new(),
+    };
+    let remote_url = String::from_utf8_lossy(&remote_out.stdout);
+    if !is_personal_wao_git_remote(&remote_url) {
+        return Vec::new();
+    }
+    let max_count = limit
+        .min(MAX_AGGREGATED_DELIVERED_PRS)
+        .saturating_mul(3)
+        .max(1);
+    let since_arg = format!("--since=@{since_epoch_secs}");
+    let count_arg = format!("--max-count={max_count}");
+    let mut log_out = None;
+    for git_ref in ["origin/main", "main"] {
+        if let Ok(out) = Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(repo_dir)
+            .args([
+                "log",
+                "--first-parent",
+                &since_arg,
+                &count_arg,
+                "--format=%H%x1f%s",
+                git_ref,
+            ])
+            .stdin(Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                log_out = Some(out);
+                break;
+            }
+        }
+    }
+    let Some(out) = log_out else {
+        return Vec::new();
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed: Vec<DeliveredPrDto> = stdout
+        .lines()
+        .filter_map(parse_merged_pr_commit_line)
+        .collect();
+    sanitize_personal_wao_delivered_prs(parsed, limit)
+}
+
+fn collect_personal_wao_merged_prs_for_home(
+    home: &Path,
+    since_epoch_secs: i64,
+) -> Vec<DeliveredPrDto> {
+    if since_epoch_secs <= 0 {
+        return Vec::new();
+    }
+    let candidates = [
+        home.join("Library/Application Support/WAO-Main-Build"),
+        home.join("orca/projects/code/wao"),
+        home.join("orca/projects/wao"),
+    ];
+    for candidate in candidates {
+        let prs = collect_personal_wao_merged_prs_from_repo(
+            &candidate,
+            since_epoch_secs,
+            MAX_AGGREGATED_DELIVERED_PRS,
+        );
+        if !prs.is_empty() {
+            return prs;
+        }
+    }
+    Vec::new()
+}
+
 pub(crate) fn is_auto_evolve_dispatch(claimed: &ClaimedDispatch) -> bool {
     matches!(
         claimed.dispatch.dispatch_kind.as_str(),
@@ -608,6 +879,7 @@ struct TrackedRunRecord {
     lanes: Vec<String>,
     active_lane_count: usize,
     bot_target: Option<TrackedBotTarget>,
+    started_at_epoch_secs: Option<i64>,
     last_stop_reason: Option<String>,
     unified_brake_sent: bool,
 }
@@ -620,6 +892,7 @@ impl Default for TrackedRunRecord {
             lanes: Vec::new(),
             active_lane_count: 0,
             bot_target: None,
+            started_at_epoch_secs: None,
             last_stop_reason: None,
             unified_brake_sent: false,
         }
@@ -714,6 +987,25 @@ impl AutoEvolveRelayState {
         if let Some(reason) = stop_reason.filter(|s| !s.trim().is_empty()) {
             record.last_stop_reason = Some(reason);
         }
+    }
+
+    fn record_started_at(&mut self, run_id: &str, started_at: Option<&str>) {
+        let clean = run_id.trim();
+        if !is_valid_run_id(clean) {
+            return;
+        }
+        if let Some(epoch) = started_at.and_then(parse_stop_at_epoch_secs) {
+            let record = self.ensure_tracked_run(clean);
+            if record.started_at_epoch_secs.is_none() {
+                record.started_at_epoch_secs = Some(epoch);
+            }
+        }
+    }
+
+    fn started_at_for_run(&self, run_id: &str) -> Option<i64> {
+        self.tracked_runs
+            .get(run_id.trim())
+            .and_then(|r| r.started_at_epoch_secs)
     }
 
     pub(crate) fn record_dispatched_run_context(
@@ -901,6 +1193,7 @@ impl AutoEvolveRelayState {
                             run.stop_reason.clone(),
                         );
                     }
+                    self.record_started_at(&run_id, run.started_at.as_deref());
                     self.active_run_id = Some(run_id.clone());
                     let stop_at_epoch_secs = run
                         .stop_at
@@ -1283,6 +1576,8 @@ pub(crate) struct AutoEvolveCurrentRun {
     pub(crate) current_round: i32,
     #[serde(default)]
     pub(crate) max_rounds: i32,
+    #[serde(default)]
+    pub(crate) started_at: Option<String>,
     #[serde(default)]
     pub(crate) stop_at: Option<String>,
     #[serde(default)]
@@ -1693,6 +1988,8 @@ pub(crate) struct HeartbeatRequestPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) delivered_prs: Option<Vec<DeliveredPrDto>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) lane_states: Option<Vec<AutoEvolveLaneStatePatch>>,
 }
 
@@ -1705,6 +2002,8 @@ pub(crate) struct HeartbeatRunStatus {
     pub(crate) status: String,
     #[serde(default)]
     pub(crate) current_round: i32,
+    #[serde(default)]
+    pub(crate) started_at: Option<String>,
     #[serde(default)]
     pub(crate) stop_reason: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -2075,10 +2374,20 @@ where
         } else {
             format!("桌面中继已清理本地挂起态并向协调 Bot 下发{lane_note}统一刹车指令")
         };
+        let tracked_started_at = match state.lock() {
+            Ok(guard) => guard.started_at_for_run(&parsed.run_id),
+            Err(poisoned) => poisoned.into_inner().started_at_for_run(&parsed.run_id),
+        };
+        let aggregated_prs = home_dir
+            .as_deref()
+            .zip(tracked_started_at)
+            .map(|(home, since)| collect_personal_wao_merged_prs_for_home(home, since))
+            .filter(|prs| !prs.is_empty());
         let hb_payload = HeartbeatRequestPayload {
             current_round: None,
             stage: Some("KILL_SWITCH_RELAYED".to_owned()),
             summary: Some(hb_summary),
+            delivered_prs: aggregated_prs,
             lane_states: None,
         };
         if let Err(err) = heartbeat_fn(&parsed.run_id, &hb_payload) {
@@ -2112,10 +2421,20 @@ where
     }
 
     // 每轮派发前强制调用 POST /api/auto-evolve/runs/{id}/heartbeat 核验闸门
+    let tracked_started_at = match state.lock() {
+        Ok(guard) => guard.started_at_for_run(&parsed.run_id),
+        Err(poisoned) => poisoned.into_inner().started_at_for_run(&parsed.run_id),
+    };
+    let aggregated_prs = home_dir
+        .as_deref()
+        .zip(tracked_started_at)
+        .map(|(home, since)| collect_personal_wao_merged_prs_for_home(home, since))
+        .filter(|prs| !prs.is_empty());
     let gate_payload = HeartbeatRequestPayload {
         current_round: None,
         stage: Some("RELAY_GATE".to_owned()),
         summary: Some("桌面中继派发前心跳闸门核验".to_owned()),
+        delivered_prs: aggregated_prs,
         lane_states: None,
     };
     let gate_resp = match heartbeat_fn(&parsed.run_id, &gate_payload) {
@@ -2159,6 +2478,14 @@ where
     };
 
     let mut effective_parsed = parsed.clone();
+    if let Some(run_started) = gate_resp.run.as_ref().and_then(|r| r.started_at.as_deref()) {
+        match state.lock() {
+            Ok(mut guard) => guard.record_started_at(&parsed.run_id, Some(run_started)),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .record_started_at(&parsed.run_id, Some(run_started)),
+        }
+    }
     if effective_parsed.lanes.is_empty() {
         if let Some(run_status) = gate_resp.run.as_ref() {
             let from_run = merge_lanes(
@@ -3733,5 +4060,139 @@ lanes=web_ux,perf_stability,ios_native,mac_desktop"
             ));
             assert_eq!(deliver_calls, 0);
         }
+    }
+
+    #[test]
+    fn personal_wao_git_remote_allowlist_blocks_company_and_non_wao_repos() {
+        assert!(is_personal_wao_git_remote("https://github.com/wayuwadi/wao.git"));
+        assert!(is_personal_wao_git_remote("https://github.com/wayuwadi/wao/"));
+        assert!(is_personal_wao_git_remote("git@github.com:wayuwadi/wao.git"));
+        assert!(is_personal_wao_git_remote("ssh://git@github.com/wayuwadi/wao.git"));
+
+        assert!(!is_personal_wao_git_remote("https://codeup.aliyun.com/xingshi/xswc-tms.git"));
+        assert!(!is_personal_wao_git_remote("git@codeup.aliyun.com:xingshi/xiaoshida.git"));
+        assert!(!is_personal_wao_git_remote("https://github.com/other/wao.git"));
+        assert!(!is_personal_wao_git_remote("https://github.com/wayuwadi/other.git"));
+        assert!(!is_personal_wao_git_remote("https://github.com/wayuwadi/wao.git?x=1"));
+        assert!(!is_personal_wao_git_remote("/tmp/local-wao"));
+
+        assert!(is_personal_wao_pr_url("https://github.com/wayuwadi/wao/pull/477"));
+        assert!(is_personal_wao_pr_url("https://github.com/wayuwadi/wao/pull/485/"));
+        assert!(!is_personal_wao_pr_url("http://github.com/wayuwadi/wao/pull/477"));
+        assert!(!is_personal_wao_pr_url("https://codeup.aliyun.com/xingshi/xswc/change/12"));
+        assert!(!is_personal_wao_pr_url("https://github.com/xingshi/pos/pull/12"));
+        assert!(!is_personal_wao_pr_url("https://github.com/wayuwadi/wao/pull/abc"));
+        assert!(!is_personal_wao_pr_url("https://github.com/wayuwadi/wao/pull/477?foo=1"));
+
+        assert!(is_company_repo_or_url(Some("xingshi/xswc-tms"), None));
+        assert!(is_company_repo_or_url(None, Some("https://codeup.aliyun.com/abc/def")));
+        assert!(is_company_repo_or_url(Some("acme/silver-pos"), None));
+        assert!(!is_company_repo_or_url(
+            Some("wayuwadi/wao"),
+            Some("https://github.com/wayuwadi/wao/pull/477")
+        ));
+        // Short token word-boundary guard: "position" / "items" must not false-positive.
+        assert!(!is_company_repo_or_url(Some("wayuwadi/items-position"), None));
+
+        assert_eq!(
+            parse_merged_pr_commit_line("abcdef1234567890\x1ffeat(web): 决策中心 (#477)"),
+            Some(DeliveredPrDto {
+                number: 477,
+                title: "feat(web): 决策中心".to_owned(),
+                url: "https://github.com/wayuwadi/wao/pull/477".to_owned(),
+                sha: Some("abcdef1234567890".to_owned()),
+            })
+        );
+        assert_eq!(
+            parse_merged_pr_commit_line("abcdef1234567890\x1fchore: 无编号提交"),
+            None
+        );
+    }
+
+    #[test]
+    fn collect_personal_wao_merged_prs_from_repo_aggregates_bounded_wao_prs_and_blocks_company_repos() {
+        let dir = tempfile::tempdir().unwrap();
+        let wao_repo = dir.path().join("wao-personal");
+        let company_repo = dir.path().join("company-codeup");
+        std::fs::create_dir_all(&wao_repo).unwrap();
+        std::fs::create_dir_all(&company_repo).unwrap();
+
+        let git = |repo: &Path, args: &[&str], env: &[(&str, &str)]| {
+            let mut cmd = Command::new("/usr/bin/git");
+            cmd.arg("-C").arg(repo).args(args).stdin(Stdio::null());
+            for (k, v) in env {
+                cmd.env(k, v);
+            }
+            let out = cmd.output().expect("git should run");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        // 1. Personal WAO repo with 1 old PR (before since) + 25 recent PR commits -> capped at 20.
+        git(&wao_repo, &["init", "-b", "main"], &[]);
+        git(&wao_repo, &["config", "user.email", "test@example.com"], &[]);
+        git(&wao_repo, &["config", "user.name", "Tester"], &[]);
+        git(
+            &wao_repo,
+            &["remote", "add", "origin", "https://github.com/wayuwadi/wao.git"],
+            &[],
+        );
+        git(
+            &wao_repo,
+            &["commit", "--allow-empty", "-m", "feat(web): 旧 PR (#100)"],
+            &[
+                ("GIT_AUTHOR_DATE", "2026-12-01T00:00:00Z"),
+                ("GIT_COMMITTER_DATE", "2026-12-01T00:00:00Z"),
+            ],
+        );
+        let since_epoch = DateTime::parse_from_rfc3339("2026-12-30T00:00:00Z")
+            .unwrap()
+            .timestamp();
+        for i in 1..=25 {
+            let ts = format!("2026-12-31T00:{:02}:00Z", i);
+            let msg = format!("feat(client): 迭代 {i} (#{})", 400 + i);
+            git(
+                &wao_repo,
+                &["commit", "--allow-empty", "-m", &msg],
+                &[("GIT_AUTHOR_DATE", &ts), ("GIT_COMMITTER_DATE", &ts)],
+            );
+        }
+        let prs = collect_personal_wao_merged_prs_from_repo(&wao_repo, since_epoch, 30);
+        assert_eq!(prs.len(), MAX_AGGREGATED_DELIVERED_PRS);
+        assert_eq!(prs[0].number, 425);
+        assert_eq!(prs[19].number, 406);
+        assert!(!prs.iter().any(|p| p.number == 100));
+        assert!(prs
+            .iter()
+            .all(|p| p.url.starts_with(PERSONAL_WAO_PR_URL_PREFIX)));
+
+        // 2. Company Codeup repo -> strictly returns empty (hard blocked).
+        git(&company_repo, &["init", "-b", "main"], &[]);
+        git(&company_repo, &["config", "user.email", "test@example.com"], &[]);
+        git(&company_repo, &["config", "user.name", "Tester"], &[]);
+        git(
+            &company_repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://codeup.aliyun.com/xingshi/xswc-tms.git",
+            ],
+            &[],
+        );
+        git(
+            &company_repo,
+            &["commit", "--allow-empty", "-m", "feat(tms): 公司需求 (#999)"],
+            &[
+                ("GIT_AUTHOR_DATE", "2026-12-31T01:00:00Z"),
+                ("GIT_COMMITTER_DATE", "2026-12-31T01:00:00Z"),
+            ],
+        );
+        let blocked = collect_personal_wao_merged_prs_from_repo(&company_repo, since_epoch, 20);
+        assert!(blocked.is_empty());
     }
 }

@@ -20,6 +20,10 @@ export interface RegiaBotDto {
   currentTask?: string;
   needsYouCount: number;
   workerCount: number;
+  environment?: string;
+  hostName?: string;
+  model?: string;
+  updatedAt?: number;
 }
 
 export interface RegiaWorkerDto {
@@ -30,6 +34,24 @@ export interface RegiaWorkerDto {
   branch?: string;
   prNumber?: number;
   prUrl?: string;
+  environment?: string;
+  dispatchId?: string;
+  chatId?: string;
+  worktree?: string;
+  startedAt?: number;
+  elapsedSec?: number;
+  recentSummary?: string;
+}
+
+export interface RegiaOpenPrDto {
+  number: number;
+  title: string;
+  url: string;
+  repo?: string;
+  branch?: string;
+  botId?: string;
+  workerId?: string;
+  state: string;
 }
 
 export interface RegiaItemDto {
@@ -40,6 +62,8 @@ export interface RegiaItemDto {
   title: string;
   status: "needs_you" | "in_progress" | "waiting" | "planned";
   updatedAt?: string;
+  environment?: string;
+  hostName?: string;
 }
 
 export interface RegiaSnapshotDto {
@@ -51,10 +75,83 @@ export interface RegiaSnapshotDto {
   bots: RegiaBotDto[];
   workers: RegiaWorkerDto[];
   items: RegiaItemDto[];
+  openPrs?: RegiaOpenPrDto[];
 }
 
 export interface GetRegiaSnapshotOptions {
   force?: boolean;
+  targetEnv?: string;
+}
+
+export interface OrcaOpenWorkerRequest {
+  dispatchId?: string;
+  chatId?: string;
+  worktree?: string;
+  botId?: string;
+  environment?: string;
+}
+
+export interface OrcaNeedsYouSnapshotOptions {
+  forceRefresh?: boolean;
+  forceRemote?: boolean;
+  includeWorktrees?: boolean;
+  targetEnv?: string;
+}
+
+export interface OrcaNeedsYouItemDto {
+  uid: string;
+  number: number;
+  botId: string;
+  botName: string;
+  environment?: string;
+  serverName?: string;
+  hostName?: string;
+  title: string;
+  status: string;
+  lastEventId: string;
+  questionEventId?: string;
+  questionGist: string;
+  questionText: string;
+  decisions: Array<{
+    question: string;
+    replies: Array<{ label: string; detail?: string; recommended: boolean }>;
+    multi: boolean;
+  }>;
+  lastActivityAt: number;
+  createdAt: number;
+  updatedAt: number;
+  dedupeKey: string;
+}
+
+export interface OrcaBotRuntimeDto {
+  id: string;
+  name: string;
+  agent: string;
+  paused: boolean;
+  specialty: string;
+  needsYouCount: number;
+  working: boolean;
+  state: "working" | "idle" | "paused" | "offline";
+  unread: boolean;
+  lastSummary: string;
+  lastActivityAt: number;
+  environment?: string;
+  serverName?: string;
+  hostName?: string;
+  model?: string;
+  workerCount?: number;
+}
+
+export interface OrcaNeedsYouSnapshotDto {
+  installed: boolean;
+  running: boolean;
+  updatedAt: number;
+  worktreesUpdatedAt: number;
+  needsYouCount: number;
+  workingCount: number;
+  items: OrcaNeedsYouItemDto[];
+  bots: OrcaBotRuntimeDto[];
+  error?: string;
 }
 
 export interface OrcaBotDto {
@@ -165,6 +262,7 @@ export function createRegiaFallbackSnapshot(
     bots: [],
     workers: [],
     items: [],
+    openPrs: [],
   };
 }
 
@@ -219,10 +317,15 @@ export async function getRegiaSnapshot(
   bridgeOptions: Pick<OrcaBridgeCallOptions, "invokeImpl"> = {},
 ): Promise<RegiaSnapshotDto> {
   const { invokeImpl = invoke } = bridgeOptions;
+  const targetEnv = typeof options?.targetEnv === "string" ? options.targetEnv.trim() : "";
+  const payload: { force: boolean; targetEnv?: string } = {
+    force: Boolean(options?.force),
+  };
+  if (targetEnv) {
+    payload.targetEnv = targetEnv;
+  }
   try {
-    const result = await invokeImpl<RegiaSnapshotDto>("orca_regia_snapshot", {
-      force: Boolean(options?.force),
-    });
+    const result = await invokeImpl<RegiaSnapshotDto>("orca_regia_snapshot", payload);
     if (
       result &&
       typeof result === "object" &&
@@ -233,13 +336,52 @@ export async function getRegiaSnapshot(
       Array.isArray(result.workers) &&
       Array.isArray(result.items)
     ) {
-      return result;
+      return {
+        ...result,
+        openPrs: Array.isArray(result.openPrs) ? result.openPrs : [],
+      };
     }
     return createRegiaFallbackSnapshot("Orca 实时快照响应无效");
   } catch (err) {
     const normalized = normalizeOrcaBridgeError(err, DEFAULT_REGIA_FALLBACK_ERROR);
     return createRegiaFallbackSnapshot(normalized.message);
   }
+}
+
+export async function openWorker(
+  request: OrcaOpenWorkerRequest,
+  options: OrcaBridgeCallOptions = {},
+): Promise<boolean> {
+  const { isBridgeChat = false, invokeImpl = invoke } = options;
+  if (isBridgeChat) {
+    return orcaBridgeCall<boolean>(
+      "orca_open_worker",
+      request as Record<string, unknown>,
+      options,
+    );
+  }
+  try {
+    return await invokeImpl<boolean>("orca_open_worker", { request });
+  } catch (err) {
+    throw normalizeOrcaBridgeError(err);
+  }
+}
+
+export async function getNeedsYouSnapshot(
+  options: OrcaNeedsYouSnapshotOptions = {},
+  bridgeOptions: OrcaBridgeCallOptions = {},
+): Promise<OrcaNeedsYouSnapshotDto> {
+  const args: Record<string, unknown> = {};
+  if (options.forceRefresh !== undefined) args.forceRefresh = Boolean(options.forceRefresh);
+  if (options.forceRemote !== undefined) args.forceRemote = Boolean(options.forceRemote);
+  if (options.includeWorktrees !== undefined) {
+    args.includeWorktrees = Boolean(options.includeWorktrees);
+  }
+  const targetEnv = typeof options.targetEnv === "string" ? options.targetEnv.trim() : "";
+  if (targetEnv) {
+    args.targetEnv = targetEnv;
+  }
+  return orcaBridgeCall<OrcaNeedsYouSnapshotDto>("orca_needs_you_snapshot", args, bridgeOptions);
 }
 
 export async function listQueuedHandoffs(

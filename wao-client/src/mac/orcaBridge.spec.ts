@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cancelQueuedHandoff,
+  getNeedsYouSnapshot,
   getRegiaSnapshot,
   listQueuedHandoffs,
   normalizeOrcaBridgeError,
+  openWorker,
   orcaBridgeCall,
   retryQueuedHandoff,
   type OrcaSendResultDto,
@@ -202,15 +204,187 @@ describe("getRegiaSnapshot", () => {
     invokeMock.mockResolvedValueOnce(sample).mockResolvedValueOnce(sample);
 
     const first = await getRegiaSnapshot();
-    expect(first).toEqual(sample);
+    expect(first).toEqual({ ...sample, openPrs: [] });
     expect(invokeMock).toHaveBeenNthCalledWith(1, "orca_regia_snapshot", {
       force: false,
     });
 
     const second = await getRegiaSnapshot({ force: true });
-    expect(second).toEqual(sample);
+    expect(second).toEqual({ ...sample, openPrs: [] });
     expect(invokeMock).toHaveBeenNthCalledWith(2, "orca_regia_snapshot", {
       force: true,
+    });
+  });
+
+  it("透传 regia-deck-v2 扩展字段与 targetEnv 定向刷新参数", async () => {
+    const v2Sample: RegiaSnapshotDto = {
+      fetchedAt: 1767149400000,
+      installed: true,
+      running: true,
+      summary: { needsYou: 1, workingBots: 1, activeWorkers: 1, openPrs: 1 },
+      bots: [
+        {
+          id: "rd24",
+          name: "WAO-研发负责人（24h）",
+          state: "needs_you",
+          currentTask: "秒级同步",
+          needsYouCount: 1,
+          workerCount: 1,
+          environment: "Home-Win32G",
+          hostName: "Home-Win32G",
+          model: "gemini-4-neon",
+          updatedAt: 1767149400000,
+        },
+      ],
+      workers: [
+        {
+          id: "w-1",
+          botId: "rd24",
+          label: "pacu",
+          state: "running",
+          branch: "feat/regia-v2",
+          prNumber: 477,
+          prUrl: "https://github.com/wayuwadi/wao/pull/477",
+          environment: "Home-Win32G",
+          dispatchId: "ctx_abc",
+          chatId: "chat_abc",
+          worktree: "wayuwadi/wao/pacu",
+          elapsedSec: 120,
+          recentSummary: "运行门禁测试",
+        },
+      ],
+      items: [
+        {
+          uid: "item-178",
+          number: 178,
+          botId: "rd24",
+          botName: "WAO-研发负责人（24h）",
+          title: "确认方案",
+          status: "needs_you",
+          environment: "Home-Win32G",
+          hostName: "Home-Win32G",
+        },
+      ],
+      openPrs: [
+        {
+          number: 477,
+          title: "决策中心秒级同步",
+          url: "https://github.com/wayuwadi/wao/pull/477",
+          repo: "wayuwadi/wao",
+          branch: "feat/regia-v2",
+          botId: "rd24",
+          workerId: "w-1",
+          state: "OPEN",
+        },
+      ],
+    };
+    invokeMock.mockResolvedValueOnce(v2Sample);
+
+    const res = await getRegiaSnapshot({ force: true, targetEnv: "  Home-Win32G  " });
+    expect(res).toEqual(v2Sample);
+    expect(invokeMock).toHaveBeenCalledWith("orca_regia_snapshot", {
+      force: true,
+      targetEnv: "Home-Win32G",
+    });
+  });
+
+  it("支持 openWorker 与 getNeedsYouSnapshot 的 Tauri 与独立消息窗参数透传", async () => {
+    invokeMock
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce("工作区不存在")
+      .mockResolvedValueOnce({
+        installed: true,
+        running: true,
+        updatedAt: 1000,
+        worktreesUpdatedAt: 900,
+        needsYouCount: 0,
+        workingCount: 0,
+        items: [],
+        bots: [],
+      });
+
+    expect(
+      await openWorker({
+        dispatchId: "ctx_1",
+        chatId: "chat_1",
+        worktree: "wayuwadi/wao/pacu",
+        botId: "rd24",
+        environment: "Home-Win32G",
+      }),
+    ).toBe(true);
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "orca_open_worker", {
+      request: {
+        dispatchId: "ctx_1",
+        chatId: "chat_1",
+        worktree: "wayuwadi/wao/pacu",
+        botId: "rd24",
+        environment: "Home-Win32G",
+      },
+    });
+
+    await expect(openWorker({ botId: "rd24" })).rejects.toThrow("工作区不存在");
+
+    await getNeedsYouSnapshot({
+      forceRefresh: true,
+      forceRemote: true,
+      includeWorktrees: false,
+      targetEnv: " Home-Win32G ",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "workspace", {
+      action: "orca_needs_you_snapshot",
+      profile: "",
+      args: {
+        forceRefresh: true,
+        forceRemote: true,
+        includeWorktrees: false,
+        targetEnv: "Home-Win32G",
+      },
+    });
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: 0, data: true }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              installed: true,
+              running: true,
+              updatedAt: 1,
+              worktreesUpdatedAt: 0,
+              needsYouCount: 0,
+              workingCount: 0,
+              items: [],
+              bots: [],
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+
+    expect(
+      await openWorker(
+        { botId: "rd24", worktree: "pacu", environment: "local" },
+        { isBridgeChat: true, fetchImpl: fetchMock },
+      ),
+    ).toBe(true);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/_wao_bridge/orca_open_worker", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ botId: "rd24", worktree: "pacu", environment: "local" }),
+    });
+
+    await getNeedsYouSnapshot(
+      { forceRefresh: true, targetEnv: "local" },
+      { isBridgeChat: true, fetchImpl: fetchMock },
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/_wao_bridge/orca_needs_you_snapshot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ forceRefresh: true, targetEnv: "local" }),
     });
   });
 
