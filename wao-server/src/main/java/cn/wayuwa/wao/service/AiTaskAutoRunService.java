@@ -248,13 +248,13 @@ public class AiTaskAutoRunService {
 
     private ProjectEntity configuredProject(AiTaskAutoRunStateEntity state) {
         String projectId = trimToNull(state.getProjectId());
-        ProjectEntity project = projectId == null ? defaultProject() : projectMapper.selectById(projectId);
+        ProjectEntity project = projectId == null ? defaultProject() : findProjectSummaryById(projectId);
         return runnable(project) ? project : null;
     }
 
     private ProjectEntity requireRunnableProject(String requestedProjectId) {
         String projectId = trimToNull(requestedProjectId);
-        ProjectEntity project = projectId == null ? defaultProject() : projectMapper.selectById(projectId);
+        ProjectEntity project = projectId == null ? defaultProject() : findProjectSummaryById(projectId);
         if (project == null) {
             throw new BadRequestException(projectId == null
                     ? "未找到默认项目「" + DEFAULT_PROJECT_NAME + "」，请先选择自动派发项目"
@@ -264,10 +264,18 @@ public class AiTaskAutoRunService {
         return project;
     }
 
+    private ProjectEntity findProjectSummaryById(String projectId) {
+        return projectMapper.selectOne(new LambdaQueryWrapper<ProjectEntity>()
+                .select(ProjectEntity::getId, ProjectEntity::getName)
+                .eq(ProjectEntity::getId, projectId));
+    }
+
     private ProjectEntity defaultProject() {
         return projectMapper.selectList(new LambdaQueryWrapper<ProjectEntity>()
+                        .select(ProjectEntity::getId, ProjectEntity::getName)
                         .eq(ProjectEntity::getName, DEFAULT_PROJECT_NAME)
-                        .orderByAsc(ProjectEntity::getId))
+                        .orderByAsc(ProjectEntity::getId)
+                        .last("LIMIT 1"))
                 .stream().findFirst().orElse(null);
     }
 

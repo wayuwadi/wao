@@ -51,6 +51,7 @@ public class TianrenDailyAutomationService {
         AiAssistantRunEntity latest = null;
         if (reading != null && StringUtils.hasText(reading.conversationId())) {
             latest = runs.selectOne(new LambdaQueryWrapper<AiAssistantRunEntity>()
+                    .select(AiAssistantRunEntity::getId, AiAssistantRunEntity::getStatus)
                     .eq(AiAssistantRunEntity::getMemberId, memberId)
                     .eq(AiAssistantRunEntity::getConversationId, reading.conversationId())
                     .eq(AiAssistantRunEntity::getUsagePurpose, "TIANREN")
@@ -135,6 +136,8 @@ public class TianrenDailyAutomationService {
             if (StringUtils.hasText(reading.conversationId())) {
                 if (automatic && StringUtils.hasText(conversations.latestAssistantReply(reading.conversationId(), memberId))) return null;
                 List<AiAssistantRunEntity> history = runs.selectList(new LambdaQueryWrapper<AiAssistantRunEntity>()
+                        .select(AiAssistantRunEntity::getId, AiAssistantRunEntity::getStatus,
+                                AiAssistantRunEntity::getUpdatedAt)
                         .eq(AiAssistantRunEntity::getConversationId, reading.conversationId())
                         .eq(AiAssistantRunEntity::getMemberId, memberId)
                         .orderByDesc(AiAssistantRunEntity::getCreatedAt).last("LIMIT 3"));

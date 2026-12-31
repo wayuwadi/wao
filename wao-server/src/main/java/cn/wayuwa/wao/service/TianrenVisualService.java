@@ -5,6 +5,7 @@ import cn.wayuwa.wao.common.ConflictException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.domain.AiAssistantRunEntity;
 import cn.wayuwa.wao.mapper.AiAssistantRunMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -144,7 +145,10 @@ public class TianrenVisualService implements TianrenShareVisualProvider {
             String member = (String) reading.get("member_id");
             Row row = latest(member, (String) reading.get("id"));
             if (row == null || !validBrief(row)) return null;
-            var parent = runs.selectById(row.run());
+            var parent = runs.selectOne(new LambdaQueryWrapper<AiAssistantRunEntity>()
+                    .select(AiAssistantRunEntity::getId, AiAssistantRunEntity::getMemberId,
+                            AiAssistantRunEntity::getConversationId, AiAssistantRunEntity::getResponseText)
+                    .eq(AiAssistantRunEntity::getId, row.run()));
             if (parent == null || !java.util.Objects.equals(member, parent.getMemberId())
                     || !java.util.Objects.equals(reading.get("conversation_id"), parent.getConversationId())
                     || parent.getResponseText() == null || !matchesBody(row)) return null;
@@ -194,7 +198,10 @@ public class TianrenVisualService implements TianrenShareVisualProvider {
         });
     }
     private void queue(Row row,String requestId,TianrenSettingsService.View config) {
-        var parent=runs.selectById(row.run());
+        var parent=runs.selectOne(new LambdaQueryWrapper<AiAssistantRunEntity>()
+                .select(AiAssistantRunEntity::getId, AiAssistantRunEntity::getStatus,
+                        AiAssistantRunEntity::getResponseText)
+                .eq(AiAssistantRunEntity::getId, row.run()));
         if(parent==null||!"succeeded".equals(parent.getStatus()))throw new BadRequestException("解读尚未保存");
         String prompt = config.imagePrompt();
         String imageRun=executor.getObject().enqueueWithEffort(row.member(),
@@ -241,7 +248,13 @@ public class TianrenVisualService implements TianrenShareVisualProvider {
     }
     private static View empty(){return new View(null,"NOT_GENERATED",null,null,null,null,"这一天还没有保存配图",false);}
     private static boolean validBrief(Row row){return row.title()!=null&&row.change()!=null&&row.keep()!=null&&row.scene()!=null;}
-    private boolean matchesBody(Row row){var parent=runs.selectById(row.run());return parent!=null&&java.util.Objects.equals(parent.getResponseText(),conversations.latestAssistantReply(parent.getConversationId(),row.member()));}
+    private boolean matchesBody(Row row){
+        var parent=runs.selectOne(new LambdaQueryWrapper<AiAssistantRunEntity>()
+                .select(AiAssistantRunEntity::getId, AiAssistantRunEntity::getConversationId,
+                        AiAssistantRunEntity::getResponseText)
+                .eq(AiAssistantRunEntity::getId, row.run()));
+        return parent!=null&&java.util.Objects.equals(parent.getResponseText(),conversations.latestAssistantReply(parent.getConversationId(),row.member()));
+    }
     private static boolean validSections(String markdown){
         boolean fenced=false;String fence=null;int expected=0;boolean body=false;
         for(String line:markdown.split("\\R")){

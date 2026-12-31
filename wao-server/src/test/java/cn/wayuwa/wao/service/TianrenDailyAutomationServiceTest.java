@@ -9,6 +9,7 @@ import cn.wayuwa.wao.dto.AssistantChatRequest;
 import cn.wayuwa.wao.mapper.AiAssistantRunMapper;
 import cn.wayuwa.wao.mapper.MemberPreferenceMapper;
 import cn.wayuwa.wao.mapper.TianrenDailyReadingMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.*;
 import java.util.UUID;
@@ -16,6 +17,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -183,5 +185,36 @@ class TianrenDailyAutomationServiceTest {
         clearInvocations(assistant);
         service.runDue();
         verifyNoInteractions(assistant);
+    }
+
+    @Test @SuppressWarnings("unchecked") void statusAndEnqueueUseMinimalRunColumnProjections() {
+        service.runDue();
+        db.update("UPDATE ai_assistant_run SET status='secure_queued'");
+        AiAssistantRunMapper runsSpy = spy(runs);
+        Clock clock = Clock.fixed(LocalDate.now(TianrenDailyAutomationService.ZONE).atTime(LocalTime.of(9, 5))
+                .atZone(TianrenDailyAutomationService.ZONE).toInstant(), TianrenDailyAutomationService.ZONE);
+        TianrenDailyAutomationService spiedService = new TianrenDailyAutomationService(
+                readings, readingMapper, preferences, runsSpy, conversations,
+                assistant, rhythm, json, manager, clock);
+
+        TianrenDailyAutomationService.AiStatus aiStatus = spiedService.status("wg");
+        assertThat(aiStatus.runStatus()).isEqualTo("secure_queued");
+        assertThat(aiStatus.runId()).isNotBlank();
+        assertThat(aiStatus.message()).contains("排队中");
+
+        ArgumentCaptor<LambdaQueryWrapper<AiAssistantRunEntity>> oneCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(runsSpy).selectOne(oneCaptor.capture());
+        String statusSqlSelect = oneCaptor.getValue().getSqlSelect();
+        assertThat(statusSqlSelect).contains("id", "status");
+        assertThat(statusSqlSelect).doesNotContain("prompt_text", "web_context", "response_text", "error_text");
+
+        clearInvocations(runsSpy);
+        assertThat(spiedService.enqueue("wg", null, true)).isNull();
+
+        ArgumentCaptor<LambdaQueryWrapper<AiAssistantRunEntity>> listCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(runsSpy).selectList(listCaptor.capture());
+        String historySqlSelect = listCaptor.getValue().getSqlSelect();
+        assertThat(historySqlSelect).contains("id", "status", "updated_at");
+        assertThat(historySqlSelect).doesNotContain("prompt_text", "web_context", "response_text", "error_text");
     }
 }
