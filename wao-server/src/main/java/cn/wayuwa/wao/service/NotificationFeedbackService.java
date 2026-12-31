@@ -1,7 +1,12 @@
 package cn.wayuwa.wao.service;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import cn.wayuwa.wao.domain.AutomationJobEntity;
 import cn.wayuwa.wao.feishu.FeishuOpenApiClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,6 +27,7 @@ import org.springframework.util.StringUtils;
 @Service
 public class NotificationFeedbackService {
     private static final Logger log = LoggerFactory.getLogger(NotificationFeedbackService.class);
+    private static final int CHUNK_SIZE = 500;
     private final FeishuNotificationFeedbackMapper mapper;
     private final AutomationJobMapper jobs;
     private final FeishuNotificationMapper notifications;
@@ -106,14 +112,48 @@ public class NotificationFeedbackService {
             default -> LocalDateTime.now().toLocalDate().atStartOfDay();
         };
         var items = mapper.selectList(new LambdaQueryWrapper<FeishuNotificationFeedbackEntity>()
+                .select(FeishuNotificationFeedbackEntity::getJobId,
+                        FeishuNotificationFeedbackEntity::getNotificationAt,
+                        FeishuNotificationFeedbackEntity::getAction,
+                        FeishuNotificationFeedbackEntity::getOperatorName)
                 .ge(FeishuNotificationFeedbackEntity::getNotificationAt, from)
                 .orderByDesc(FeishuNotificationFeedbackEntity::getActedAt));
+        if (items == null || items.isEmpty()) {
+            return new NotificationFeedbackReportDto(safe, 0, 0, 0, List.of());
+        }
+        List<String> jobIds = items.stream()
+                .map(FeishuNotificationFeedbackEntity::getJobId)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        Map<String, AutomationJobEntity> jobMap = loadJobsByIds(jobIds);
         int done = (int) items.stream().filter(x -> "done".equals(x.getAction())).count();
         int missed = items.size() - done;
         return new NotificationFeedbackReportDto(safe, done, missed, items.size(), items.stream().map(x -> {
-            var job = jobs.selectById(x.getJobId());
+            AutomationJobEntity job = x.getJobId() == null ? null : jobMap.get(x.getJobId());
             return new NotificationFeedbackReportDto.Row(String.valueOf(x.getNotificationAt()),
                     job == null ? x.getJobId() : job.getName(), x.getOperatorName(), "done".equals(x.getAction()) ? "做到了" : "没做到");
         }).toList());
+    }
+
+    private Map<String, AutomationJobEntity> loadJobsByIds(List<String> jobIds) {
+        if (jobIds == null || jobIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, AutomationJobEntity> result = new HashMap<>(jobIds.size());
+        for (int start = 0; start < jobIds.size(); start += CHUNK_SIZE) {
+            List<String> chunk = new ArrayList<>(jobIds.subList(start, Math.min(start + CHUNK_SIZE, jobIds.size())));
+            List<AutomationJobEntity> rows = jobs.selectList(new LambdaQueryWrapper<AutomationJobEntity>()
+                    .select(AutomationJobEntity::getId, AutomationJobEntity::getName)
+                    .in(AutomationJobEntity::getId, chunk));
+            if (rows != null) {
+                for (AutomationJobEntity row : rows) {
+                    if (row != null && row.getId() != null) {
+                        result.putIfAbsent(row.getId(), row);
+                    }
+                }
+            }
+        }
+        return result;
     }
 }

@@ -1,10 +1,9 @@
 package cn.wayuwa.wao.service;
 
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 import cn.wayuwa.wao.domain.DocPresenceEntity;
 import cn.wayuwa.wao.domain.MemberEntity;
@@ -34,6 +33,7 @@ public class DocPresenceService {
 
     /** 在场窗口：最后一次心跳超过这个秒数就算离开（客户端心跳间隔的数倍，容忍抖动）。 */
     public static final int STALE_SECONDS = 20;
+    private static final int CHUNK_SIZE = 500;
 
     private final DocPresenceMapper presenceMapper;
     private final MemberMapper memberMapper;
@@ -102,16 +102,26 @@ public class DocPresenceService {
 
     private List<DocPeerDto> peers(String docId, String selfId, LocalDateTime now) {
         LocalDateTime cutoff = now.minusSeconds(STALE_SECONDS);
-        List<DocPresenceEntity> alive = presenceMapper.selectList(new LambdaQueryWrapper<DocPresenceEntity>()
-                        .eq(DocPresenceEntity::getDocId, docId)
-                        .ge(DocPresenceEntity::getSeenAt, cutoff))
-                .stream().filter(p -> !p.getMemberId().equals(selfId)).toList();
+        List<DocPresenceEntity> presenceRows = presenceMapper.selectList(new LambdaQueryWrapper<DocPresenceEntity>()
+                .select(DocPresenceEntity::getMemberId,
+                        DocPresenceEntity::getLine,
+                        DocPresenceEntity::getEditing)
+                .eq(DocPresenceEntity::getDocId, docId)
+                .ge(DocPresenceEntity::getSeenAt, cutoff));
+        if (presenceRows == null || presenceRows.isEmpty()) {
+            return List.of();
+        }
+        List<DocPresenceEntity> alive = presenceRows.stream()
+                .filter(p -> p.getMemberId() != null && !p.getMemberId().equals(selfId))
+                .toList();
         if (alive.isEmpty()) {
             return List.of();
         }
-        Map<String, MemberEntity> members = memberMapper.selectBatchIds(alive.stream()
-                        .map(DocPresenceEntity::getMemberId).distinct().toList())
-                .stream().collect(Collectors.toMap(MemberEntity::getId, Function.identity(), (a, b) -> a));
+        List<String> memberIds = alive.stream()
+                .map(DocPresenceEntity::getMemberId)
+                .distinct()
+                .toList();
+        Map<String, MemberEntity> members = loadMembersByIds(memberIds);
         return alive.stream().map(p -> {
             MemberEntity m = members.get(p.getMemberId());
             String name = m == null ? p.getMemberId() : m.getName();
@@ -119,6 +129,30 @@ public class DocPresenceService {
             String color = m == null || m.getColor() == null ? "#9A9DA9" : m.getColor();
             return new DocPeerDto(p.getMemberId(), name, initial, color, p.getLine(), p.getEditing());
         }).toList();
+    }
+
+    private Map<String, MemberEntity> loadMembersByIds(List<String> memberIds) {
+        if (memberIds == null || memberIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, MemberEntity> result = new HashMap<>(memberIds.size());
+        for (int start = 0; start < memberIds.size(); start += CHUNK_SIZE) {
+            List<String> chunk = memberIds.subList(start, Math.min(start + CHUNK_SIZE, memberIds.size()));
+            List<MemberEntity> rows = memberMapper.selectList(new LambdaQueryWrapper<MemberEntity>()
+                    .select(MemberEntity::getId,
+                            MemberEntity::getName,
+                            MemberEntity::getInitial,
+                            MemberEntity::getColor)
+                    .in(MemberEntity::getId, chunk));
+            if (rows != null) {
+                for (MemberEntity row : rows) {
+                    if (row != null && row.getId() != null) {
+                        result.putIfAbsent(row.getId(), row);
+                    }
+                }
+            }
+        }
+        return result;
     }
 
     /**

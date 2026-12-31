@@ -2,6 +2,8 @@ package cn.wayuwa.wao.service;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -28,6 +30,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class FavoriteService {
+    private static final int CHUNK_SIZE = 500;
+
     @org.springframework.beans.factory.annotation.Autowired
     private KnowledgeAccessService knowledgeAccess;
 
@@ -55,11 +59,36 @@ public class FavoriteService {
      */
     public List<FavoriteDto> list(String memberId) {
         List<MemberFavoriteEntity> rows = favoriteMapper.selectList(new LambdaQueryWrapper<MemberFavoriteEntity>()
+                .select(MemberFavoriteEntity::getId,
+                        MemberFavoriteEntity::getMemberId,
+                        MemberFavoriteEntity::getTargetType,
+                        MemberFavoriteEntity::getTargetId)
                 .eq(MemberFavoriteEntity::getMemberId, memberId)
                 .orderByAsc(MemberFavoriteEntity::getCreatedAt));
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        Set<String> projectIds = new LinkedHashSet<>();
+        Set<String> taskIds = new LinkedHashSet<>();
+        Set<String> docIds = new LinkedHashSet<>();
+        for (MemberFavoriteEntity row : rows) {
+            if (row.getTargetType() == null || row.getTargetId() == null) {
+                continue;
+            }
+            switch (row.getTargetType()) {
+                case "project" -> projectIds.add(row.getTargetId());
+                case "task" -> taskIds.add(row.getTargetId());
+                case "doc" -> docIds.add(row.getTargetId());
+                default -> { }
+            }
+        }
+        Map<String, ProjectEntity> projects = loadProjectsByIds(projectIds);
+        Map<String, TaskEntity> tasks = loadTasksByIds(taskIds);
+        Map<String, DocEntity> docs = loadDocsByIds(docIds);
+
         List<FavoriteDto> out = new ArrayList<>();
         for (MemberFavoriteEntity row : rows) {
-            FavoriteDto dto = resolve(row);
+            FavoriteDto dto = resolve(row, projects, tasks, docs);
             if (dto == null) {
                 favoriteMapper.deleteById(row.getId());
             } else {
@@ -112,22 +141,98 @@ public class FavoriteService {
                 .eq(MemberFavoriteEntity::getTargetId, targetId)) > 0;
     }
 
-    private FavoriteDto resolve(MemberFavoriteEntity row) {
+    private Map<String, ProjectEntity> loadProjectsByIds(Set<String> projectIds) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> ids = new ArrayList<>(projectIds);
+        Map<String, ProjectEntity> result = new HashMap<>(ids.size());
+        for (int start = 0; start < ids.size(); start += CHUNK_SIZE) {
+            List<String> chunk = ids.subList(start, Math.min(start + CHUNK_SIZE, ids.size()));
+            List<ProjectEntity> rows = projectMapper.selectList(new LambdaQueryWrapper<ProjectEntity>()
+                    .select(ProjectEntity::getId, ProjectEntity::getName)
+                    .in(ProjectEntity::getId, chunk));
+            if (rows != null) {
+                for (ProjectEntity row : rows) {
+                    if (row != null && row.getId() != null) {
+                        result.putIfAbsent(row.getId(), row);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private Map<String, TaskEntity> loadTasksByIds(Set<String> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> ids = new ArrayList<>(taskIds);
+        Map<String, TaskEntity> result = new HashMap<>(ids.size());
+        for (int start = 0; start < ids.size(); start += CHUNK_SIZE) {
+            List<String> chunk = ids.subList(start, Math.min(start + CHUNK_SIZE, ids.size()));
+            List<TaskEntity> rows = taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
+                    .select(TaskEntity::getId, TaskEntity::getTitle, TaskEntity::getProjectId)
+                    .in(TaskEntity::getId, chunk));
+            if (rows != null) {
+                for (TaskEntity row : rows) {
+                    if (row != null && row.getId() != null) {
+                        result.putIfAbsent(row.getId(), row);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private Map<String, DocEntity> loadDocsByIds(Set<String> docIds) {
+        if (docIds == null || docIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> ids = new ArrayList<>(docIds);
+        Map<String, DocEntity> result = new HashMap<>(ids.size());
+        for (int start = 0; start < ids.size(); start += CHUNK_SIZE) {
+            List<String> chunk = ids.subList(start, Math.min(start + CHUNK_SIZE, ids.size()));
+            List<DocEntity> rows = docMapper.selectList(new LambdaQueryWrapper<DocEntity>()
+                    .select(DocEntity::getId,
+                            DocEntity::getTitle,
+                            DocEntity::getKbId,
+                            DocEntity::getAuthorId,
+                            DocEntity::getDeletedAt)
+                    .in(DocEntity::getId, chunk));
+            if (rows != null) {
+                for (DocEntity row : rows) {
+                    if (row != null && row.getId() != null) {
+                        result.putIfAbsent(row.getId(), row);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private FavoriteDto resolve(MemberFavoriteEntity row,
+            Map<String, ProjectEntity> projects,
+            Map<String, TaskEntity> tasks,
+            Map<String, DocEntity> docs) {
+        if (row.getTargetType() == null) {
+            return null;
+        }
         switch (row.getTargetType()) {
             case "module" -> {
                 String label = MODULES.get(row.getTargetId());
                 return label == null ? null : new FavoriteDto("module", row.getTargetId(), label, null);
             }
             case "project" -> {
-                ProjectEntity p = projectMapper.selectById(row.getTargetId());
+                ProjectEntity p = projects.get(row.getTargetId());
                 return p == null ? null : new FavoriteDto("project", p.getId(), p.getName(), null);
             }
             case "task" -> {
-                TaskEntity t = taskMapper.selectById(row.getTargetId());
+                TaskEntity t = tasks.get(row.getTargetId());
                 return t == null ? null : new FavoriteDto("task", t.getId(), t.getTitle(), t.getProjectId());
             }
             case "doc" -> {
-                DocEntity d = docMapper.selectById(row.getTargetId());
+                DocEntity d = docs.get(row.getTargetId());
                 if (d == null || d.getDeletedAt() != null || (knowledgeAccess != null && !knowledgeAccess.documentVisible(d, row.getMemberId()))) {
                     return null;
                 }
