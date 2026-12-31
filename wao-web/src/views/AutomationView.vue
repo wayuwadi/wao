@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { vDialogFocus } from '@/utils/dialogFocus'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { automationResult } from '@/utils/automationResult'
 import { useDataStore } from '@/stores/data'
 import ConversationArchiveEntry from '@/components/capabilities/ConversationArchiveEntry.vue'
-import DemoBanner from '@/components/ui/DemoBanner.vue'
 import WaoPagination from '@/components/ui/WaoPagination.vue'
 import { useRouter } from 'vue-router'
 import HttpPerformanceConfigModal from '@/components/overlays/HttpPerformanceConfigModal.vue'
@@ -33,6 +32,65 @@ function openChatConfig() { void router.push('/capabilities?area=bots&pane=recei
 const httpConfigOpen = ref(false)
 const RUN_PAGE_SIZE = 10
 const runPage = ref(1)
+const searchQuery = ref('')
+const searchInput = ref<HTMLInputElement | null>(null)
+const jobStatusFilter = ref<'all' | 'enabled' | 'paused'>('all')
+const runStatusFilter = ref<'all' | 'success' | 'failed'>('all')
+
+const JOB_STATUS_OPTIONS = [
+  { id: 'all', label: '全部' },
+  { id: 'enabled', label: '已启用' },
+  { id: 'paused', label: '已暂停' },
+] as const
+
+const RUN_STATUS_OPTIONS = [
+  { id: 'all', label: '全部' },
+  { id: 'success', label: '成功' },
+  { id: 'failed', label: '失败' },
+] as const
+
+const pad2 = (n: number) => String(n).padStart(2, '0')
+const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T/
+
+function formatLocalTimestamp(value?: string | null): string {
+  if (!value) return ''
+  if (!ISO_TS_RE.test(value)) return value
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return value
+  const now = new Date()
+  const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${hhmm}`
+  }
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hhmm}`
+}
+
+function formatRunDisplayTime(time?: string | null, runAt?: string | null): string {
+  const trimmed = time?.trim() ?? ''
+  if (trimmed) {
+    return ISO_TS_RE.test(trimmed) ? formatLocalTimestamp(trimmed) : trimmed
+  }
+  return formatLocalTimestamp(runAt)
+}
+
+function formatFullLocalTime(runAt?: string | null): string {
+  if (!runAt || !ISO_TS_RE.test(runAt)) return ''
+  const d = new Date(runAt)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable ||
+    Boolean(target.closest('[contenteditable="true"]'))
+  )
+}
 
 const isConfigurable = (handler?: string | null) =>
   handler === CHAT_SYNC_HANDLER || handler === HTTP_PERFORMANCE_HANDLER
@@ -63,6 +121,7 @@ const jobs = computed(() =>
       stBg: st.bg,
       stLabel: st.label,
       latest: a.runs[0] ? automationResult(a.runs[0].result, a.runs[0].aiRunId).label : '尚未运行',
+      lastTime: formatLocalTimestamp(a.last),
       stColor: st.color,
       needFix: a.status === '待修复',
       configurable: isConfigurable(a.handler),
@@ -71,9 +130,33 @@ const jobs = computed(() =>
   }),
 )
 
+const normalizedQuery = computed(() => searchQuery.value.trim().toLowerCase())
+
+const filteredJobs = computed(() => {
+  const q = normalizedQuery.value
+  return jobs.value.filter((item) => {
+    if (jobStatusFilter.value === 'enabled' && item.job.status !== '正常') return false
+    if (jobStatusFilter.value === 'paused' && item.job.status !== '已暂停') return false
+    if (!q) return true
+    const haystack = [
+      item.job.name,
+      item.job.schedule,
+      item.job.desc,
+      item.job.source,
+      item.job.target,
+      item.stLabel,
+      item.latest,
+    ]
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(q)
+  })
+})
+
 const allRuns = computed(() => {
   const rows: {
     time: string
+    fullTime: string
     executor: string
     job: string
     icon: string
@@ -91,7 +174,8 @@ const allRuns = computed(() => {
   ordinaryJobs.value.forEach((a) =>
     a.runs.forEach((r) =>
       rows.push({
-        time: r.time,
+        time: formatRunDisplayTime(r.time, r.runAt),
+        fullTime: formatFullLocalTime(r.runAt),
         executor: r.executor,
         job: a.name,
         icon: a.icon,
@@ -110,16 +194,45 @@ const allRuns = computed(() => {
     return Number.isNaN(byTime) || byTime === 0 ? left.order - right.order : byTime
   })
 })
-const runPageCount = computed(() => Math.max(1, Math.ceil(allRuns.value.length / RUN_PAGE_SIZE)))
+
+const filteredRuns = computed(() => {
+  const q = normalizedQuery.value
+  return allRuns.value.filter((rn) => {
+    if (runStatusFilter.value === 'success' && rn.label !== '成功') return false
+    if (runStatusFilter.value === 'failed' && rn.label !== '失败') return false
+    if (!q) return true
+    const haystack = [rn.job, rn.executor, rn.label, rn.result, rn.time].join(' ').toLowerCase()
+    return haystack.includes(q)
+  })
+})
+
+const runPageCount = computed(() => Math.max(1, Math.ceil(filteredRuns.value.length / RUN_PAGE_SIZE)))
 const visibleRuns = computed(() =>
-  allRuns.value.slice((runPage.value - 1) * RUN_PAGE_SIZE, runPage.value * RUN_PAGE_SIZE),
+  filteredRuns.value.slice((runPage.value - 1) * RUN_PAGE_SIZE, runPage.value * RUN_PAGE_SIZE),
 )
+
+const hasActiveFilter = computed(() => {
+  if (normalizedQuery.value.length > 0) return true
+  return tab.value === 'jobs' ? jobStatusFilter.value !== 'all' : runStatusFilter.value !== 'all'
+})
+
+const headerCountText = computed(() => {
+  if (tab.value === 'jobs') {
+    return filteredJobs.value.length === jobs.value.length
+      ? `${jobs.value.length}`
+      : `${filteredJobs.value.length}/${jobs.value.length}`
+  }
+  return filteredRuns.value.length === allRuns.value.length
+    ? `${allRuns.value.length}`
+    : `${filteredRuns.value.length}/${allRuns.value.length}`
+})
 
 const sel = computed(() => data.autos.find((a) => a.id === selId.value) ?? null)
 const selMeta = computed(() => (sel.value ? stMeta(sel.value) : { bg: '', color: '', label: '' }))
 const aoRuns = computed(() =>
   (sel.value?.runs ?? []).map((r) => ({
-    time: r.time,
+    time: formatRunDisplayTime(r.time, r.runAt),
+    fullTime: formatFullLocalTime(r.runAt),
     executor: r.executor,
     result: r.result,
     dur: durationOf(r.durationMs),
@@ -209,6 +322,75 @@ function switchTab(next: 'jobs' | 'runs') {
   if (next === 'runs') runPage.value = 1
 }
 
+function clearSearch() {
+  if (searchQuery.value) searchQuery.value = ''
+  searchInput.value?.blur()
+}
+
+function resetFilters() {
+  searchQuery.value = ''
+  if (tab.value === 'jobs') jobStatusFilter.value = 'all'
+  else runStatusFilter.value = 'all'
+  runPage.value = 1
+}
+
+function onSearchEscape() {
+  if (searchQuery.value) {
+    searchQuery.value = ''
+  } else {
+    searchInput.value?.blur()
+  }
+}
+
+function onAutomationKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return
+  if (event.key === 'Escape') {
+    if (newOpen.value) {
+      event.preventDefault()
+      newOpen.value = false
+      return
+    }
+    if (httpConfigOpen.value) {
+      event.preventDefault()
+      httpConfigOpen.value = false
+      return
+    }
+    if (sel.value && !isEditableElement(event.target)) {
+      event.preventDefault()
+      selId.value = null
+      return
+    }
+    if (!sel.value && searchQuery.value && !isEditableElement(event.target)) {
+      event.preventDefault()
+      searchQuery.value = ''
+    }
+    return
+  }
+  if (
+    event.key === '/' &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !sel.value &&
+    !newOpen.value &&
+    !httpConfigOpen.value &&
+    !isEditableElement(event.target)
+  ) {
+    if (!searchInput.value) return
+    event.preventDefault()
+    searchInput.value.focus()
+    searchInput.value.select()
+  }
+}
+
+watch([searchQuery, runStatusFilter], () => {
+  runPage.value = 1
+})
+
+watch(runPageCount, (count) => {
+  if (runPage.value > count) runPage.value = count
+})
+
 function openConfig(job: AutomationJob) {
   if (job.handler === CHAT_SYNC_HANDLER) openChatConfig()
   if (job.handler === HTTP_PERFORMANCE_HANDLER) httpConfigOpen.value = true
@@ -224,18 +406,17 @@ function onHttpConfigSaved(config: HttpPerformanceInspectionConfig) {
 }
 
 onMounted(() => {
+  window.addEventListener('keydown', onAutomationKeydown)
   void data.ensureAutomationLoaded()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onAutomationKeydown)
 })
 </script>
 
 <template>
   <div class="auto wao-page-frame">
-    <DemoBanner
-      icon="ri-flashlight-line"
-      title="自动化"
-      text="查看定时任务是否启用，以及每次运行发生了什么。已启用只代表允许按计划运行；已入队或已提交执行不代表任务完成。不再需要的任务可以暂停。"
-      storage-key="automation"
-    />
     <div v-if="data.loadStates.automation === 'loading'" class="automation-state" aria-busy="true"></div>
     <div
       v-else-if="data.loadStates.automation === 'error'"
@@ -264,26 +445,95 @@ onMounted(() => {
     <!-- 列表 -->
     <template v-if="!sel">
       <div class="atop">
-        <div class="atitle">自动化 / 定时任务</div>
-        <span class="atip">让记录自己发生</span>
-        <ConversationArchiveEntry />
-        <button class="btn-ghost" @click="openChatConfig">飞书 @ 任务收集</button>
+        <div class="atop-head">
+          <h1 class="atitle">自动化</h1>
+          <span class="acount wao-tabular" :aria-label="`当前展示 ${headerCountText} 条`">{{
+            headerCountText
+          }}</span>
+        </div>
         <div class="spacer"></div>
+        <div class="atop-actions">
+          <ConversationArchiveEntry />
+          <button class="btn-ghost" @click="openChatConfig">飞书 @ 任务收集</button>
+        </div>
       </div>
-      <div class="tabs">
-        <button
-          v-for="t in [
-            ['任务列表', 'jobs'],
-            ['运行记录', 'runs'],
-          ] as const"
-          :key="t[1]"
-          class="tab"
-          :class="{ on: tab === t[1] }"
-          @click="switchTab(t[1])"
-        >
-          {{ t[0] }}
-        </button>
+
+      <div class="controls-bar">
+        <div class="tabs" role="tablist" aria-label="自动化视图切换">
+          <button
+            v-for="t in [
+              ['任务列表', 'jobs'],
+              ['运行记录', 'runs'],
+            ] as const"
+            :key="t[1]"
+            role="tab"
+            :aria-selected="tab === t[1]"
+            class="tab"
+            :class="{ on: tab === t[1] }"
+            @click="switchTab(t[1])"
+          >
+            {{ t[0] }}
+          </button>
+        </div>
+
+        <div class="filter-controls">
+          <div
+            v-if="tab === 'jobs'"
+            class="status-seg"
+            role="group"
+            aria-label="任务状态筛选"
+          >
+            <button
+              v-for="opt in JOB_STATUS_OPTIONS"
+              :key="opt.id"
+              type="button"
+              class="seg-btn"
+              :class="{ active: jobStatusFilter === opt.id }"
+              :aria-pressed="jobStatusFilter === opt.id"
+              @click="jobStatusFilter = opt.id"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+          <div v-else class="status-seg" role="group" aria-label="运行结果筛选">
+            <button
+              v-for="opt in RUN_STATUS_OPTIONS"
+              :key="opt.id"
+              type="button"
+              class="seg-btn"
+              :class="{ active: runStatusFilter === opt.id }"
+              :aria-pressed="runStatusFilter === opt.id"
+              @click="runStatusFilter = opt.id"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+
+          <div class="search-box">
+            <i class="ri-search-line search-icon" aria-hidden="true"></i>
+            <input
+              ref="searchInput"
+              v-model="searchQuery"
+              type="search"
+              class="search-input"
+              :aria-label="tab === 'jobs' ? '搜索定时任务' : '搜索运行记录'"
+              :placeholder="tab === 'jobs' ? '搜索任务名称或计划' : '搜索任务、结果或执行人'"
+              @keydown.escape.stop="onSearchEscape"
+            />
+            <button
+              v-if="searchQuery"
+              type="button"
+              class="search-clear"
+              aria-label="清空搜索"
+              @click="clearSearch"
+            >
+              <i class="ri-close-line" aria-hidden="true"></i>
+            </button>
+            <kbd v-else class="search-kbd" aria-hidden="true">/</kbd>
+          </div>
+        </div>
       </div>
+
       <div v-if="tab === 'jobs'" class="table-card">
         <div class="grid-jobs th">
           <div>名称</div>
@@ -293,7 +543,7 @@ onMounted(() => {
           <div>近 5 次</div>
           <div class="right">操作</div>
         </div>
-        <div v-for="jb in jobs" :key="jb.job.id" class="grid-jobs row">
+        <div v-for="jb in filteredJobs" :key="jb.job.id" class="grid-jobs row">
           <button class="job-name" @click="selId = jb.job.id">
             <div class="job-icon"><i :class="jb.job.icon"></i></div>
             <span class="job-link">{{ jb.job.name }}</span>
@@ -306,7 +556,7 @@ onMounted(() => {
           </div>
           <div class="cell muted latest-result">
             <strong>{{ jb.latest }}</strong
-            ><span>{{ jb.job.last }}</span>
+            ><span>{{ jb.lastTime }}</span>
           </div>
           <div class="dots">
             <span
@@ -366,6 +616,12 @@ onMounted(() => {
             </button>
           </div>
         </div>
+        <div v-if="!filteredJobs.length" class="empty-state">
+          <span>{{ hasActiveFilter ? '没有匹配的定时任务' : '暂无可展示的定时任务' }}</span>
+          <button v-if="hasActiveFilter" type="button" class="empty-reset" @click="resetFilters">
+            清除筛选
+          </button>
+        </div>
       </div>
 
       <div v-else class="table-card">
@@ -381,7 +637,7 @@ onMounted(() => {
           class="grid-runs row link"
           @click="selId = rn.id"
         >
-          <div class="cell muted wao-tabular">{{ rn.time }}</div>
+          <div class="cell muted wao-tabular" :title="rn.fullTime || undefined">{{ rn.time }}</div>
           <div class="run-job">
             <i :class="rn.icon"></i><span class="ellip">{{ rn.job }}</span>
           </div>
@@ -391,12 +647,18 @@ onMounted(() => {
             <div class="result-detail">触发记录：{{ rn.result }}</div>
           </div>
         </div>
+        <div v-if="!visibleRuns.length" class="empty-state">
+          <span>{{ hasActiveFilter ? '没有匹配的运行记录' : '暂无运行记录' }}</span>
+          <button v-if="hasActiveFilter" type="button" class="empty-reset" @click="resetFilters">
+            清除筛选
+          </button>
+        </div>
         <WaoPagination
-          v-if="allRuns.length > RUN_PAGE_SIZE"
+          v-if="filteredRuns.length > RUN_PAGE_SIZE"
           v-model:page="runPage"
           class="run-pagination"
           :page-count="runPageCount"
-          :total="allRuns.length"
+          :total="filteredRuns.length"
           aria-label="自动化运行记录分页"
         />
       </div>
@@ -467,7 +729,7 @@ onMounted(() => {
             <div>结果</div>
           </div>
           <div v-for="(r, i) in aoRuns" :key="i" class="grid-aoruns row">
-            <div class="cell muted wao-tabular">{{ r.time }}</div>
+            <div class="cell muted wao-tabular" :title="r.fullTime || undefined">{{ r.time }}</div>
             <div class="cell muted">{{ r.executor }}</div>
             <div class="cell muted wao-tabular">{{ r.dur }}</div>
             <div>
@@ -622,14 +884,6 @@ button:disabled {
   color: var(--wao-primary-text);
   cursor: pointer;
 }
-.automation-state .spin {
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .spacer {
   flex: 1;
 }
@@ -644,13 +898,37 @@ button:disabled {
   gap: 10px;
   flex-wrap: wrap;
 }
+.atop-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .atitle {
+  margin: 0;
   font-size: var(--wao-font-title);
   font-weight: 700;
+  color: var(--wao-text);
+  line-height: var(--wao-line-heading);
 }
-.atip {
-  font-size: var(--wao-font-help);
+.acount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub-2);
+  border: 1px solid var(--wao-line);
+  font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
+  font-weight: 500;
+}
+.atop-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .btn-primary {
   flex-shrink: 0;
@@ -717,27 +995,180 @@ button:disabled {
   background: #a63838;
 }
 
-.tabs {
-  margin-top: 12px;
+.controls-bar {
+  margin-top: 14px;
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.tabs {
+  display: inline-flex;
+  align-items: center;
   gap: 2px;
-  border-bottom: 1px solid var(--wao-line);
+  padding: 3px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-segment-track);
+  border: 1px solid var(--wao-divider);
 }
 .tab {
-  height: 34px;
-  padding: 0 13px;
-  border: none;
-  background: none;
-  border-bottom: 2px solid transparent;
-  color: #7a7d89;
-  font-size: var(--wao-font-body);
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+  font-weight: 500;
   cursor: pointer;
-  margin-bottom: -1px;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.tab:hover {
+  color: var(--wao-text);
 }
 .tab.on {
+  background: var(--wao-segment-active);
   color: var(--wao-text);
   font-weight: 600;
-  border-bottom-color: var(--wao-primary);
+  border-color: var(--wao-line);
+  box-shadow: var(--wao-shadow-card-hover);
+}
+.tab:focus-visible,
+.seg-btn:focus-visible {
+  outline: 2px solid var(--wao-line-strong);
+  outline-offset: 1px;
+}
+.filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.status-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-segment-track);
+  border: 1px solid var(--wao-divider);
+}
+.seg-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.seg-btn:hover {
+  color: var(--wao-text);
+}
+.seg-btn.active {
+  background: var(--wao-segment-active);
+  color: var(--wao-text);
+  font-weight: 600;
+  border-color: var(--wao-line);
+  box-shadow: var(--wao-shadow-card-hover);
+}
+.search-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 224px;
+  max-width: 100%;
+}
+.search-icon {
+  position: absolute;
+  left: 9px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-weak);
+  pointer-events: none;
+}
+.search-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 30px 0 28px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.search-input::placeholder {
+  color: var(--wao-text-weak);
+}
+.search-input:focus {
+  border-color: var(--wao-line-strong);
+  box-shadow: var(--wao-focus-ring);
+}
+.search-input::-webkit-search-cancel-button {
+  display: none;
+}
+.search-clear {
+  position: absolute;
+  right: 5px;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text-weak);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.search-clear:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.search-kbd {
+  position: absolute;
+  right: 7px;
+  height: 18px;
+  min-width: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-weak);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.empty-state {
+  padding: 32px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--wao-text-weak);
+  font-size: var(--wao-font-help);
+}
+.empty-reset {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--wao-line-strong);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.empty-reset:hover {
+  background: var(--wao-bg-hover);
 }
 
 .table-card {
@@ -766,6 +1197,11 @@ button:disabled {
 }
 .grid-jobs.row {
   border-bottom: 1px solid var(--wao-divider-2);
+  transition: background-color 0.14s ease;
+}
+.grid-jobs.row:hover,
+.grid-jobs.row:focus-within {
+  background: var(--wao-bg-sub-2);
 }
 .grid-runs {
   display: grid;
@@ -820,12 +1256,15 @@ button:disabled {
 .job-link {
   font-size: var(--wao-font-body);
   font-weight: 600;
-  color: var(--wao-primary-text);
+  color: var(--wao-text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: color 0.14s ease;
 }
-.job-link:hover {
+.job-name:hover .job-link,
+.job-name:focus-visible .job-link {
+  color: var(--wao-primary-text);
   text-decoration: underline;
 }
 .cell {
@@ -858,24 +1297,40 @@ button:disabled {
   flex-shrink: 0;
   width: 26px;
   height: 26px;
-  border: 1px solid var(--wao-line-strong);
-  background: var(--wao-bg-card);
+  border: 1px solid transparent;
+  background: transparent;
   border-radius: 7px;
   cursor: pointer;
-  color: var(--wao-text-3);
+  color: var(--wao-text-weak);
+  opacity: 0.56;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition:
+    opacity 0.14s ease,
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+.grid-jobs.row:hover .op,
+.grid-jobs.row:focus-within .op,
+.op:focus-visible {
+  opacity: 1;
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
 }
 .op:hover {
   background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .op i {
   font-size: 13px;
 }
 .op.fix {
-  border-color: #f0c9c9;
-  color: #bc4141;
+  opacity: 0.92;
+  border-color: var(--wao-danger-line);
+  color: var(--wao-danger-strong);
 }
 .op.fix:hover {
   background: var(--wao-danger-bg);
