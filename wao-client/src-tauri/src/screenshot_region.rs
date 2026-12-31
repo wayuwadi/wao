@@ -51,7 +51,7 @@ extern "C" {
         speed: f64,
         horizontal: i32,
     ) -> usize;
-    fn wao_region_scroll(handle: usize, alternate: i32) -> i32;
+    fn wao_region_scroll(handle: usize, alternate: i32, step_override: i32) -> i32;
     fn wao_region_read(handle: usize, finish: i32, bytes: *mut *mut u8, size: *mut usize) -> i32;
     fn wao_region_release(handle: usize, restore: i32);
     fn wao_copy_gif(bytes: *const u8, size: usize) -> i32;
@@ -66,6 +66,88 @@ impl Drop for Native {
         unsafe {
             wao_region_release(self.0, self.1 as i32);
         }
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MIN_SCROLL_STEP: i32 = 12;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MAX_SCROLL_STEP: i32 = 240;
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn deserialize_optional_scroll_step<'de, D>(deserializer: D) -> Result<Option<i32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct ScrollStepVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ScrollStepVisitor {
+        type Value = Option<i32>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("optional finite number for scrollStep")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+            Ok(Some(value.clamp(i32::MIN as i64, i32::MAX as i64) as i32))
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+            Ok(Some(value.min(i32::MAX as u64) as i32))
+        }
+
+        fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+            if !value.is_finite() {
+                return Ok(None);
+            }
+            if value > 0.0 && value < 1.0 {
+                return Ok(Some(1));
+            }
+            Ok(Some(value.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32))
+        }
+    }
+
+    deserializer.deserialize_any(ScrollStepVisitor)
+}
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct RegionRequest {
+    #[serde(default, alias = "alternate_scroll")]
+    alternate_scroll: Option<bool>,
+    #[serde(
+        default,
+        alias = "scroll_step",
+        deserialize_with = "deserialize_optional_scroll_step"
+    )]
+    scroll_step: Option<i32>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn clamp_scroll_step(step: Option<i32>) -> i32 {
+    match step {
+        Some(v) if v > 0 => v.clamp(MIN_SCROLL_STEP, MAX_SCROLL_STEP),
+        _ => 0,
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_scroll_args(args: &Value) -> (i32, i32) {
+    match serde_json::from_value::<RegionRequest>(args.clone()) {
+        Ok(req) => (
+            req.alternate_scroll.unwrap_or(false) as i32,
+            clamp_scroll_step(req.scroll_step),
+        ),
+        Err(_) => ((args["alternateScroll"] == true) as i32, 0),
     }
 }
 
@@ -235,8 +317,8 @@ fn run(
         "scroll" => {
             check_layout(&layout)?;
             let native = handle.lock().map_err(|_| expired)?;
-            let alternate = (args["alternateScroll"] == true) as i32;
-            match unsafe { wao_region_scroll(native.0, alternate) } {
+            let (alternate, step_override) = resolve_scroll_args(&args);
+            match unsafe { wao_region_scroll(native.0, alternate, step_override) } {
                 1 => {}
                 -1 => return Err("自动滚动需要辅助功能权限".into()),
                 -2 => return Err("未找到选区中心窗口，请手动滚动".into()),
@@ -409,5 +491,98 @@ mod tests {
         assert!(initial_mode("unsupported").is_none());
         assert!(is_gif(b"GIF89a"));
         assert!(!is_gif(b"\x89PNG"));
+    }
+
+    #[test]
+    fn scroll_step_clamping_rules() {
+        assert_eq!(clamp_scroll_step(None), 0);
+        assert_eq!(clamp_scroll_step(Some(0)), 0);
+        assert_eq!(clamp_scroll_step(Some(-1)), 0);
+        assert_eq!(clamp_scroll_step(Some(-240)), 0);
+        assert_eq!(clamp_scroll_step(Some(i32::MIN)), 0);
+        for v in 1..12 {
+            assert_eq!(clamp_scroll_step(Some(v)), 12, "value {v} should clamp up to 12");
+        }
+        for v in 12..=240 {
+            assert_eq!(clamp_scroll_step(Some(v)), v, "value {v} should pass through");
+        }
+        for v in [241, 242, 500, i32::MAX] {
+            assert_eq!(clamp_scroll_step(Some(v)), 240, "value {v} should clamp down to 240");
+        }
+    }
+
+    #[test]
+    fn region_request_deserializes_scroll_step_variants() {
+        let omitted: RegionRequest = serde_json::from_value(json!({"action": "scroll"})).unwrap();
+        assert_eq!(omitted.scroll_step, None);
+        assert_eq!(resolve_scroll_args(&json!({"action": "scroll"})), (0, 0));
+
+        let null_val: RegionRequest =
+            serde_json::from_value(json!({"action": "scroll", "scrollStep": null})).unwrap();
+        assert_eq!(null_val.scroll_step, None);
+        assert_eq!(
+            resolve_scroll_args(&json!({"action": "scroll", "scrollStep": null})),
+            (0, 0)
+        );
+
+        let camel: RegionRequest = serde_json::from_value(json!({
+            "action": "scroll",
+            "alternateScroll": true,
+            "scrollStep": 128
+        }))
+        .unwrap();
+        assert_eq!(camel.alternate_scroll, Some(true));
+        assert_eq!(camel.scroll_step, Some(128));
+        assert_eq!(
+            resolve_scroll_args(&json!({"alternateScroll": true, "scrollStep": 128})),
+            (1, 128)
+        );
+
+        let snake: RegionRequest = serde_json::from_value(json!({
+            "action": "scroll",
+            "alternate_scroll": true,
+            "scroll_step": 96
+        }))
+        .unwrap();
+        assert_eq!(snake.alternate_scroll, Some(true));
+        assert_eq!(snake.scroll_step, Some(96));
+        assert_eq!(
+            resolve_scroll_args(&json!({"alternate_scroll": true, "scroll_step": 96})),
+            (1, 96)
+        );
+
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": 0})), (0, 0));
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": -40})), (0, 0));
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": 1})), (0, 12));
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": 11})), (0, 12));
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": 12})), (0, 12));
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": 240})), (0, 240));
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": 241})), (0, 240));
+
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": 84.6})), (0, 85));
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": 0.4})), (0, 12));
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": -0.4})), (0, 0));
+        assert_eq!(resolve_scroll_args(&json!({"scrollStep": 5_000_000_000u64})), (0, 240));
+
+        let full_payload = json!({
+            "action": "scroll",
+            "sessionId": "s1",
+            "displayIndex": 0,
+            "mode": "scroll",
+            "alternateScroll": false,
+            "scrollStep": 180,
+            "axis": "vertical",
+            "maxEdge": 960,
+            "speed": 1,
+            "rect": {"x": 10, "y": 20, "width": 400, "height": 500},
+            "cursor": false
+        });
+        assert_eq!(resolve_scroll_args(&full_payload), (0, 180));
+
+        assert!(serde_json::from_value::<RegionRequest>(json!({"scrollStep": "abc"})).is_err());
+        assert_eq!(
+            resolve_scroll_args(&json!({"alternateScroll": true, "scrollStep": "abc"})),
+            (1, 0)
+        );
     }
 }
