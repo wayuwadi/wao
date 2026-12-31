@@ -30,6 +30,7 @@ import {
 import { useTaskViewMemory } from '@/composables/taskViewMemory'
 import { useBrowsingState, oneOf, validSearch } from '@/composables/browsingState'
 import { useSessionStore } from '@/stores/session'
+import { useUiStore } from '@/stores/ui'
 import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useNow } from '@/composables/now'
 import { absoluteTime, relativeTime } from '@/utils/time'
@@ -59,6 +60,8 @@ import { usePageFloating, usePageVisibility } from '@/composables/pageVisibility
 import { useNarrowWorkspace } from '@/composables/viewport'
 
 import KnowledgeQuickLinks from '@/components/knowledge/KnowledgeQuickLinks.vue'
+import type { KnowledgeGraphOpenPayload } from '@/components/knowledge/KnowledgeGraphPanel.vue'
+const KnowledgeGraphPanel = defineAsyncComponent(() => import('@/components/knowledge/KnowledgeGraphPanel.vue'))
 const NotesView = defineAsyncComponent(() => import('./NotesView.vue'))
 const DrawingsGalleryView = defineAsyncComponent(() => import('./DrawingsGalleryView.vue'))
 const VoiceRecordingsView = defineAsyncComponent(() => import('./VoiceRecordingsView.vue'))
@@ -69,11 +72,55 @@ const shortcuts = [
   { id: 'voice-recordings', label: '录音纪要', icon: 'ri-mic-line' },
   { id: 'reading', label: '阅读', icon: 'ri-book-open-line' },
 ] as const
-const data = useDataStore(), route = useRoute(), router = useRouter(), session = useSessionStore()
+const data = useDataStore(), route = useRoute(), router = useRouter(), session = useSessionStore(), ui = useUiStore()
 const now = useNow(60_000)
 const section = computed(() => shortcuts.find(item => item.id === route.name))
 const selected = computed(() => section.value ? '' : String(route.params.id || route.query.kb || ''))
 const selectedName = computed(() => data.kbById(selected.value)?.name || '全部内容')
+const graphOpen = computed(() => route.query.graph === '1')
+const graphFocusKey = computed<string | null>(() => {
+  if (typeof route.query.doc === 'string' && route.query.doc) return `doc:${route.query.doc}`
+  if (section.value?.id === 'notes' && typeof route.query.note === 'string' && route.query.note) return `note:${route.query.note}`
+  if (session.userId) {
+    const last = lastKnowledgeDocument([session.account?.accountId, session.userId].join(':'))
+    if (last?.doc && !data.isDocArchived(last.doc)) return `doc:${last.doc}`
+  }
+  return null
+})
+function toggleGraph() {
+  closeMobile()
+  const nextQuery = { ...route.query }
+  if (graphOpen.value) {
+    delete nextQuery.graph
+  } else {
+    nextQuery.graph = '1'
+  }
+  void router.push({ path: route.path, query: nextQuery })
+}
+function closeGraph() {
+  if (!graphOpen.value) return
+  const nextQuery = { ...route.query }
+  delete nextQuery.graph
+  void router.push({ path: route.path, query: nextQuery })
+}
+async function openGraphNode(payload: KnowledgeGraphOpenPayload) {
+  closeMobile()
+  if (payload.type === 'note') {
+    await router.push({ path: '/notes', query: { note: payload.id } })
+    return
+  }
+  if (payload.type === 'task') {
+    await router.push('/todo')
+    void nextTick(() => ui.openTask(payload.id))
+    return
+  }
+  const targetKb = payload.kbId || data.docById(payload.id)?.kbId || selected.value
+  if (targetKb && targetKb !== 'kb-notes') {
+    await router.push({ path: '/knowledge', query: { kb: targetKb, doc: payload.id } })
+    return
+  }
+  closeGraph()
+}
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 const confirmDeleteKb = useKnowledgeDeletion(confirmAction)
 const { libraries, removed, change: changeVisibility, busy, error: visibilityError, retry } = useKnowledgeVisibility()
@@ -550,6 +597,7 @@ const librariesExpanded = computed(() => narrow.value ? mobileLibrary.value : !m
 const directoryExpanded = computed(() => narrow.value ? mobileDirectory.value : !directoryMemory.value.collapsed)
 function selectLibrary(id: string) {
   if (id === selected.value) {
+    if (graphOpen.value) closeGraph()
     if (narrow.value) closeMobile(true)
     else detail.value?.showDirectory?.()
     return
@@ -806,6 +854,17 @@ async function create() {
       </header>
       <nav v-show="librariesExpanded" v-scroll-indicator class="library-list" aria-label="选择知识库">
         <KnowledgeQuickLinks :shortcuts="shortcuts" @navigate="closeMobile()" />
+        <button
+          type="button"
+          class="library-row graph-entry-btn"
+          :class="{ active: graphOpen }"
+          :aria-pressed="graphOpen"
+          aria-label="关系图谱"
+          @click="toggleGraph"
+        >
+          <i class="ri-mind-map" aria-hidden="true" />
+          <span>关系图谱</span>
+        </button>
         <div class="library-separator" />
         <p class="navigation-label">我的知识库 <span>{{ libraries.length }}</span></p>
         <div
@@ -897,7 +956,7 @@ async function create() {
         @notes-trash="knowledgeTabs.notesBridge?.openTrash()"
       />
       <div class="workspace-body">
-        <aside v-if="!selected && !section" v-show="!narrow || mobileDirectory" :id="`${paneId}-directory`" ref="directoryPanel" class="home-directory" :class="{ collapsed: !directoryExpanded }" :style="{ width: directoryExpanded ? `${directoryWidth}px` : '44px' }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="全部知识库目录" @keydown="trapNavigation">
+        <aside v-if="!selected && !section && !graphOpen" v-show="!narrow || mobileDirectory" :id="`${paneId}-directory`" ref="directoryPanel" class="home-directory" :class="{ collapsed: !directoryExpanded }" :style="{ width: directoryExpanded ? `${directoryWidth}px` : '44px' }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="全部知识库目录" @keydown="trapNavigation">
           <header class="directory-header" data-tauri-drag-region="deep"><button type="button" class="pane-toggle icon-button" :aria-label="directoryExpanded ? '收起知识库目录' : '展开知识库目录'" :aria-expanded="directoryExpanded" @click="toggleDirectory"><i class="ri-side-bar-line" aria-hidden="true" /></button><strong v-if="directoryExpanded">全部目录</strong><button v-if="directoryExpanded" type="button" class="icon-button" :disabled="!catalog.length || !!keyword" :aria-label="allExpanded ? '折叠全部目录' : '展开全部目录'" :title="allExpanded ? '折叠全部目录' : '展开全部目录'" @click="toggleAll"><i :class="allExpanded ? 'ri-collapse-diagonal-line' : 'ri-expand-diagonal-line'" aria-hidden="true" /></button></header>
           <div v-show="directoryExpanded" v-scroll-indicator class="all-tree" @contextmenu="showLibraryMenu($event)">
             <PaneResizeHandle v-if="!narrow" :storage-key="`wao:directory-width:${session.currentUser.id}`" label="知识库目录宽度" :default-width="260" :max="520" @resize="directoryWidth = $event" />
@@ -910,34 +969,40 @@ async function create() {
           </div>
         </aside>
         <main :id="unifiedPanelId" class="workspace-content" :inert="mobileNavigationOpen || undefined">
+          <KnowledgeGraphPanel
+            v-if="graphOpen"
+            :focus-key="graphFocusKey"
+            @close="closeGraph"
+            @open-node="openGraphNode"
+          />
           <NotesView
             v-if="notesMounted"
-            v-show="section?.id === 'notes'"
+            v-show="!graphOpen && section?.id === 'notes'"
             gallery
             :unified-tabs="showUnifiedTabBar"
           />
           <DrawingsGalleryView
             v-if="drawingsMounted"
-            v-show="section?.id === 'drawings'"
+            v-show="!graphOpen && section?.id === 'drawings'"
             unified-tabs
           />
           <VoiceRecordingsView
             v-if="voiceRecordingsMounted"
-            v-show="section?.id === 'voice-recordings'"
+            v-show="!graphOpen && section?.id === 'voice-recordings'"
           />
           <WeReadStudyView
             v-if="readingMounted"
-            v-show="section?.id === 'reading'"
+            v-show="!graphOpen && section?.id === 'reading'"
           />
           <KbDetailView
-            v-if="selected"
+            v-if="selected && !graphOpen"
             ref="detail"
             unified-tabs
             :narrow="narrow"
             :navigation-hidden="mobileNavigationOpen"
             @focus-change="documentFocus = $event"
           />
-          <section v-else-if="!section" v-scroll-indicator class="knowledge-home" @contextmenu="showLibraryMenu($event)">
+          <section v-else-if="!section" v-show="!graphOpen" v-scroll-indicator class="knowledge-home" @contextmenu="showLibraryMenu($event)">
         <div class="home-inner">
           <header class="home-header" data-tauri-drag-region="deep">
             <div class="home-title"><span class="home-title-icon" aria-hidden="true"><i class="ri-book-open-line" /></span><div><h1>知识库</h1><p>{{ libraries.length }} 个知识库<span aria-hidden="true"> · </span>{{ totalDocuments }} 篇文档</p></div><WaoButton class="home-create" @click="startCreate"><i class="ri-add-line" aria-hidden="true" />新增知识库</WaoButton></div>
