@@ -5,13 +5,17 @@ import cn.wayuwa.wao.common.ApiResponse;
 import cn.wayuwa.wao.common.UnauthorizedException;
 import cn.wayuwa.wao.service.WorkspaceMcpTools;
 import cn.wayuwa.wao.service.WorkspaceMcpTokenService.AuthenticatedToken;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -63,7 +67,7 @@ public class CapabilityCenterController {
 
     /** 公开工具元数据，不含账号、令牌或用户内容。 */
     @GetMapping("/api/public/capabilities")
-    public ApiResponse<ObjectNode> catalog() {
+    public ResponseEntity<ApiResponse<ObjectNode>> catalog(HttpServletRequest request) {
         ArrayNode capabilities = json.createArrayNode();
         tools.list(true, true).path("tools").forEach(tool -> {
             String name = tool.path("name").asText();
@@ -103,7 +107,9 @@ public class CapabilityCenterController {
         capabilities.add(json.createObjectNode().put("name", "report_agy_quota").put("title", "上报 Agy 额度快照")
                 .put("description", "将本机 agy /usage 输出的脱敏模型额度上报至 WAO 首页并触发刷新通知（配套脚本 scripts/sync-agy-quota.py）。")
                 .put("group", "ai").put("cli", "wao agy-quota sync").putNull("mcp").put("readOnly", false));
-        return ApiResponse.ok(json.createObjectNode().set("capabilities", capabilities));
+        ObjectNode payload = json.createObjectNode();
+        payload.set("capabilities", capabilities);
+        return conditionalRead(request, "public-capabilities", payload);
     }
 
     /** 返回当前成员实际可见项目及知识库；设备令牌无法调用浏览器管理接口。 */
@@ -115,7 +121,41 @@ public class CapabilityCenterController {
         ObjectNode result = json.createObjectNode();
         result.set("projects", json.valueToTree(tools.call("list_projects", json.createObjectNode(), member)));
         result.set("knowledgeBases", json.valueToTree(tools.call("list_knowledge_bases", json.createObjectNode(), member)));
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(result));
+        return conditionalRead(request, "workspace-mcp-resources:" + actorScope(request, id), result);
+    }
+
+    private String actorScope(HttpServletRequest request, String memberId) {
+        String accountId = request == null ? null : members.accountId(request);
+        return (accountId == null ? "" : accountId) + ":" + (memberId == null ? "" : memberId);
+    }
+
+    private <T> ResponseEntity<ApiResponse<T>> conditionalRead(HttpServletRequest request, String scopeKey, T payload) {
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String etag = etagFor(scopeKey, payload);
+        String ifNoneMatch = request == null ? null : request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .cacheControl(cacheControl)
+                .eTag(etag)
+                .body(ApiResponse.ok(payload));
+    }
+
+    private String etagFor(String scopeKey, Object payload) {
+        try {
+            byte[] serialized = json.writeValueAsBytes(payload);
+            byte[] prefix = (scopeKey + ":").getBytes(StandardCharsets.UTF_8);
+            byte[] combined = new byte[prefix.length + serialized.length];
+            System.arraycopy(prefix, 0, combined, 0, prefix.length);
+            System.arraycopy(serialized, 0, combined, prefix.length, serialized.length);
+            return HttpMediaHeaders.strongEtagFromBytes(combined);
+        } catch (JsonProcessingException ex) {
+            return HttpMediaHeaders.strongEtagFromText(scopeKey + ":" + payload);
+        }
     }
 
     private static String group(String name) {
