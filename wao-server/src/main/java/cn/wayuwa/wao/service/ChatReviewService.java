@@ -315,14 +315,14 @@ public class ChatReviewService {
                 memberId, null);
     }
 
-    /** 返回全体登录成员共享的活动运行与最近终态历史。 */
+    /** 返回全体登录成员共享的活动运行与最近终态历史（仅投影摘要轻量列，跳过报告/来源等大字段）。 */
     public ChatReviewListDto list() {
-        LambdaQueryWrapper<ChatReviewRunEntity> activeQuery = new LambdaQueryWrapper<ChatReviewRunEntity>()
+        LambdaQueryWrapper<ChatReviewRunEntity> activeQuery = summaryQuery()
                 .in(ChatReviewRunEntity::getStage, ACTIVE_STAGES);
         ChatReviewRunEntity active = mapper.selectOne(activeQuery
                 .orderByAsc(ChatReviewRunEntity::getCreatedAt).last("LIMIT 1"));
         List<ChatReviewRunSummaryDto> history = mapper.selectList(
-                        new LambdaQueryWrapper<ChatReviewRunEntity>()
+                        summaryQuery()
                                 .in(ChatReviewRunEntity::getStage, TERMINAL_STAGES)
                                 .orderByDesc(ChatReviewRunEntity::getFinishedAt,
                                         ChatReviewRunEntity::getCreatedAt)
@@ -356,6 +356,7 @@ public class ChatReviewService {
      */
     public ChatReviewRunEntity claimNext(String workerToken) {
         List<ChatReviewRunEntity> candidates = mapper.selectList(new LambdaQueryWrapper<ChatReviewRunEntity>()
+                .select(ChatReviewRunEntity::getId)
                 .in(ChatReviewRunEntity::getStage, ACTIVE_STAGES)
                 .and(wrapper -> wrapper.isNull(ChatReviewRunEntity::getLeaseUntil)
                         .or().apply("lease_until < CURRENT_TIMESTAMP(6)")
@@ -770,14 +771,15 @@ public class ChatReviewService {
             String aiCapabilityId, String triggerKind) {
         if (messageIds == null || messageIds.isEmpty()) throw new BadRequestException("复盘消息范围不能为空");
         String creator = StringUtils.hasText(memberId) ? memberId.trim() : "unknown";
-        MemberEntity member = members.selectById(creator);
+        boolean automatic = "AUTOMATIC".equals(triggerKind);
+        MemberEntity member = automatic ? null : members.selectById(creator);
         ChatReviewRunEntity run = new ChatReviewRunEntity();
         run.setId("cr" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
         run.setSourceKind(SHARED_CHAT);
         run.setChatName("WAO 共享聊天");
         run.setFocusText(normalizeFocus(focus));
         run.setAiCapabilityId(assistant.validateCapability(aiCapabilityId));
-        run.setTriggerKind("AUTOMATIC".equals(triggerKind) ? "AUTOMATIC" : "MANUAL");
+        run.setTriggerKind(automatic ? "AUTOMATIC" : "MANUAL");
         run.setRangeKind(rangeKind);
         run.setRangeValue(rangeValue);
         run.setSourceMessageIdsJson(write(messageIds));
@@ -787,7 +789,7 @@ public class ChatReviewService {
         run.setMessageCount(messageIds.size());
         run.setRetryOfId(retryOfId);
         run.setCreatedBy(creator);
-        run.setCreatedByName("AUTOMATIC".equals(run.getTriggerKind()) ? "自动复盘"
+        run.setCreatedByName(automatic ? "自动复盘"
                 : member != null && StringUtils.hasText(member.getName())
                         ? member.getName().trim() : creator);
         try {
@@ -859,6 +861,35 @@ public class ChatReviewService {
             update.setSql("finished_at = CURRENT_TIMESTAMP(6)");
         }
         if (mapper.update(null, update) != 1) throw new ChatReviewLeaseLostException();
+    }
+
+    /** 列表/摘要查询统一投影：仅取 {@link #summary(ChatReviewRunEntity)} 所需轻量列，跳过报告与来源 LOB。 */
+    private static LambdaQueryWrapper<ChatReviewRunEntity> summaryQuery() {
+        return new LambdaQueryWrapper<ChatReviewRunEntity>().select(
+                ChatReviewRunEntity::getId,
+                ChatReviewRunEntity::getSourceKind,
+                ChatReviewRunEntity::getRangeKind,
+                ChatReviewRunEntity::getRangeValue,
+                ChatReviewRunEntity::getStartDate,
+                ChatReviewRunEntity::getEndDate,
+                ChatReviewRunEntity::getFocusText,
+                ChatReviewRunEntity::getAiCapabilityId,
+                ChatReviewRunEntity::getTriggerKind,
+                ChatReviewRunEntity::getStage,
+                ChatReviewRunEntity::getProgressCurrent,
+                ChatReviewRunEntity::getProgressTotal,
+                ChatReviewRunEntity::getCurrentDate,
+                ChatReviewRunEntity::getFailedStage,
+                ChatReviewRunEntity::getFailedDate,
+                ChatReviewRunEntity::getErrorText,
+                ChatReviewRunEntity::getMessageCount,
+                ChatReviewRunEntity::getCreatedBy,
+                ChatReviewRunEntity::getCreatedByName,
+                ChatReviewRunEntity::getReportUrl,
+                ChatReviewRunEntity::getReportDocId,
+                ChatReviewRunEntity::getCreatedAt,
+                ChatReviewRunEntity::getStartedAt,
+                ChatReviewRunEntity::getFinishedAt);
     }
 
     private ChatReviewRunSummaryDto summary(ChatReviewRunEntity run) {

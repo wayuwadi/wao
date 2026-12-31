@@ -28,6 +28,7 @@ import cn.wayuwa.wao.mapper.SharedChatMessageMapper;
 import cn.wayuwa.wao.service.AiAssistantService.ReadOnlyJobResult;
 import cn.wayuwa.wao.service.FeishuChatSyncService.ChatSyncDayResult;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDate;
@@ -561,6 +562,87 @@ class ChatReviewServiceTest {
                 .isInstanceOf(BadRequestException.class)
                 .hasMessage("第一位发言人名称 最多 128 个字符");
         verify(mapper, never()).insert(any(ChatReviewRunEntity.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listProjectsOnlySummaryColumnsSkippingReportAndSourcesLobs() {
+        LocalDate day = LocalDate.of(2026, 8, 18);
+        ChatReviewRunEntity active = waitingRun(day, day);
+        active.setId("cr-active");
+        active.setCurrentDate(day);
+        ChatReviewRunEntity finished = waitingRun(day, day);
+        finished.setId("cr-done");
+        finished.setStage(ChatReviewService.Stage.SUCCEEDED.name());
+        finished.setReportUrl("/api/pages/report");
+        finished.setReportDocId("crd-done");
+        finished.setFinishedAt(LocalDateTime.of(2026, 8, 18, 12, 0));
+
+        when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(active);
+        when(mapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(finished));
+
+        var result = service.list();
+
+        assertThat(result.activeRun()).isNotNull();
+        assertThat(result.activeRun().id()).isEqualTo("cr-active");
+        assertThat(result.activeRun().currentDate()).isEqualTo(day);
+        assertThat(result.history()).hasSize(1);
+        assertThat(result.history().get(0).id()).isEqualTo("cr-done");
+        assertThat(result.history().get(0).knowledgeUrl()).isEqualTo("/kb/kb-chat-reviews?doc=crd-done");
+        verify(members, never()).selectById(any());
+
+        ArgumentCaptor<LambdaQueryWrapper<ChatReviewRunEntity>> activeCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(mapper).selectOne(activeCaptor.capture());
+        ArgumentCaptor<LambdaQueryWrapper<ChatReviewRunEntity>> historyCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(mapper).selectList(historyCaptor.capture());
+
+        for (String sqlSelect : List.of(
+                activeCaptor.getValue().getSqlSelect(),
+                historyCaptor.getValue().getSqlSelect())) {
+            assertThat(sqlSelect)
+                    .contains("id", "source_kind", "processing_date", "created_by_name", "report_url", "report_doc_id")
+                    .doesNotContain("report_json")
+                    .doesNotContain("sources_json")
+                    .doesNotContain("source_message_ids_json");
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void claimNextProjectsOnlyIdColumnBeforeLeaseClaim() {
+        ChatReviewRunEntity candidate = new ChatReviewRunEntity();
+        candidate.setId("cr-next");
+        ChatReviewRunEntity full = waitingRun(LocalDate.of(2026, 8, 18), LocalDate.of(2026, 8, 18));
+        full.setId("cr-next");
+        when(mapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(candidate));
+        when(mapper.claimLease("cr-next", WORKER)).thenReturn(1);
+        when(mapper.selectById("cr-next")).thenReturn(full);
+
+        ChatReviewRunEntity claimed = service.claimNext(WORKER);
+
+        assertThat(claimed).isSameAs(full);
+        ArgumentCaptor<LambdaQueryWrapper<ChatReviewRunEntity>> queryCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(mapper).selectList(queryCaptor.capture());
+        assertThat(queryCaptor.getValue().getSqlSelect()).isEqualTo("id");
+    }
+
+    @Test
+    void createAutomaticSkipsUnnecessaryMemberLookup() {
+        SharedChatMessageEntity msg = sharedMessage("sm-auto", "自动消息", LocalDateTime.of(2026, 8, 26, 10, 0));
+        when(sharedMessages.latest(10)).thenReturn(List.of(msg));
+        when(assistant.validateCapability("local-codex")).thenReturn("local-codex");
+
+        String runId = service.createAutomatic("MESSAGES", 10, "重点", "local-codex");
+
+        ArgumentCaptor<ChatReviewRunEntity> inserted = ArgumentCaptor.forClass(ChatReviewRunEntity.class);
+        verify(mapper).insertWaiting(inserted.capture());
+        assertThat(runId).isEqualTo(inserted.getValue().getId());
+        assertThat(inserted.getValue().getTriggerKind()).isEqualTo("AUTOMATIC");
+        assertThat(inserted.getValue().getCreatedByName()).isEqualTo("自动复盘");
+        verify(members, never()).selectById(any());
     }
 
     private void assertInvalidConfig(FeishuChatSyncConfigDto config, String message) {
