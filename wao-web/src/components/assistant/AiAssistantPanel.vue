@@ -840,7 +840,7 @@ onBeforeUnmount(stopStatusRefresh)
 </template>
 
 <style scoped>
-.assistant-overlay.embedded { position: absolute; inset: 0; z-index: 0; padding: 0; background: transparent; backdrop-filter: none; }
+.assistant-overlay.embedded { position: absolute; inset: 0; z-index: 0; padding: 0; background: transparent; }
 .embedded .assistant-workspace { width: 100%; border-radius: var(--wao-radius-card); box-shadow: none; }
 .draft-state { width: min(780px, 100%); min-height: 18px; margin: 0 auto 4px; color: var(--wao-text-weak); font-size: var(--wao-font-caption); }
 .inline-error button { border: 0; background: transparent; color: inherit; cursor: pointer; flex-shrink: 0; }
@@ -857,7 +857,6 @@ onBeforeUnmount(stopStatusRefresh)
   z-index: 80;
   padding: 32px;
   background: var(--wao-mask-bg);
-  backdrop-filter: blur(3px);
   display: flex;
   align-items: stretch;
   justify-content: center;

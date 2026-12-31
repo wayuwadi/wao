@@ -182,10 +182,9 @@ onBeforeUnmount(() => {
   height: 34px;
   border: 1px solid var(--wao-line);
   border-radius: 11px;
-  background: color-mix(in srgb, var(--wao-bg-card) 94%, transparent);
+  background: var(--wao-bg-card);
   color: var(--wao-text-weak);
-  box-shadow: var(--wao-shadow-card-hover-2);
-  backdrop-filter: blur(12px);
+  box-shadow: var(--wao-shadow-card-hover);
   cursor: pointer;
 }
 .page-section-toggle:hover,
@@ -205,9 +204,8 @@ onBeforeUnmount(() => {
   flex: 0 0 148px;
   border: 1px solid var(--wao-line);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--wao-bg-card) 94%, transparent);
-  box-shadow: var(--wao-shadow-card-hover-2);
-  backdrop-filter: blur(12px);
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-card-hover);
 }
 .page-section-title {
   padding: 2px 7px 8px;
