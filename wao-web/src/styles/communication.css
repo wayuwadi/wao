@@ -2325,10 +2325,6 @@
 .im-receipt-members section + section { border-left: 1px solid var(--wao-line); }
 .im-receipt-members section div { margin-top: 8px; }
 .im-message:is(:hover, :focus-within, :has(.im-hover-tools [aria-expanded='true'])) { position: relative; z-index: 4; }
-.im-message:not(.im-recalled):not(.im-message-choosing):not(.im-message-editing):not(.is-twin-notice):is(:hover, :focus-within, :has(.im-hover-tools [aria-expanded='true'])) {
-  background: color-mix(in srgb, var(--wao-bg-hover) 62%, transparent);
-  border-color: var(--wao-line);
-}
 .im-message:is(:hover, :focus-within, :has(.im-hover-tools [aria-expanded='true'])) .im-hover-tools {
   transition: opacity .12s ease;
   opacity: 1;

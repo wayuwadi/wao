@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -441,5 +443,37 @@ describe('RoomThread 悬浮快捷栏集成：动态前 3、跟随鼠标与防追
     expect(toolbar.find('button[aria-label="编辑消息"]').exists()).toBe(false)
     expect(toolbar.find('button[aria-label="转发文字"]').exists()).toBe(false)
     toolbar.unmount()
+  })
+
+  it('communication.css 不再为普通聊天消息行悬停/聚焦添加灰色整行背景框，同时保留悬浮工具栏、多选与定位高亮', () => {
+    const communicationCss = readFileSync(resolve(import.meta.dirname, '../styles/communication.css'), 'utf8')
+    const blocks = [...communicationCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    const offendingHoverBlocks = blocks.filter(([_, rawSelector, rawBody]) => {
+      const selector = rawSelector!.trim()
+      const selectorWithoutNot = selector.replace(/:not\([^)]*\)/g, '')
+      const body = rawBody!
+      const targetsNormalMessageRow =
+        /\.im-message(?![\w-])/.test(selectorWithoutNot) &&
+        !selectorWithoutNot.includes('.im-hover-tools') &&
+        !selectorWithoutNot.includes('.im-message-choosing') &&
+        !selectorWithoutNot.includes('.im-message-editing') &&
+        !selectorWithoutNot.includes('.im-message-located') &&
+        !selectorWithoutNot.includes('.im-bubble') &&
+        /(?::hover|:focus-within|:has\(\.im-hover-tools)/.test(selector)
+      const paintsRowBox = /\b(?:background(?:-color)?|border(?:-color)?|box-shadow|outline)\s*:/i.test(body)
+      return targetsNormalMessageRow && paintsRowBox
+    })
+    expect(offendingHoverBlocks).toHaveLength(0)
+
+    // 保留悬浮层级抬升、悬浮工具栏显隐、透明占位边框（防多选 1px 抖动）、多选选中态及定位高亮
+    expect(communicationCss).toContain(
+      ".im-message:is(:hover, :focus-within, :has(.im-hover-tools [aria-expanded='true'])) { position: relative; z-index: 4; }",
+    )
+    expect(communicationCss).toContain(
+      ".im-message:is(:hover, :focus-within, :has(.im-hover-tools [aria-expanded='true'])) .im-hover-tools {",
+    )
+    expect(communicationCss).toMatch(/\.im-message\s*\{[^}]*border:\s*1px solid transparent;/)
+    expect(communicationCss).toContain('.im-message-choosing.im-message-selected {')
+    expect(communicationCss).toContain('.im-message-located .im-bubble {')
   })
 })
