@@ -335,7 +335,7 @@ describe('通知中心', () => {
     wrapper.unmount()
   })
 
-  it('桌面端 360px 决策中心：1 行摘要 + 待决主卡与同步中态 + 紧凑 Bot 4 行上限 + 全景监控 ↗ 穿透 + 底部分段 Tab', async () => {
+  it('桌面端 360px 决策中心：仅保留 Needs you 待决卡与顶部全景/自进化轻量入口，0 Bot 实时态行、0 折叠条、0 待决策时零正文占位', async () => {
     const now = Date.now()
     const openBot = vi.fn().mockResolvedValue(true)
     const p1Snapshot: OrcaNeedsYouSnapshot = {
@@ -479,9 +479,13 @@ describe('通知中心', () => {
     expect(summaryBar.text()).toContain('全景监控 ↗')
 
     const bottomTabs = wrapper.get('[data-testid="nc-bottom-tabs"]').findAll('[role="tab"]').map((t) => t.text())
-    expect(bottomTabs[0]).toContain('决策与 Bot')
+    expect(bottomTabs[0]).toContain('待我决定')
     expect(bottomTabs[1]).toContain('消息动态')
     expect(bottomTabs[2]).toContain('版本更新')
+
+    // 顶部保留「Orca 中心 / 全景拓扑」与「✨ 自进化」轻量入口
+    expect(wrapper.get('[data-testid="orca-panorama-entry"]').text()).toContain('Orca 中心 / 全景拓扑')
+    expect(wrapper.get('[data-testid="orca-auto-evolve-pill"]').text()).toContain('自进化')
 
     // 待决卡片与选项去重
     expect(wrapper.find('[data-testid="orca-decision-card"]').exists()).toBe(true)
@@ -490,9 +494,12 @@ describe('通知中心', () => {
     const optionTexts = wrapper.findAll('.orca-option-chip').map((n) => n.text())
     expect(optionTexts).toEqual(['同意方案 A（首推）', '常规方案 B · 推荐'])
 
-    // 紧凑 Bot 实时态最多展示 4 行，第 5 个走全景监控 ↗
-    expect(wrapper.findAll('[data-testid="orca-bot-row"]')).toHaveLength(4)
-    expect(wrapper.get('[data-testid="orca-bots-overflow-panorama"]').text()).toContain('还有 1 个 Bot')
+    // 抽屉内彻底移除 Bot 实时态行与空闲 Bot 折叠条
+    expect(wrapper.findAll('[data-testid="orca-bot-row"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="orca-compact-bots"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="orca-bots-overflow-panorama"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Bot 实时态')
+    expect(wrapper.text()).not.toContain('空闲 Bot')
 
     // 超额待决兜底入口
     const overflowBtn = wrapper.get('[data-testid="orca-decision-overflow"]')
@@ -505,7 +512,7 @@ describe('通知中心', () => {
     await flushPromises()
     expect(openBot).toHaveBeenCalledWith({ botId: 'bot-1', botItem: 9, environment: 'Home-Win32G' })
 
-    // 推送 0 待决 + 工作中：待决区显示极净 1 行空态「当前暂无待决事项」
+    // 推送 0 待决 + 工作中：零正文卡片占位，仅保留顶部「Orca 中心 / 全景拓扑」与「✨ 自进化」轻量入口
     window.dispatchEvent(
       new CustomEvent('wao-orca-needs-you-updated', {
         detail: {
@@ -518,12 +525,17 @@ describe('通知中心', () => {
     )
     await flushPromises()
     expect(trigger.attributes('data-bell-priority')).toBe('P2')
-    expect(wrapper.get('[data-testid="orca-decisions-empty"]').text()).toContain('当前暂无待决事项')
+    expect(wrapper.find('[data-testid="orca-decisions-section"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="orca-decisions-empty"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="orca-decision-card"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="orca-bot-row"]')).toHaveLength(0)
+    expect(wrapper.get('[data-testid="orca-panorama-entry"]').text()).toContain('Orca 中心 / 全景拓扑')
+    expect(wrapper.get('[data-testid="orca-auto-evolve-pill"]').text()).toContain('自进化')
 
-    // 点击全景监控 ↗ 关闭抽屉并触发全景打开信号
+    // 点击顶部「Orca 中心 / 全景拓扑」轻量入口关闭抽屉并触发全景打开信号
     const panoramaSignal = useRegiaPanoramaSignal()
     const beforeSignal = panoramaSignal.value
-    await wrapper.get('[data-testid="nc-open-panorama"]').trigger('click')
+    await wrapper.get('[data-testid="orca-panorama-entry"]').trigger('click')
     await flushPromises()
     expect(panoramaSignal.value).toBe(beforeSignal + 1)
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
@@ -567,9 +579,9 @@ describe('通知中心', () => {
     expect(ncSource).toMatch(/\.feed-footer\s*\{[\s\S]*flex-wrap:\s*wrap/)
     expect(ncSource).toMatch(/@media \(max-width: 560px\)\s*\{\s*\.notification-panel\s*\{[\s\S]*width:\s*100%/)
 
+    expect(orcaSource).toMatch(/\.orca-quick-bar\s*\{[\s\S]*flex-wrap:\s*wrap/)
     expect(orcaSource).toMatch(/\.orca-section-head\s*\{[\s\S]*flex-wrap:\s*wrap/)
     expect(orcaSource).toMatch(/\.orca-decision-top\s*\{[\s\S]*flex-wrap:\s*wrap/)
-    expect(orcaSource).toMatch(/\.orca-bot-top\s*\{[\s\S]*flex-wrap:\s*wrap/)
     expect(orcaSource).toMatch(/\.orca-decision-title\s*\{[\s\S]*overflow-wrap:\s*anywhere/)
     expect(orcaSource).toMatch(/\.orca-decision-gist\s*\{[\s\S]*overflow-wrap:\s*anywhere/)
   })

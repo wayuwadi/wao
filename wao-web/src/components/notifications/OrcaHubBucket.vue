@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { OrcaBotRuntime, OrcaNeedsYouItem } from '@/utils/desktopHost'
+import type { OrcaNeedsYouItem } from '@/utils/desktopHost'
 import { formatOrcaRelativeTime, orcaShortcutLabel, useOrcaHub } from '@/composables/useOrcaHub'
 import { useAutoEvolve } from '@/composables/useAutoEvolve'
 import { formatRegiaHostShort } from '@/utils/regiaDeck'
 import { plainPreview } from '@/utils/plainPreview'
 import { toast } from '@/composables/toast'
-
-const MAX_COMPACT_BOTS = 4
 
 const emit = defineEmits<{
   interacted: []
@@ -19,7 +17,6 @@ const autoEvolve = useAutoEvolve()
 const busyActionKey = ref('')
 const nowMs = ref(Date.now())
 const decisionsSectionRef = ref<HTMLElement | null>(null)
-const botsSectionRef = ref<HTMLElement | null>(null)
 
 let clockTimer: ReturnType<typeof setInterval> | undefined
 let windowBlurred = false
@@ -58,26 +55,6 @@ const remainingNeedsYouCount = computed(() =>
 )
 const shortcutHint = computed(() => orcaShortcutLabel())
 
-const sortedBots = computed<OrcaBotRuntime[]>(() => {
-  return [...orca.bots.value].sort((a, b) => {
-    const rank = (bot: OrcaBotRuntime) => {
-      if (bot.needsYouCount > 0) return 0
-      if (bot.working || bot.state === 'working') return 1
-      if (bot.unread) return 2
-      if (bot.state === 'idle') return 3
-      if (bot.state === 'paused') return 4
-      return 5
-    }
-    const diff = rank(a) - rank(b)
-    if (diff !== 0) return diff
-    if ((b.workerCount || 0) !== (a.workerCount || 0)) return (b.workerCount || 0) - (a.workerCount || 0)
-    return (b.lastActivityAt || 0) - (a.lastActivityAt || 0)
-  })
-})
-
-const visibleBots = computed(() => sortedBots.value.slice(0, MAX_COMPACT_BOTS))
-const hiddenBotsCount = computed(() => Math.max(0, sortedBots.value.length - MAX_COMPACT_BOTS))
-
 function cleanText(text?: string | null): string {
   return plainPreview(text)
 }
@@ -104,29 +81,8 @@ function itemHostShort(item: OrcaNeedsYouItem): string {
   return formatRegiaHostShort(item.hostName, item.environment)
 }
 
-function botHostShort(bot: OrcaBotRuntime): string {
-  const label = formatRegiaHostShort(bot.hostName, bot.environment)
-  return label === '本机' ? '' : label
-}
-
-function botDotClass(bot: OrcaBotRuntime): string {
-  if (bot.needsYouCount > 0) return 'is-amber'
-  if (bot.working || bot.state === 'working') return 'is-working'
-  if (bot.state === 'paused') return 'is-paused'
-  return 'is-idle'
-}
-
-function botStateLabel(bot: OrcaBotRuntime): string {
-  if (bot.needsYouCount > 0) return `待决 ${bot.needsYouCount}`
-  if (bot.working || bot.state === 'working') return '工作中'
-  if (bot.state === 'paused') return '已暂停'
-  if (bot.state === 'offline') return '离线'
-  return '待命'
-}
-
-function focusSection(target: 'decisions' | 'bots') {
-  const el = target === 'decisions' ? decisionsSectionRef.value : botsSectionRef.value
-  el?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+function focusSection() {
+  decisionsSectionRef.value?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
 }
 
 async function handleOpenDecision(item: OrcaNeedsYouItem) {
@@ -168,24 +124,6 @@ async function handleTriggerShortcut() {
   }
 }
 
-async function handleOpenBot(bot: OrcaBotRuntime) {
-  const key = `bot:${bot.id}`
-  if (busyActionKey.value === key) return
-  busyActionKey.value = key
-  try {
-    const ok = await orca.openBot({
-      botId: bot.id,
-      ...(bot.environment ? { environment: bot.environment } : {}),
-    })
-    if (ok) {
-      toast(`已打开 ${bot.name} 对话`)
-      emit('interacted')
-    }
-  } finally {
-    busyActionKey.value = ''
-  }
-}
-
 async function handleLaunchOrca() {
   if (busyActionKey.value === 'launch') return
   busyActionKey.value = 'launch'
@@ -215,7 +153,7 @@ defineExpose({
     v-if="orca.isDesktopBridgeAvailable.value"
     class="orca-hub-bucket"
     data-testid="orca-hub-bucket"
-    aria-label="Orca 决策与 Bot 实时态"
+    aria-label="Orca 待我决定"
   >
     <div v-if="orca.error.value" class="orca-inline-error" role="alert">
       <span>{{ orca.error.value }}</span>
@@ -254,15 +192,46 @@ defineExpose({
     </div>
 
     <template v-else-if="orca.running.value">
-      <!-- 唯一视觉主角：待我决定置顶区（单层柔和浅底，0 嵌套边框） -->
-      <section ref="decisionsSectionRef" class="orca-decisions-section" aria-label="待我决定">
+      <!-- 顶部轻量入口：Orca 中心 / 全景拓扑 + ✨ 自进化 -->
+      <div class="orca-quick-bar" data-testid="orca-quick-bar">
+        <button
+          type="button"
+          class="orca-panorama-entry"
+          data-testid="orca-panorama-entry"
+          @click="emit('open-panorama')"
+        >
+          <i class="ri-radar-line" aria-hidden="true"></i>
+          <span>Orca 中心 / 全景拓扑</span>
+          <i class="ri-arrow-right-up-line" aria-hidden="true"></i>
+        </button>
+        <button
+          type="button"
+          class="orca-evolve-pill"
+          :class="{ 'is-active': autoEvolve.isActive.value }"
+          data-testid="orca-auto-evolve-pill"
+          :title="autoEvolve.isActive.value ? '查看自进化实时进度与急停' : '启动 WAO 自主进化'"
+          @click="handleOpenAutoEvolve"
+        >
+          <span v-if="autoEvolve.isActive.value" class="orca-evolve-dot" aria-hidden="true"></span>
+          <i v-else class="ri-sparkling-2-line" aria-hidden="true"></i>
+          <span class="wao-tabular">{{ autoEvolve.compactCapsuleLabel.value }}</span>
+        </button>
+      </div>
+
+      <!-- 唯一视觉主角：仅在有待决策时展示 Needs you 卡片，0 条时零正文卡片占位 -->
+      <section
+        v-if="hasNeedsYou"
+        ref="decisionsSectionRef"
+        class="orca-decisions-section"
+        data-testid="orca-decisions-section"
+        aria-label="待我决定"
+      >
         <div class="orca-section-head">
-          <span class="orca-section-label" :class="{ 'is-amber': hasNeedsYou }">
+          <span class="orca-section-label is-amber">
             <span>待我决定</span>
-            <span v-if="hasNeedsYou" class="orca-count-pill wao-tabular">{{ orca.needsYouCount.value }}</span>
+            <span class="orca-count-pill wao-tabular">{{ orca.needsYouCount.value }}</span>
           </span>
           <button
-            v-if="hasNeedsYou"
             type="button"
             class="orca-shortcut-hint"
             :title="`使用 ${shortcutHint} 直达 Orca 待决定`"
@@ -273,7 +242,6 @@ defineExpose({
         </div>
 
         <TransitionGroup
-          v-if="hasNeedsYou"
           name="orca-decision-fade"
           tag="div"
           class="orca-decision-list"
@@ -332,7 +300,7 @@ defineExpose({
         </TransitionGroup>
 
         <button
-          v-if="hasNeedsYou && remainingNeedsYouCount > 0"
+          v-if="remainingNeedsYouCount > 0"
           type="button"
           class="orca-overflow-btn"
           data-testid="orca-decision-overflow"
@@ -341,74 +309,6 @@ defineExpose({
         >
           <span>还有 {{ remainingNeedsYouCount }} 条待决定 · 去 Orca 查看全部</span>
           <i class="ri-arrow-right-s-line" aria-hidden="true"></i>
-        </button>
-
-        <p v-if="!hasNeedsYou" class="orca-decisions-empty" data-testid="orca-decisions-empty">
-          <i class="ri-checkbox-circle-line" aria-hidden="true"></i>
-          <span>当前暂无待决事项</span>
-        </p>
-      </section>
-
-      <!-- 紧凑「Bot 实时态」速览区（最多显示 4 行，超出走全景，点击直达对应 Bot 对话） -->
-      <section ref="botsSectionRef" class="orca-bots-section" aria-label="Bot 实时态">
-        <div class="orca-section-head">
-          <span class="orca-section-label">
-            <span>Bot 实时态</span>
-            <span class="orca-section-sub wao-tabular">{{ sortedBots.length }}</span>
-          </span>
-          <button
-            type="button"
-            class="orca-evolve-pill"
-            :class="{ 'is-active': autoEvolve.isActive.value }"
-            data-testid="orca-auto-evolve-pill"
-            :title="autoEvolve.isActive.value ? '查看自进化实时进度与急停' : '启动 WAO 自主进化'"
-            @click="handleOpenAutoEvolve"
-          >
-            <span v-if="autoEvolve.isActive.value" class="orca-evolve-dot" aria-hidden="true"></span>
-            <i v-else class="ri-sparkling-2-line" aria-hidden="true"></i>
-            <span class="wao-tabular">{{ autoEvolve.compactCapsuleLabel.value }}</span>
-          </button>
-        </div>
-
-        <div v-if="visibleBots.length" class="orca-bot-list" data-testid="orca-compact-bots">
-          <button
-            v-for="bot in visibleBots"
-            :key="bot.id"
-            type="button"
-            class="orca-bot-row"
-            :disabled="busyActionKey === `bot:${bot.id}`"
-            :aria-label="`打开 ${bot.name} 对话`"
-            data-testid="orca-bot-row"
-            @click="handleOpenBot(bot)"
-          >
-            <span class="orca-bot-dot" :class="botDotClass(bot)" aria-hidden="true"></span>
-            <span class="orca-bot-main">
-              <span class="orca-bot-top">
-                <strong class="orca-bot-name">{{ bot.name }}</strong>
-                <span v-if="botHostShort(bot)" class="orca-bot-host">{{ botHostShort(bot) }}</span>
-                <span v-if="bot.workerCount && bot.workerCount > 0" class="orca-bot-workers wao-tabular">
-                  {{ bot.workerCount }} Worker
-                </span>
-                <span v-else class="orca-bot-state">{{ botStateLabel(bot) }}</span>
-              </span>
-              <span v-if="cleanText(bot.lastSummary)" class="orca-bot-summary">
-                {{ cleanText(bot.lastSummary) }}
-              </span>
-            </span>
-            <i class="ri-arrow-right-up-line orca-bot-arrow" aria-hidden="true"></i>
-          </button>
-        </div>
-
-        <p v-else class="orca-bots-empty">当前暂无在线 Bot</p>
-
-        <button
-          v-if="hiddenBotsCount > 0"
-          type="button"
-          class="orca-panorama-more"
-          data-testid="orca-bots-overflow-panorama"
-          @click="emit('open-panorama')"
-        >
-          <span>还有 {{ hiddenBotsCount }} 个 Bot · 查看全景监控 ↗</span>
         </button>
       </section>
     </template>
@@ -496,8 +396,37 @@ defineExpose({
   font-size: var(--wao-font-body);
 }
 
-.orca-decisions-section,
-.orca-bots-section {
+.orca-quick-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px var(--wao-space-1);
+}
+
+.orca-panorama-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.orca-panorama-entry:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.orca-decisions-section {
   display: flex;
   flex-direction: column;
   gap: var(--wao-space-1);
@@ -522,11 +451,6 @@ defineExpose({
 
 .orca-section-label.is-amber {
   color: var(--wao-orca-amber-fg);
-}
-
-.orca-section-sub {
-  color: var(--wao-text-3);
-  font-weight: var(--wao-weight-body);
 }
 
 .orca-count-pill {
@@ -744,18 +668,6 @@ defineExpose({
   background: var(--wao-orca-amber-bell-bg);
 }
 
-.orca-decisions-empty {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 9px 12px;
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-help);
-}
-
 .orca-evolve-pill {
   display: inline-flex;
   align-items: center;
@@ -791,144 +703,11 @@ defineExpose({
   flex: none;
 }
 
-.orca-bot-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.orca-bot-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text);
-  text-align: left;
-  cursor: pointer;
-  min-width: 0;
-  transition: background-color 0.14s ease;
-}
-
-.orca-bot-row:hover:not(:disabled) {
-  background: var(--wao-bg-hover);
-}
-
-.orca-bot-row:focus-visible,
+.orca-panorama-entry:focus-visible,
 .orca-primary-btn:focus-visible,
-.orca-evolve-pill:focus-visible,
-.orca-panorama-more:focus-visible {
+.orca-evolve-pill:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 1px;
-}
-
-.orca-bot-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  margin-top: 6px;
-  flex: none;
-  background: var(--wao-bell-muted-dot);
-}
-
-.orca-bot-dot.is-amber {
-  background: var(--wao-orca-amber-badge-bg);
-}
-
-.orca-bot-dot.is-working {
-  background: var(--wao-orca-working-dot);
-}
-
-.orca-bot-dot.is-paused {
-  background: var(--wao-warning);
-}
-
-.orca-bot-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.orca-bot-top {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  min-width: 0;
-}
-
-.orca-bot-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: var(--wao-font-help);
-  font-weight: var(--wao-weight-heading);
-  color: var(--wao-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.orca-bot-host,
-.orca-bot-state {
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
-  white-space: nowrap;
-}
-
-.orca-bot-workers {
-  padding: 0 6px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-orca-working-bg);
-  color: var(--wao-orca-working-fg);
-  font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
-  white-space: nowrap;
-}
-
-.orca-bot-summary {
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-  line-height: 1.4;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.orca-bot-arrow {
-  flex: none;
-  margin-top: 2px;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-body);
-}
-
-.orca-bots-empty {
-  margin: 0;
-  padding: 8px 10px;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-
-.orca-panorama-more {
-  width: 100%;
-  min-height: 30px;
-  padding: 4px 10px;
-  border: 0;
-  border-radius: var(--wao-radius-control);
-  background: transparent;
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
-  text-align: center;
-  cursor: pointer;
-}
-
-.orca-panorama-more:hover {
-  background: var(--wao-primary-soft);
 }
 
 .orca-mini-btn {
@@ -951,7 +730,7 @@ defineExpose({
 @media (prefers-reduced-motion: reduce) {
   .orca-decision-card,
   .orca-decision-fade-leave-active,
-  .orca-bot-row,
+  .orca-panorama-entry,
   .orca-primary-btn,
   .orca-evolve-pill {
     transition: none;
