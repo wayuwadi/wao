@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { useIsMobile } from '@/composables/viewport'
 import { renderChatReviewMarkdown } from '@/utils/markdown'
@@ -101,6 +101,9 @@ const preview = computed(() => {
 const containsImages = computed(
   () => props.imageCount > 0 || /!\[[^\]]*\]\(|<img\b|<wao-image\b/i.test(props.description),
 )
+onBeforeUnmount(() => {
+  positions.clear()
+})
 defineExpose({ selectSection, openProperties })
 </script>
 
@@ -165,7 +168,7 @@ defineExpose({ selectSection, openProperties })
               {{
                 description.trim() || imageCount
                   ? '描述包含图片或富文本内容'
-                  : '暂无描述，补充背景、目标与验收标准。'
+                  : '暂无描述'
               }}
             </p>
             <span v-if="containsImages" class="preview-image-hint"
@@ -235,13 +238,16 @@ defineExpose({ selectSection, openProperties })
   color: var(--wao-text);
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
 }
 .detail-heading {
   padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-1);
   max-height: 35%;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   flex-shrink: 0;
 }
 .detail-summary {
@@ -263,7 +269,7 @@ defineExpose({ selectSection, openProperties })
   justify-content: space-between;
   gap: var(--wao-space-1);
   padding: 0 var(--wao-space-3);
-  border-bottom: 1px solid var(--wao-line);
+  border-bottom: 1px solid var(--wao-divider);
   flex-shrink: 0;
 }
 .detail-tabs {
@@ -285,7 +291,7 @@ defineExpose({ selectSection, openProperties })
   color: var(--wao-text-2);
 }
 .properties-toggle { flex-shrink: 0; }
-.properties-toggle[aria-expanded="true"] { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.properties-toggle[aria-expanded="true"] { background: var(--wao-bg-hover-2); color: var(--wao-text); }
 .properties-collapse { min-width: 32px; }
 .detail-tabs button {
   padding: 10px 0;
@@ -299,9 +305,13 @@ defineExpose({ selectSection, openProperties })
   font-size: var(--wao-font-body);
   cursor: pointer;
 }
+.detail-tabs button:hover {
+  color: var(--wao-text);
+}
 .detail-tabs button[aria-selected='true'] {
   color: var(--wao-primary-text);
   border-bottom-color: var(--wao-primary);
+  font-weight: var(--wao-weight-heading);
 }
 .detail-body {
   flex: 1;
@@ -359,7 +369,7 @@ h3 {
 .detail-comments {
   margin-top: var(--wao-space-2);
   padding-top: var(--wao-space-2);
-  border-top: 1px solid var(--wao-line);
+  border-top: 1px solid var(--wao-divider);
 }
 /* Task descriptions use the same body size as subtasks, properties and comments. */
 .detail-scroll :deep(.writing) { --editor-outset: var(--wao-space-2); }
@@ -381,14 +391,12 @@ h3 {
   min-width: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  border-left: 1px solid var(--wao-line);
+  border-left: 1px solid var(--wao-divider);
   padding: var(--wao-space-2);
   background: var(--wao-bg-sub);
 }
 .properties-heading {
-  margin-bottom: var(--wao-space-1);
-  padding-bottom: var(--wao-space-1);
-  border-bottom: 1px solid var(--wao-divider);
+  margin-bottom: var(--wao-space-2);
 }
 @media (max-width: 760px) {
   .detail-heading {

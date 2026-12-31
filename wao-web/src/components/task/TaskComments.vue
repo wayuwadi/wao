@@ -161,11 +161,15 @@ function requestDelete(comment: Comment) {
     <WaoButton v-if="hasTaskSaveError" variant="ghost" :disabled="busy" @click="data.taskConflicts[taskId] ? ui.openTask(taskId, subId) : retryTask()">{{ data.taskConflicts[taskId] ? '查看保存问题' : '重试保存任务' }}</WaoButton>
     <div v-scroll-indicator v-if="comments.length" class="comment-list">
       <article v-for="(comment, index) in newestFirst" :key="comment.id ?? comments.length - 1 - index" class="comment">
-        <div class="comment-heading"><strong>{{ session.memberById(comment.who).name }}</strong><time :title="absoluteTime(comment.time)">{{ relativeTime(comment.time, now) }}</time>
-          <template v-if="comment.who === member && !editing">
+        <div class="comment-heading">
+          <div class="comment-meta">
+            <strong>{{ session.memberById(comment.who).name }}</strong>
+            <time :title="absoluteTime(comment.time)">{{ relativeTime(comment.time, now) }}</time>
+          </div>
+          <span v-if="comment.who === member && !editing" class="comment-actions">
             <button type="button" :disabled="busy" aria-label="修改评论" @click="beginEdit(comment)">编辑</button>
-            <button type="button" :disabled="busy" aria-label="删除评论" @click="requestDelete(comment)">删除</button>
-          </template>
+            <button type="button" class="comment-delete" :disabled="busy" aria-label="删除评论" @click="requestDelete(comment)">删除</button>
+          </span>
         </div>
         <template v-if="isEditing(comment)">
           <textarea ref="commentEditors" v-model="editingText" aria-label="修改评论内容" rows="2" :disabled="busy" />
@@ -195,12 +199,22 @@ function requestDelete(comment: Comment) {
 .comment-mentions button:hover, .comment-mentions button:focus-visible { background: var(--wao-primary-soft); }
 
 .task-comments { margin-block: var(--wao-space-1); }
-h3 { margin: 0 0 4px; color: var(--wao-text-3); font-size: var(--wao-font-help); font-weight: var(--wao-weight-heading); }
-h3 span, time, .comment-help { color: var(--wao-text-3); font-size: var(--wao-font-help); font-weight: 400; }
+.comment-compose :deep(.send:not(:disabled)) { background: var(--wao-primary); color: var(--wao-on-primary); }
+.comment-compose :deep(.send:not(:disabled):hover) { background: var(--wao-primary-hover); }
+h3 { margin: 0 0 var(--wao-space-1); color: var(--wao-text-2); font-size: var(--wao-font-help); font-weight: var(--wao-weight-heading); }
+h3 span, .comment-help { color: var(--wao-text-3); font-size: var(--wao-font-help); font-weight: 400; }
 .comment-list { margin-top: var(--wao-space-2); max-height: 38dvh; overflow-y: auto; display: flex; flex-direction: column; gap: var(--wao-space-2); }
-.comment-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--wao-space-1); }
-.comment-heading button { border: 0; background: transparent; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
-.comment p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.comment { padding-bottom: var(--wao-space-2); border-bottom: 1px solid var(--wao-divider); }
+.comment:last-child { padding-bottom: 0; border-bottom: 0; }
+.comment-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--wao-space-1); }
+.comment-meta { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: var(--wao-space-1); min-width: 0; }
+.comment-meta strong { color: var(--wao-text); font-size: var(--wao-font-body); font-weight: var(--wao-weight-heading); }
+.comment-meta time { color: var(--wao-text-3); font-size: var(--wao-font-caption); font-weight: 400; }
+.comment-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+.comment-actions button { padding: 2px 6px; border: 0; border-radius: var(--wao-radius-control-inner); background: transparent; color: var(--wao-text-3); font-size: var(--wao-font-caption); line-height: 1.4; cursor: pointer; }
+.comment-actions button:hover:not(:disabled) { background: var(--wao-bg-hover); color: var(--wao-text); }
+.comment-actions .comment-delete:hover:not(:disabled) { background: var(--wao-danger-bg); color: var(--wao-danger-strong); }
+.comment p { margin: 4px 0 0; color: var(--wao-text); white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--wao-line-body); }
 .comment-draft-preview { display: flex; flex-wrap: wrap; gap: var(--wao-space-1); margin-top: var(--wao-space-1); }
 .comment textarea, .missing-comment-edit textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 42px; padding: var(--wao-space-1); resize: vertical; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); font: 400 var(--wao-font-body)/1.7 var(--wao-font); }
 .comment textarea:focus-visible, .missing-comment-edit textarea:focus-visible { outline: none; border-color: var(--wao-line-strong); }
