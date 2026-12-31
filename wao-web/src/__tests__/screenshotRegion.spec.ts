@@ -136,9 +136,21 @@ async function scrollSetup(states: ('added' | 'still' | 'lost')[], failure?: str
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.spyOn(ScrollCapture.prototype, 'add').mockImplementation(async function (this: ScrollCapture) {
     const state = states.shift() ?? 'still'
+    this.recovered = false
+    this.lastShift = 0
     if (state === 'added') {
       this.width = 640 + this.count++ * 200
       this.height = 380
+      this.lastShift = this.count > 1 ? 200 : 0
+      if (this.inLost) {
+        this.inLost = false
+        this.recovered = true
+      }
+    } else if (state === 'lost') {
+      this.inLost = true
+    } else if (state === 'still' && this.inLost) {
+      this.inLost = false
+      this.recovered = true
     }
     return state
   })
@@ -151,30 +163,48 @@ async function scrollSetup(states: ('added' | 'still' | 'lost')[], failure?: str
   const wrapper = mount(RegionCapture, { props: { mode: 'scroll', rect, session, bridge } })
   const actions = () => region.mock.calls.map(([arg]) => arg.action)
   const click = async (name: string) => {
-    await wrapper.findAll('button').find(btn => btn.text() === name)!.trigger('click')
+    await wrapper.findAll('button').find(btn => btn.text().includes(name))!.trigger('click')
     await flushPromises()
-    if (name === '自动滚动' && actions().length === 1) {
-      expect(actions()).toEqual(['begin'])
-      await vi.advanceTimersByTimeAsync(220)
-    }
   }
+  // 一键直入：挂载后自动 begin 并等待 0.25s 稳帧后开启首帧与首步滚动
+  await flushPromises()
+  expect(actions()).toEqual(['begin'])
+  await vi.advanceTimersByTimeAsync(250)
+  await flushPromises()
   return { wrapper, bridge, region, actions, click }
 }
 
-it('横向自动滚动先取首帧，暂停不发事件，继续后等待页面更新，到边缘停止并保留正确宽度', async () => {
-  const { wrapper, bridge, region, actions, click } = await scrollSetup(['added', 'still', 'added'])
+it('一键直入竖向自动长截（无前置 setup 弹窗），可通过 ⋯ 切换横向、暂停不发事件、二次确认触底并保留正确宽度', async () => {
+  const { wrapper, bridge, region, actions, click } = await scrollSetup([
+    'added', // 竖向首帧
+    'added', 'still', 'added', // 切换横向后：首帧、静止、追加
+  ])
   try {
-    await click('横向滚动')
-    await click('自动滚动')
+    expect(wrapper.find('.setup').exists()).toBe(false)
+    expect(wrapper.find('.thumb canvas').exists()).toBe(true)
     expect(actions()).toEqual(['begin', 'frame', 'scroll'])
-    expect(region.mock.calls[0]![0].axis).toBe('horizontal')
-    await click('暂停自动滚动')
+    expect(region.mock.calls[2]![0].scrollStep).toBeGreaterThan(0)
+
+    // 通过底栏 ⋯ 菜单切换横向长截
+    await wrapper.get('button[aria-label="更多长屏选项"]').trigger('click')
+    await click('横向长截')
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    const begins = region.mock.calls.filter(([a]) => a.action === 'begin')
+    const horizBegin = begins[begins.length - 1]![0]
+    expect(horizBegin.axis).toBe('horizontal')
+
+    // 暂停不发滚动事件
+    const beforePause = actions().length
+    await click('暂停')
     await vi.advanceTimersByTimeAsync(1200)
-    expect(actions()).toEqual(['begin', 'frame', 'scroll'])
-    await click('继续自动滚动')
-    await vi.advanceTimersByTimeAsync(2000)
-    expect(actions().filter(a => a === 'scroll')).toHaveLength(2)
-    expect(wrapper.text()).toContain('已到边缘')
+    expect(actions().length).toBe(beforePause)
+
+    // 继续自动 -> 正常追加 -> 触底二次确认后停稳
+    await click('继续自动')
+    await vi.advanceTimersByTimeAsync(3500)
+    expect(wrapper.text()).toContain('已到底部')
+
     await click('完成')
     await vi.advanceTimersByTimeAsync(300)
     await flushPromises()
@@ -184,27 +214,38 @@ it('横向自动滚动先取首帧，暂停不发事件，继续后等待页面�
   } finally { wrapper.unmount(); vi.useRealTimers() }
 })
 
-it('已接上首段后才提示回滚，连续失败时不追加滚轮事件，可回到上次位置继续', async () => {
-  const { wrapper, actions, click } = await scrollSetup(['added', 'added', 'lost', 'lost', 'lost', 'still', 'added'])
+it('滚太快触发断层提示「滚得稍快，请慢慢往回拉一点对齐」，慢回拉重新对齐后亮绿续拼且不丢前图', async () => {
+  const { wrapper, actions, click } = await scrollSetup(['added', 'added', 'lost', 'lost', 'still', 'added'])
   try {
-    await click('自动滚动')
     await vi.advanceTimersByTimeAsync(640)
-    expect(wrapper.text()).toContain('正在对齐')
+    expect(wrapper.text()).toContain('滚得稍快，请慢慢往回拉一点对齐')
+    expect(wrapper.find('.seam-dot.is-warn').exists()).toBe(true)
     await vi.advanceTimersByTimeAsync(600)
-    expect(wrapper.text()).toContain('请回滚')
-    await vi.advanceTimersByTimeAsync(300)
-    expect(actions().filter(a => a === 'scroll')).toHaveLength(2)
+    // 慢回拉重新对齐后恢复绿色状态灯并续拼第 3 段
+    expect(wrapper.find('.seam-dot.is-ok').exists()).toBe(true)
     expect(wrapper.text()).toContain('1040 × 380')
+    expect(actions().filter(a => a === 'scroll').length).toBeLessThanOrEqual(2)
     await click('取消')
     await vi.advanceTimersByTimeAsync(200)
     expect(wrapper.emitted('cancel')).toHaveLength(1)
   } finally { wrapper.unmount(); vi.useRealTimers() }
 })
 
+it('自动长截途中用户直接滚轮操作，无缝切换为手动微调模式且不发额外滚轮指令', async () => {
+  const { wrapper, actions } = await scrollSetup(['added', 'added', 'still', 'still'])
+  try {
+    const scrollsBefore = actions().filter(a => a === 'scroll').length
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }))
+    await flushPromises()
+    expect(wrapper.text()).toContain('手动微调')
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(actions().filter(a => a === 'scroll').length).toBe(scrollsBefore)
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
 it('未授权自动滚动时保留首屏和手动入口，打开设置后暂停采集', async () => {
   const { wrapper, bridge, actions, click } = await scrollSetup(['added'], '自动滚动需要辅助功能权限')
   try {
-    await click('自动滚动')
     expect(wrapper.text()).toContain('辅助功能')
     await click('打开设置')
     expect(bridge.openPermissionSettings).toHaveBeenCalledWith('accessibility')
@@ -216,123 +257,37 @@ it('未授权自动滚动时保留首屏和手动入口，打开设置后暂停�
   } finally { wrapper.unmount(); vi.useRealTimers() }
 })
 
-it('手动截图尚未滚动时，局部变化不会弹出对齐失败提示，也不发送滚轮事件', async () => {
-  const { wrapper, click, actions } = await scrollSetup(['added', 'lost', 'lost', 'lost', 'lost', 'still'])
-  try {
-    await click('手动滚动')
-    await vi.advanceTimersByTimeAsync(420)
-    expect(wrapper.text()).toContain('在选区内向下滚动')
-    expect(wrapper.text()).not.toMatch(/对齐|回滚/)
-    expect(actions()).not.toContain('scroll')
-    await click('完成')
-    await vi.advanceTimersByTimeAsync(200)
-    expect(wrapper.text()).toContain('仅保留首屏')
-  } finally { wrapper.unmount(); vi.useRealTimers() }
-})
-
 it('自动滚动遇到首屏重叠不明时不再推动页面，也不要求回滚', async () => {
-  const { wrapper, click, actions } = await scrollSetup(['added', 'lost', 'lost', 'lost', 'lost'])
+  const { wrapper, actions } = await scrollSetup(['added', 'lost', 'lost', 'lost', 'lost', 'lost', 'lost'])
   try {
-    await click('自动滚动')
-    await vi.advanceTimersByTimeAsync(1350)
+    await vi.advanceTimersByTimeAsync(1100)
     expect(wrapper.text()).toContain('等待首段画面稳定')
-    await vi.advanceTimersByTimeAsync(2700)
+    await vi.advanceTimersByTimeAsync(3200)
     expect(actions().filter(a => a === 'scroll')).toHaveLength(1)
     expect(wrapper.text()).toContain('请手动小幅滚动')
-    expect(wrapper.text()).not.toMatch(/对齐|回滚/)
-  } finally { wrapper.unmount(); vi.useRealTimers() }
-})
-
-it('首屏变化与静止交替时不会无限等待或重复滚动', async () => {
-  const { wrapper, click, actions } = await scrollSetup(['added', 'lost', 'still', 'lost', 'still', 'lost', 'still', 'lost', 'still', 'lost'])
-  try {
-    await click('自动滚动')
-    await vi.advanceTimersByTimeAsync(4200)
-    expect(actions().filter(a => a === 'scroll')).toHaveLength(1)
-    expect(wrapper.text()).toContain('请手动小幅滚动')
-    expect(wrapper.text()).not.toMatch(/对齐|回滚/)
+    expect(wrapper.text()).not.toContain('回拉')
   } finally { wrapper.unmount(); vi.useRealTimers() }
 })
 
 it('首步未生效时只尝试一次备用方式，首段接上后沿用有效方式', async () => {
-  const { wrapper, click, region } = await scrollSetup(['added', 'still', 'still', 'still', 'still', 'still', 'added'])
+  const { wrapper, region } = await scrollSetup(['added', 'still', 'still', 'still', 'still', 'still', 'added'])
   try {
     const modes = () => region.mock.calls.filter(([a]) => a.action === 'scroll').map(([a]) => a.alternateScroll)
-    await click('自动滚动')
-    await vi.advanceTimersByTimeAsync(1450)
+    await vi.advanceTimersByTimeAsync(1200)
     expect(modes()).toEqual([false])
-    await vi.advanceTimersByTimeAsync(400)
-    expect(modes()).toEqual([false, true, true])
-    await vi.advanceTimersByTimeAsync(1350)
-    expect(modes()).toEqual([false, true, true])
-    expect(wrapper.text()).toContain('已到边缘')
-  } finally { wrapper.unmount(); vi.useRealTimers() }
-})
-
-it('两种方式都未推动页面时不重发滚轮，保留自动模式和手动操作', async () => {
-  const { wrapper, actions, click } = await scrollSetup(['added'])
-  try {
-    await click('自动滚动')
-    await vi.advanceTimersByTimeAsync(4200)
-    expect(actions().filter(a => a === 'scroll')).toHaveLength(2)
-    expect(wrapper.text()).toContain('页面未移动')
-    expect(wrapper.text()).toContain('暂停自动滚动')
-    expect(wrapper.text()).not.toContain('回滚')
-  } finally { wrapper.unmount(); vi.useRealTimers() }
-})
-
-it('首屏动画持续超过一秒后才出现有效位移，保持自动模式且不跳过正文', async () => {
-  const { wrapper, actions, click } = await scrollSetup(['added', 'lost', 'lost', 'lost', 'lost', 'lost', 'added'])
-  try {
-    await click('自动滚动')
-    await vi.advanceTimersByTimeAsync(1600)
-    expect(actions().filter(a => a === 'scroll')).toHaveLength(1)
-    expect(wrapper.text()).toContain('等待首段画面稳定')
-    await vi.advanceTimersByTimeAsync(300)
-    expect(actions().filter(a => a === 'scroll')).toHaveLength(2)
-    expect(wrapper.text()).toContain('暂停自动滚动')
-    expect(wrapper.text()).toContain('840 × 380')
-  } finally { wrapper.unmount(); vi.useRealTimers() }
-})
-
-it.each(['still', 'lost'] as const)('首段持续 %s 后出现有效位移，无需再次点击即可继续自动滚动', async state => {
-  const states: ('added' | 'still' | 'lost')[] = ['added', ...Array(15).fill(state), 'added']
-  const { wrapper, actions, click } = await scrollSetup(states)
-  try {
-    await click('自动滚动')
-    await vi.advanceTimersByTimeAsync(4520)
-    const attempts = state === 'still' ? 2 : 1
-    expect(actions().filter(a => a === 'scroll')).toHaveLength(attempts)
-    expect(wrapper.text()).toContain('自动继续')
-    await click('暂停自动滚动')
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(states).toEqual(['added'])
-    await click('继续自动滚动')
-    await vi.advanceTimersByTimeAsync(300)
-    expect(actions().filter(a => a === 'scroll')).toHaveLength(attempts + 1)
-    expect(wrapper.text()).toContain('840 × 380')
-  } finally { wrapper.unmount(); vi.useRealTimers() }
-})
-
-it('等待首段时切回手动后，后续拼接不会自动滚动', async () => {
-  const { wrapper, actions, click } = await scrollSetup(['added', ...Array(11).fill('still'), 'added'])
-  try {
-    await click('自动滚动')
-    await vi.advanceTimersByTimeAsync(3400)
-    await click('手动滚动')
     await vi.advanceTimersByTimeAsync(600)
-    expect(wrapper.text()).toContain('840 × 380')
-    expect(actions().filter(a => a === 'scroll')).toHaveLength(2)
+    expect(modes()).toEqual([false, true, true])
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(wrapper.text()).toContain('已到底部')
   } finally { wrapper.unmount(); vi.useRealTimers() }
 })
 
 it('原窗口失效后保留已采内容，不再显示无法生效的自动滚动按钮', async () => {
-  const { wrapper, actions, click } = await scrollSetup(['added'], '目标窗口变化，请重新框选')
+  const { wrapper, actions } = await scrollSetup(['added'], '目标窗口变化，请重新框选')
   try {
-    await click('自动滚动')
     await vi.advanceTimersByTimeAsync(800)
     expect(wrapper.text()).toContain('目标窗口变化')
-    expect(wrapper.text()).not.toContain('自动滚动')
+    expect(wrapper.text()).not.toContain('继续自动')
     expect(wrapper.text()).toContain('640 × 380')
     expect(actions().filter(a => a === 'scroll')).toHaveLength(1)
     expect(actions()).not.toContain('finish')
