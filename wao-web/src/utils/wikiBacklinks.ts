@@ -174,10 +174,12 @@ export function extractWaoLinksFromDoc(doc: Doc): ParsedWaoLink[] {
   if (!rawDoc) return []
   const rawContent = unwrap(rawDoc.content)
   const rawMarkdown = typeof rawContent?.markdown === 'string' ? rawContent.markdown : ''
+  const markdownHasScheme = rawMarkdown.includes('wao://')
+  if (rawMarkdown.length > 0 && !markdownHasScheme) return []
+
   const rawDocument = unwrap(rawContent?.document)
   const rawBlocks = unwrap(rawDoc.blocks)
 
-  const markdownHasScheme = rawMarkdown.includes('wao://')
   if (!rawDocument && !markdownHasScheme) {
     if (!rawBlocks?.length || !valueContainsWaoScheme(rawBlocks)) return []
   }
@@ -230,62 +232,97 @@ function fallbackDocTitle(doc: Doc, isNote: boolean): string {
 interface CachedDocExtraction {
   rev: number | undefined
   updated: string | undefined
-  title: string | undefined
-  kbId: string | undefined
-  contentRef: Doc['content'] | undefined
+  markdownLen: number
   markdown: string | undefined
-  documentRef: RichDocNode | null | undefined
   documentChildCount: number
-  blocksRef: Doc['blocks'] | undefined
   blocksLen: number
+  documentRef: RichDocNode | null | undefined
+  blocksRef: Doc['blocks'] | undefined
   links: readonly ParsedWaoLink[]
 }
 
-const docExtractionCache = new WeakMap<Doc, CachedDocExtraction>()
+const MAX_DOC_EXTRACTION_CACHE = 4000
+const docExtractionCache = new Map<string, CachedDocExtraction>()
 
 function getCachedDocLinks(rawDoc: Doc): readonly ParsedWaoLink[] {
   const rawContent = unwrap(rawDoc.content)
+  const markdown = typeof rawContent?.markdown === 'string' ? rawContent.markdown : undefined
+  if (markdown !== undefined && markdown.length > 0 && !markdown.includes('wao://')) {
+    if (rawDoc.id && docExtractionCache.has(rawDoc.id)) docExtractionCache.delete(rawDoc.id)
+    return EMPTY_PARSED_LINKS
+  }
+
+  const markdownLen = markdown?.length ?? 0
+  const hasVersion = rawDoc.rev !== undefined || rawDoc.updated !== undefined
+  if (rawDoc.id && hasVersion) {
+    const cached = docExtractionCache.get(rawDoc.id)
+    if (
+      cached &&
+      cached.rev === rawDoc.rev &&
+      cached.updated === rawDoc.updated &&
+      cached.markdownLen === markdownLen &&
+      cached.markdown === markdown
+    ) {
+      docExtractionCache.delete(rawDoc.id)
+      docExtractionCache.set(rawDoc.id, cached)
+      return cached.links
+    }
+  }
+
   const rawDocument = unwrap(rawContent?.document)
   const rawBlocks = unwrap(rawDoc.blocks)
-  const markdown = typeof rawContent?.markdown === 'string' ? rawContent.markdown : undefined
   const documentChildCount = Array.isArray(unwrap(rawDocument?.content))
     ? unwrap(rawDocument!.content)!.length
     : 0
   const blocksLen = Array.isArray(rawBlocks) ? rawBlocks.length : 0
 
-  const cached = docExtractionCache.get(rawDoc)
-  if (
-    cached &&
-    cached.rev === rawDoc.rev &&
-    cached.updated === rawDoc.updated &&
-    cached.title === rawDoc.title &&
-    cached.kbId === rawDoc.kbId &&
-    cached.contentRef === rawContent &&
-    cached.markdown === markdown &&
-    cached.documentRef === rawDocument &&
-    cached.documentChildCount === documentChildCount &&
-    cached.blocksRef === rawBlocks &&
-    cached.blocksLen === blocksLen
-  ) {
-    return cached.links
+  if (rawDoc.id && !hasVersion) {
+    const cached = docExtractionCache.get(rawDoc.id)
+    if (
+      cached &&
+      cached.rev === rawDoc.rev &&
+      cached.updated === rawDoc.updated &&
+      cached.markdownLen === markdownLen &&
+      cached.markdown === markdown &&
+      cached.documentRef === rawDocument &&
+      cached.documentChildCount === documentChildCount &&
+      cached.blocksRef === rawBlocks &&
+      cached.blocksLen === blocksLen
+    ) {
+      docExtractionCache.delete(rawDoc.id)
+      docExtractionCache.set(rawDoc.id, cached)
+      return cached.links
+    }
   }
 
   const extracted = extractWaoLinksFromDoc(rawDoc)
   const links = extracted.length ? extracted : EMPTY_PARSED_LINKS
-  docExtractionCache.set(rawDoc, {
-    rev: rawDoc.rev,
-    updated: rawDoc.updated,
-    title: rawDoc.title,
-    kbId: rawDoc.kbId,
-    contentRef: rawContent,
-    markdown,
-    documentRef: rawDocument,
-    documentChildCount,
-    blocksRef: rawBlocks,
-    blocksLen,
-    links,
-  })
+  if (rawDoc.id) {
+    if (docExtractionCache.has(rawDoc.id)) docExtractionCache.delete(rawDoc.id)
+    else if (docExtractionCache.size >= MAX_DOC_EXTRACTION_CACHE) {
+      const oldestKey = docExtractionCache.keys().next().value
+      if (oldestKey !== undefined) docExtractionCache.delete(oldestKey)
+    }
+    docExtractionCache.set(rawDoc.id, {
+      rev: rawDoc.rev,
+      updated: rawDoc.updated,
+      markdownLen,
+      markdown,
+      documentChildCount,
+      blocksLen,
+      documentRef: rawDocument,
+      blocksRef: rawBlocks,
+      links,
+    })
+  }
   return links
+}
+
+/** 获取带 doc.id 缓存的 wao:// 引用列表，供知识图谱与反向链接索引复用。 */
+export function getCachedWaoLinksFromDoc(doc: Doc): readonly ParsedWaoLink[] {
+  const rawDoc = unwrap(doc)
+  if (!rawDoc) return EMPTY_PARSED_LINKS
+  return getCachedDocLinks(rawDoc)
 }
 
 /**

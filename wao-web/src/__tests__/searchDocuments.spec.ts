@@ -119,7 +119,7 @@ it('大索引在批次之间让出主线程，换账号会取消剩余解析并�
   session.account = { accountId: 'b', member: { id: 'b' } } as never
   vi.mocked(fetchSearchDocuments).mockResolvedValueOnce([])
   await cache.load()
-  await vi.runAllTimersAsync()
+  await vi.advanceTimersByTimeAsync(100)
   await old
   expect(cache.documents).toEqual([])
   expect(cache.state).toBe('loaded')

@@ -17,6 +17,7 @@ const noticeVisible = ref(false)
 const taskNotice = ref<{ id: string; label: string; status: string } | null>(null)
 let taskNoticeTimer: ReturnType<typeof setTimeout> | undefined
 let tasksReadAt = 0
+let chatCursor: string | undefined
 let disposed = false
 let pointerStart: { x: number; y: number } | null = null
 let dragged = false
@@ -78,14 +79,38 @@ const poller = createVisibilityPoller(
       const memberChanged = session.userId !== account.member.id
       if (memberChanged) {
         tasksReadAt = 0
+        chatCursor = undefined
         ui.chatUnreadCount = 0
         ui.chatLatestUnread = null
         clearTaskNotice()
       }
       session.accept(account)
       if (memberChanged) resize(noticeVisible.value)
-      const messages = await fetchSharedChatMessages()
+      let messages
+      if (chatCursor) {
+        try {
+          messages = await fetchSharedChatMessages(chatCursor)
+        } catch (cursorError) {
+          const cursorStatus = cursorError as { status?: number; response?: { status?: number } }
+          if (cursorStatus.status === 400 || cursorStatus.response?.status === 400) {
+            chatCursor = undefined
+            messages = await fetchSharedChatMessages()
+          } else {
+            throw cursorError
+          }
+        }
+      } else {
+        messages = await fetchSharedChatMessages()
+      }
       if (disposed || session.userId !== account.member.id) return
+      const firstUnreadIdx = messages.findIndex((message) => !message.read)
+      if (firstUnreadIdx === -1) {
+        const lastId = messages[messages.length - 1]?.id
+        if (lastId) chatCursor = lastId
+      } else if (firstUnreadIdx > 0) {
+        const prevReadId = messages[firstUnreadIdx - 1]?.id
+        if (prevReadId) chatCursor = prevReadId
+      }
       const unread = messages.filter((message) => !message.read)
       ui.chatUnreadCount = unread.length
       ui.chatLatestUnread = unread[unread.length - 1] ?? null
@@ -108,6 +133,7 @@ const poller = createVisibilityPoller(
     } catch (error) {
       if (disposed) return
       tasksReadAt = 0
+      chatCursor = undefined
       clearTaskNotice()
       const status = error as { status?: number; response?: { status?: number } }
       if (status.status === 401 || status.response?.status === 401) {
@@ -119,6 +145,9 @@ const poller = createVisibilityPoller(
     }
   },
   () => 10_000,
+  document,
+  () => false,
+  () => null,
 )
 onMounted(() => {
   document.documentElement.classList.add('desktop-pet-surface')

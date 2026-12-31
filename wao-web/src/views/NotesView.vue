@@ -251,14 +251,23 @@ let workflowTimer: ReturnType<typeof setTimeout> | undefined
 let workflowRequestMember: string | null = null
 let workflowReloadPending = false
 let workflowDisposed = false
+let workflowWindowBlurred = false
 let workflowGeneration = 0
 let workflowSnapshotLoaded = false
 function onWorkflowVisibility() {
   if (workflowTimer) clearTimeout(workflowTimer)
+  if (!document.hidden && !workflowWindowBlurred) void loadServerWorkflows()
+}
+function onWorkflowBlur() {
+  workflowWindowBlurred = true
+  if (workflowTimer) { clearTimeout(workflowTimer); workflowTimer = undefined }
+}
+function onWorkflowFocus() {
+  workflowWindowBlurred = false
   if (!document.hidden) void loadServerWorkflows()
 }
 async function loadServerWorkflows() {
-  if (workflowDisposed || document.hidden) return
+  if (workflowDisposed || document.hidden || workflowWindowBlurred) return
   if (workflowTimer) clearTimeout(workflowTimer)
   if (!session.currentUser.id) { serverWorkflows.value = {}; return }
   const memberId = session.currentUser.id
@@ -296,7 +305,7 @@ async function loadServerWorkflows() {
       const active = Object.values(serverWorkflows.value).some(value => [value.title, value.image, value.polish, value.tags, value.thinking].some(state => state === 'PENDING' || state === 'RUNNING'))
       const delay = workflowReloadPending ? 0 : failed || active ? 20_000 : 120_000
       workflowReloadPending = false
-      if (!workflowDisposed && !document.hidden && memberId === session.currentUser.id) workflowTimer = setTimeout(() => void loadServerWorkflows(), delay)
+      if (!workflowDisposed && !document.hidden && !workflowWindowBlurred && memberId === session.currentUser.id) workflowTimer = setTimeout(() => void loadServerWorkflows(), delay)
     }
   }
 }
@@ -1590,8 +1599,8 @@ onMounted(() => {
   syncLoadMoreObserver()
 })
 watch([loadMoreButton, limit], () => void nextTick(syncLoadMoreObserver))
-onMounted(() => { void initializeNoteWorkflow(session.currentUser.id); void loadServerWorkflows(); document.addEventListener('visibilitychange', onWorkflowVisibility); window.addEventListener('pointerdown', onOutsideReaderMore); window.addEventListener('keydown', onReaderKeydown) })
-onBeforeUnmount(() => { workflowDisposed = true; workflowGeneration++; pinsRequest++; document.removeEventListener('visibilitychange', onWorkflowVisibility) })
+onMounted(() => { void initializeNoteWorkflow(session.currentUser.id); void loadServerWorkflows(); document.addEventListener('visibilitychange', onWorkflowVisibility); window.addEventListener('blur', onWorkflowBlur); window.addEventListener('focus', onWorkflowFocus); window.addEventListener('pointerdown', onOutsideReaderMore); window.addEventListener('keydown', onReaderKeydown) })
+onBeforeUnmount(() => { workflowDisposed = true; workflowGeneration++; pinsRequest++; document.removeEventListener('visibilitychange', onWorkflowVisibility); window.removeEventListener('blur', onWorkflowBlur); window.removeEventListener('focus', onWorkflowFocus) })
 onBeforeUnmount(() => { if (reading.value) restoreReaderBackground(); clearCardClickTimer(); notePreviewResizeObserver?.disconnect(); notesListResizeObserver?.disconnect(); loadMoreObserver?.disconnect(); if (previewFrame) cancelAnimationFrame(previewFrame); window.removeEventListener('resize', updateMasonryColumnCount); window.removeEventListener('resize', measureAllNotePreviews); window.removeEventListener('resize', onReaderResize); window.removeEventListener('resize', positionDeleteConfirmation); document.removeEventListener('scroll', positionDeleteConfirmation, true); window.removeEventListener('pointerdown', onOutsideDeleteConfirmation); window.removeEventListener('keydown', onDeleteConfirmationKeydown); if (workflowTimer) { clearTimeout(workflowTimer); workflowTimer = undefined } window.removeEventListener('pointerdown', onOutsideReaderMore); window.removeEventListener('keydown', onReaderKeydown); window.removeEventListener('scroll', onNotesScroll) })
 watch(() => session.currentUser.id, memberId => {
   workflowSnapshotLoaded = false
