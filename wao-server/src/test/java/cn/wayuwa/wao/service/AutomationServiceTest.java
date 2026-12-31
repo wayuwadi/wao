@@ -4,29 +4,43 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.domain.AutomationJobEntity;
+import cn.wayuwa.wao.domain.AutomationRunEntity;
 import cn.wayuwa.wao.dto.AutomationJobDto;
 import cn.wayuwa.wao.dto.CreateJobRequest;
 import cn.wayuwa.wao.dto.MemberDto;
 import cn.wayuwa.wao.mapper.AutomationJobMapper;
 import cn.wayuwa.wao.mapper.AutomationRunMapper;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class AutomationServiceTest {
+
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, AutomationJobEntity.class);
+        TableInfoHelper.initTableInfo(assistant, AutomationRunEntity.class);
+    }
 
     private final AutomationJobMapper jobMapper = mock(AutomationJobMapper.class);
     private final AutomationRunMapper runMapper = mock(AutomationRunMapper.class);
@@ -290,5 +304,146 @@ class AutomationServiceTest {
     void getJobThrowsWhenMissing() {
         when(jobMapper.selectById("nope")).thenReturn(null);
         assertThatThrownBy(() -> service.getJob("nope")).isInstanceOf(NotFoundException.class);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listJobsProjectsMinimalColumnsAndEarlyReturnsWhenNoVisibleJobs() {
+        AutomationJobEntity archived = job("正常");
+        archived.setId(ConversationDailyArchiveService.JOB_ID);
+        when(jobMapper.selectList(any())).thenReturn(List.of(archived));
+
+        List<AutomationJobDto> result = service.listJobs();
+
+        assertThat(result).isEmpty();
+        verifyNoInteractions(runMapper, memberService);
+
+        ArgumentCaptor<LambdaQueryWrapper<AutomationJobEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(jobMapper).selectList(captor.capture());
+        String sqlSelect = captor.getValue().getSqlSelect();
+        assertThat(sqlSelect).contains("id", "name", "icon", "schedule_label", "status",
+                "last_run_label", "description", "source", "target", "steps_json",
+                "cron_expr", "next_fire_at", "handler");
+        assertThat(sqlSelect).doesNotContain("ord");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listJobsChunksOver500VisibleJobIdsAndProjectsMinimalRunColumns() {
+        List<AutomationJobEntity> jobs = new java.util.ArrayList<>(IntStream.range(0, 505)
+                .mapToObj(i -> {
+                    AutomationJobEntity e = job("正常");
+                    e.setId("j-" + i);
+                    e.setName("任务-" + i);
+                    return e;
+                })
+                .toList());
+        AutomationJobEntity archived = job("正常");
+        archived.setId(ConversationDailyArchiveService.JOB_ID);
+        jobs.add(archived);
+
+        AutomationRunEntity r0 = new AutomationRunEntity();
+        r0.setId("r-0");
+        r0.setJobId("j-0");
+        r0.setResult("成功");
+        r0.setRunTimeLabel("2026-12-31 09:00");
+        AutomationRunEntity r504 = new AutomationRunEntity();
+        r504.setId("r-504");
+        r504.setJobId("j-504");
+        r504.setResult("成功");
+        r504.setRunTimeLabel("2026-12-31 09:05");
+
+        when(jobMapper.selectList(any())).thenReturn(jobs);
+        when(runMapper.selectList(any())).thenReturn(List.of(r0), List.of(r504));
+
+        List<AutomationJobDto> result = service.listJobs();
+
+        assertThat(result).hasSize(505);
+        assertThat(result).noneMatch(dto -> ConversationDailyArchiveService.JOB_ID.equals(dto.id()));
+        assertThat(result.get(0).runs()).extracting(run -> run.id()).containsExactly("r-0");
+        assertThat(result.get(504).runs()).extracting(run -> run.id()).containsExactly("r-504");
+
+        ArgumentCaptor<LambdaQueryWrapper<AutomationRunEntity>> runCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(runMapper, times(2)).selectList(runCaptor.capture());
+        for (LambdaQueryWrapper<AutomationRunEntity> wrapper : runCaptor.getAllValues()) {
+            String sqlSelect = wrapper.getSqlSelect();
+            assertThat(sqlSelect).contains("id", "job_id", "run_time_label", "run_at",
+                    "result", "ai_run_id", "executor_id", "duration_ms");
+            assertThat(sqlSelect).doesNotContain("ord");
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void getJobProjectsMinimalRunColumnsAndKeepsFullJobDetail() {
+        AutomationJobEntity e = job("正常");
+        AutomationRunEntity run = new AutomationRunEntity();
+        run.setId("r1");
+        run.setResult("成功");
+        run.setRunTimeLabel("2026-12-31 08:00");
+        when(jobMapper.selectById("j1")).thenReturn(e);
+        when(runMapper.selectList(any())).thenReturn(List.of(run));
+
+        AutomationJobDto dto = service.getJob("j1");
+
+        assertThat(dto.id()).isEqualTo("j1");
+        assertThat(dto.steps()).containsExactly("步骤一", "步骤二");
+        assertThat(dto.runs()).hasSize(1);
+        verify(jobMapper).selectById("j1");
+
+        ArgumentCaptor<LambdaQueryWrapper<AutomationRunEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(runMapper).selectList(captor.capture());
+        String sqlSelect = captor.getValue().getSqlSelect();
+        assertThat(sqlSelect).contains("id", "run_time_label", "run_at", "result",
+                "ai_run_id", "executor_id", "duration_ms");
+        assertThat(sqlSelect).doesNotContain("job_id", "ord");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void dueJobsProjectsMinimalSchedulerColumnsSkippingStepsJsonLob() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 31, 12, 0);
+        AutomationJobEntity due = job("正常");
+        due.setCronExpr("0 0 12 * * *");
+        due.setNextFireAt(now);
+        when(jobMapper.selectList(any())).thenReturn(List.of(due));
+
+        List<AutomationJobEntity> result = service.dueJobs(now);
+
+        assertThat(result).containsExactly(due);
+        ArgumentCaptor<LambdaQueryWrapper<AutomationJobEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(jobMapper).selectList(captor.capture());
+        String sqlSelect = captor.getValue().getSqlSelect();
+        assertThat(sqlSelect).contains("id", "name", "description", "cron_expr", "next_fire_at", "handler");
+        assertThat(sqlSelect).doesNotContain("steps_json", "icon", "schedule_label",
+                "status", "last_run_label", "source", "target", "ord");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void recordRunProjectsOnlyIdAndOrdWhenShiftingExistingRuns() {
+        AutomationJobEntity e = job("正常");
+        e.setHandler("demo");
+        AutomationRunEntity oldRun = new AutomationRunEntity();
+        oldRun.setId("r-old");
+        oldRun.setOrd(0);
+        when(jobMapper.selectById("j1")).thenReturn(e);
+        when(runMapper.selectList(any())).thenReturn(List.of(oldRun), List.of());
+        AutomationService withHandler = new AutomationService(jobMapper, runMapper, new ObjectMapper(),
+                List.of(handler("demo", () -> "成功")), mock(MemberService.class));
+
+        withHandler.runJob("j1", "wg");
+
+        assertThat(oldRun.getOrd()).isEqualTo(1);
+        verify(runMapper).updateById(oldRun);
+
+        ArgumentCaptor<LambdaQueryWrapper<AutomationRunEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(runMapper, times(2)).selectList(captor.capture());
+        assertThat(captor.getAllValues().get(0).getSqlSelect()).isEqualTo("id,ord");
     }
 }
