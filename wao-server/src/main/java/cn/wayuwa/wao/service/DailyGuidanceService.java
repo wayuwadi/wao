@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -32,6 +33,7 @@ import org.springframework.util.StringUtils;
 public class DailyGuidanceService {
 
     static final String PREFERENCE_KEY = "growth-coach-v1";
+    static final int PROJECT_ID_CHUNK_SIZE = 500;
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final int ACTIVE_TASK_LIMIT = 8;
     private static final int COMPLETED_TASK_LIMIT = 6;
@@ -87,7 +89,9 @@ public class DailyGuidanceService {
      * @return 本轮成员总数、已缓存数、成功生成数与失败数
      */
     public WarmupResult prepareMissingForAllMembers() {
-        List<String> memberIds = memberMapper.selectList(null).stream()
+        List<String> memberIds = memberMapper.selectList(new LambdaQueryWrapper<MemberEntity>()
+                        .select(MemberEntity::getId))
+                .stream()
                 .map(MemberEntity::getId)
                 .filter(StringUtils::hasText)
                 .distinct()
@@ -154,6 +158,8 @@ public class DailyGuidanceService {
 
     private String context(String memberId, LocalDate today, List<String> dailyFocus) {
         List<TaskEntity> activeOwned = taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
+                .select(TaskEntity::getTitle, TaskEntity::getStatus, TaskEntity::getDueDate,
+                        TaskEntity::getProjectId, TaskEntity::getDescription)
                 .eq(TaskEntity::getOwnerId, memberId)
                 .and(query -> query.ne(TaskEntity::getStatus, TaskService.DONE)
                         .or().isNull(TaskEntity::getStatus))
@@ -167,6 +173,8 @@ public class DailyGuidanceService {
         LocalDateTime completedAfter = today.minusDays(COMPLETED_LOOKBACK_DAYS)
                 .atStartOfDay();
         List<TaskEntity> recentlyCompleted = taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
+                .select(TaskEntity::getTitle, TaskEntity::getStatus, TaskEntity::getCompletedAt,
+                        TaskEntity::getProjectId, TaskEntity::getDescription)
                 .eq(TaskEntity::getOwnerId, memberId)
                 .eq(TaskEntity::getStatus, TaskService.DONE)
                 .ge(TaskEntity::getCompletedAt, completedAfter)
@@ -181,10 +189,7 @@ public class DailyGuidanceService {
         Set<String> projectIds = new LinkedHashSet<>();
         activeTasks.stream().map(TaskEntity::getProjectId).filter(StringUtils::hasText).forEach(projectIds::add);
         completedTasks.stream().map(TaskEntity::getProjectId).filter(StringUtils::hasText).forEach(projectIds::add);
-        Map<String, ProjectEntity> projects = new LinkedHashMap<>();
-        if (!projectIds.isEmpty()) {
-            projectMapper.selectBatchIds(projectIds).forEach(project -> projects.put(project.getId(), project));
-        }
+        Map<String, ProjectEntity> projects = loadProjectsByIds(projectIds);
 
         List<String> lines = new ArrayList<>();
         lines.add("<current_member_context>");
@@ -206,6 +211,30 @@ public class DailyGuidanceService {
         }
         lines.add("</current_member_context>");
         return String.join("\n", lines);
+    }
+
+    Map<String, ProjectEntity> loadProjectsByIds(Collection<String> projectIds) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> distinctIds = projectIds.stream()
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        if (distinctIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, ProjectEntity> projects = new LinkedHashMap<>(distinctIds.size());
+        for (int start = 0; start < distinctIds.size(); start += PROJECT_ID_CHUNK_SIZE) {
+            List<String> chunk = distinctIds.subList(start, Math.min(start + PROJECT_ID_CHUNK_SIZE, distinctIds.size()));
+            List<ProjectEntity> batch = projectMapper.selectList(new LambdaQueryWrapper<ProjectEntity>()
+                    .select(ProjectEntity::getId, ProjectEntity::getName)
+                    .in(ProjectEntity::getId, chunk));
+            if (batch != null) {
+                batch.forEach(project -> projects.put(project.getId(), project));
+            }
+        }
+        return projects;
     }
 
     private List<String> dailyFocus(String memberId, LocalDate date) {

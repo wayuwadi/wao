@@ -20,6 +20,7 @@ import cn.wayuwa.wao.dto.ProjectDetail;
 import cn.wayuwa.wao.dto.ProjectDto;
 import cn.wayuwa.wao.dto.TaskGroupDto;
 import cn.wayuwa.wao.mapper.ProjectMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -63,7 +64,7 @@ public class ProjectService {
      * @return 可见项目列表
      */
     public List<ProjectDto> list(String memberId) {
-        List<ProjectEntity> visible = projectMapper.selectList(null).stream()
+        List<ProjectEntity> visible = projectMapper.selectList(listProjectionQuery()).stream()
                 .filter(e -> visibleTo(e, memberId)).toList();
         var acts = activities.forProjects(visible);
         return visible.stream().map(e -> toDto(e, acts.get(e.getId()))).toList();
@@ -76,7 +77,7 @@ public class ProjectService {
 
     /** 列出可见项目的轻量信息（跳过 ProjectActivityService 任务 detail_json 全扫），供 MacSync.fingerprints() 使用。 */
     public List<ProjectDto> listLightweight(String memberId) {
-        return projectMapper.selectList(null).stream()
+        return projectMapper.selectList(listProjectionQuery()).stream()
                 .filter(e -> visibleTo(e, memberId))
                 .map(e -> toDto(e, List.of()))
                 .toList();
@@ -89,7 +90,7 @@ public class ProjectService {
      * 成员、项目任务与关联文档水印。
      */
     public String listEtag(String memberId) {
-        List<ProjectEntity> visible = projectMapper.selectList(null).stream()
+        List<ProjectEntity> visible = projectMapper.selectList(listProjectionQuery()).stream()
                 .filter(e -> visibleTo(e, memberId))
                 .sorted(java.util.Comparator.comparing(ProjectEntity::getId,
                         java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
@@ -121,6 +122,24 @@ public class ProjectService {
         } catch (java.security.NoSuchAlgorithmException ex) {
             throw new IllegalStateException("SHA-256 unavailable", ex);
         }
+    }
+
+    private static LambdaQueryWrapper<ProjectEntity> listProjectionQuery() {
+        return new LambdaQueryWrapper<ProjectEntity>().select(
+                ProjectEntity::getId,
+                ProjectEntity::getName,
+                ProjectEntity::getArea,
+                ProjectEntity::getStatus,
+                ProjectEntity::getHealth,
+                ProjectEntity::getProgress,
+                ProjectEntity::getOwnerId,
+                ProjectEntity::getStartDate,
+                ProjectEntity::getDueDate,
+                ProjectEntity::getVisibility,
+                ProjectEntity::getUpdatedLabel,
+                ProjectEntity::getGoal,
+                ProjectEntity::getDetailJson,
+                ProjectEntity::getNotifyEnabled);
     }
 
     private static void feed(java.security.MessageDigest md, String value) {
