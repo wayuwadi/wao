@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { searchWords, updateWord, type Word, type Language } from '@/api/lookup'
 import { invalidateWordbook, wordbookCache } from '@/composables/wordbookCache'
-import { readLookupOptions } from '@/composables/lookupPreferences'
 import { parseLookupDefinition, shortEnglish, type LookupInput } from '@/composables/lookup'
 import { stripLookupMarkdown } from '@/utils/lookupMarkdown'
 import { isSameLookupWord } from '@/utils/lookupTokens'
@@ -55,17 +54,6 @@ const dueReviewCount = computed(() => {
   return buildReviewQueue(pool, readVocabReviewStore(owner.value), { mode: 'due' }).dueCount
 })
 const reviewWords = computed(() => (reviewPool.value.length ? reviewPool.value : rows.value))
-const options = ref(readLookupOptions(owner.value))
-const collectHint = computed(() => {
-  const { words, phrases } = options.value
-  return words && phrases
-    ? '自动收录英文单词和短语'
-    : words
-      ? '自动收录英文单词'
-      : phrases
-        ? '自动收录英文短语'
-        : '手动收录'
-})
 const pageKey = computed(() =>
   JSON.stringify([search.value.trim(), state.value, sort.value, page.value]),
 )
@@ -139,7 +127,6 @@ function query() {
 }
 async function refresh() {
   clearTimeout(timer)
-  options.value = readLookupOptions(owner.value)
   if (!owner.value) {
     loading.value = false
     return
@@ -337,6 +324,28 @@ function onLocateEvent(event: Event) {
 function focusLookupInput() {
   editor.value?.focus()
 }
+function isEditableTarget(targetEl: EventTarget | null): boolean {
+  const el = targetEl instanceof HTMLElement ? targetEl : document.activeElement
+  if (!(el instanceof HTMLElement)) return false
+  if (el.isContentEditable) return true
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+}
+function onSlashFocusKeydown(event: KeyboardEvent) {
+  if (
+    event.key !== '/' ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.isComposing ||
+    reviewOpen.value
+  ) {
+    return
+  }
+  if (isEditableTarget(event.target)) return
+  event.preventDefault()
+  focusLookupInput()
+}
 watch(
   () => route?.query?.q,
   () => {
@@ -355,6 +364,7 @@ onMounted(() => {
   window.addEventListener('wao-wordbook-change', changed)
   window.addEventListener('wao-lookup-focus-input', focusLookupInput)
   window.addEventListener('wao-lookup-locate', onLocateEvent)
+  window.addEventListener('keydown', onSlashFocusKeydown)
 })
 onActivated(() => {
   consumeRouteQuery()
@@ -368,6 +378,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('wao-wordbook-change', changed)
   window.removeEventListener('wao-lookup-focus-input', focusLookupInput)
   window.removeEventListener('wao-lookup-locate', onLocateEvent)
+  window.removeEventListener('keydown', onSlashFocusKeydown)
 })
 </script>
 <template>
@@ -375,33 +386,32 @@ onBeforeUnmount(() => {
     <div class="content">
       <header class="page-head" data-tauri-drag-region="deep">
         <h1>查词</h1>
-        <span class="hint"
-          ><i class="ri-bookmark-3-line" aria-hidden="true" />AI 翻译 · {{ collectHint }}</span
-        >
-        <button
-          type="button"
-          class="flashcard-trigger"
-          :class="{ 'is-active': reviewOpen }"
-          :aria-pressed="reviewOpen"
-          aria-label="开启闪卡复习"
-          @click="toggleFlashcardReview"
-        >
-          <i class="ri-stack-line" aria-hidden="true" />
-          <span>闪卡复习</span>
-          <span
-            v-if="dueReviewCount > 0"
-            class="flashcard-badge"
-            :aria-label="`待复习 ${dueReviewCount} 词`"
-            >{{ dueReviewCount }}</span
+        <div class="page-head-actions">
+          <button
+            type="button"
+            class="flashcard-trigger"
+            :class="{ 'is-active': reviewOpen }"
+            :aria-pressed="reviewOpen"
+            aria-label="开启闪卡复习"
+            @click="toggleFlashcardReview"
           >
-        </button>
-        <WaoButton
-          variant="ghost"
-          aria-label="查词与翻译设置"
-          @click="$router.push('/settings?tab=lookup')"
-        >
-          <i class="ri-settings-3-line" aria-hidden="true" />设置
-        </WaoButton>
+            <i class="ri-stack-line" aria-hidden="true" />
+            <span>闪卡复习</span>
+            <span
+              v-if="dueReviewCount > 0"
+              class="flashcard-badge"
+              :aria-label="`待复习 ${dueReviewCount} 词`"
+              >{{ dueReviewCount }}</span
+            >
+          </button>
+          <WaoButton
+            variant="ghost"
+            aria-label="查词与翻译设置"
+            @click="$router.push('/settings?tab=lookup')"
+          >
+            <i class="ri-settings-3-line" aria-hidden="true" />设置
+          </WaoButton>
+        </div>
       </header>
       <LookupFlashcardReview
         v-if="reviewOpen"
@@ -480,7 +490,6 @@ onBeforeUnmount(() => {
       <section class="book" aria-labelledby="wordbook-title">
         <header class="book-head">
           <h2 id="wordbook-title"><i class="ri-book-open-line" aria-hidden="true" />我的单词本</h2>
-          <span class="privacy"><i class="ri-lock-2-line" aria-hidden="true" />仅自己可见</span>
           <WaoButton
             variant="ghost"
             class="refresh"
@@ -513,6 +522,16 @@ onBeforeUnmount(() => {
                 aria-label="搜索单词或释义"
                 placeholder="搜索单词或释义"
               />
+              <button
+                v-if="search"
+                type="button"
+                class="search-clear"
+                aria-label="清空搜索"
+                title="清空搜索"
+                @click="search = ''"
+              >
+                <i class="ri-close-line" aria-hidden="true" />
+              </button>
             </label>
             <label class="choice sort">
               <i class="ri-sort-desc" aria-hidden="true" />
@@ -536,14 +555,13 @@ onBeforeUnmount(() => {
             :icon="filtered ? 'ri-search-line' : 'ri-book-open-line'"
             :title="filtered ? '没有匹配的词条' : '还没有收录单词'"
             :description="
-              filtered
-                ? '试试其他关键词或学习状态'
-                : '在上方查词，或在消息和文档里选中英文后点击「查词」。'
+              filtered ? '换个关键词或学习状态试试。' : '在上方输入词句查询后，会自动收录到这里。'
             "
           >
-            <template v-if="filtered" #actions
-              ><WaoButton variant="ghost" @click="resetFilters">清除筛选</WaoButton></template
-            >
+            <template #actions>
+              <WaoButton v-if="filtered" variant="ghost" @click="resetFilters">清除筛选</WaoButton>
+              <WaoButton v-else variant="ghost" @click="focusLookupInput">开始查词</WaoButton>
+            </template>
           </WaoEmptyState>
           <article
             v-for="{ word, ipa, part, meaning, explain, example } in entries"
@@ -673,7 +691,7 @@ h2 {
 }
 h2 i {
   font-size: 1.15em;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
 }
 i {
   font-size: var(--wao-font-reading);
@@ -681,6 +699,7 @@ i {
   flex: none;
 }
 .page-head,
+.page-head-actions,
 .book-head,
 .query-actions,
 .choice,
@@ -692,19 +711,18 @@ i {
 .metadata,
 .pages,
 h2,
-.hint,
-.privacy,
 .failure {
   display: flex;
   align-items: center;
 }
 .page-head {
   justify-content: space-between;
-  gap: 6px 16px;
+  gap: 8px 16px;
   flex-wrap: wrap;
   margin-bottom: 16px;
 }
-.hint {
+.page-head-actions {
+  gap: 8px;
   margin-left: auto;
 }
 .flashcard-trigger {
@@ -713,12 +731,12 @@ h2,
   gap: 6px;
   min-height: 34px;
   padding: 4px 12px;
-  border-radius: var(--wao-radius-pill);
-  border: 1px solid var(--wao-primary-line);
-  background: var(--wao-primary-tint);
-  color: var(--wao-primary-text);
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-help);
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
   transition:
     background-color 0.14s ease,
@@ -727,19 +745,21 @@ h2,
 }
 .flashcard-trigger:hover,
 .flashcard-trigger:focus-visible {
-  background: var(--wao-primary-soft);
-  border-color: var(--wao-primary);
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
   outline: none;
 }
 .flashcard-trigger.is-active {
-  background: var(--wao-primary-soft);
-  border-color: var(--wao-primary);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-sub-2);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
+  font-weight: 600;
 }
 .flashcard-trigger.is-active:hover,
 .flashcard-trigger.is-active:focus-visible {
-  background: var(--wao-primary-soft-2);
-  border-color: var(--wao-primary);
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
 }
 .flashcard-badge {
   display: inline-flex;
@@ -749,29 +769,24 @@ h2,
   height: 18px;
   padding: 0 5px;
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary);
-  color: var(--wao-on-primary);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text);
+  border: 1px solid var(--wao-line-control);
   font-size: var(--wao-font-caption);
-  font-weight: 700;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .flashcard-trigger.is-active .flashcard-badge {
   background: var(--wao-bg-card);
-  color: var(--wao-primary-text);
-  border: 1px solid var(--wao-primary-line);
+  color: var(--wao-text);
+  border-color: var(--wao-line-strong);
 }
-.hint,
-.privacy,
 .query-help,
 .metadata,
 .pages {
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
   gap: 5px;
-}
-.hint i,
-.privacy i {
-  font-size: var(--wao-font-body);
 }
 button {
   cursor: pointer;
@@ -887,9 +902,9 @@ input::placeholder {
   color: var(--wao-text);
 }
 .language {
-  background: var(--wao-primary-tint);
-  border-color: transparent;
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line-control);
+  color: var(--wao-text-2);
   font-weight: 500;
 }
 .choice:hover:not(:focus-within),
@@ -934,28 +949,34 @@ input::placeholder {
   margin-right: auto;
 }
 .states button {
-  min-height: 36px;
-  padding: 0 14px;
-  border-radius: var(--wao-radius-pill);
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: var(--wao-radius-control);
+  border: 1px solid transparent;
   position: relative;
+  font-size: var(--wao-font-help);
   font-weight: 500;
   color: var(--wao-text-3);
   white-space: nowrap;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
 }
 .states button:hover {
   background: var(--wao-bg-hover);
-  color: var(--wao-primary-text);
+  color: var(--wao-text);
 }
 .states button[aria-pressed='true'] {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-sub-2);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
   font-weight: 600;
 }
 .search {
   flex: 0 1 248px;
   min-width: 0;
-  padding: 0 10px;
+  padding: 0 8px 0 10px;
   gap: 7px;
   color: var(--wao-text-3);
 }
@@ -964,6 +985,22 @@ input::placeholder {
   color: var(--wao-text);
   outline: none;
   appearance: none;
+}
+.search-clear {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  padding: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-3);
+}
+.search-clear:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .entry {
   display: grid;
@@ -1032,8 +1069,9 @@ time::before {
 .part {
   display: inline-block;
   font-size: var(--wao-font-caption);
-  color: var(--wao-primary-text);
-  background: var(--wao-primary-tint);
+  color: var(--wao-text-2);
+  background: var(--wao-bg-sub-2);
+  border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-checkbox);
   padding: 0 6px;
   margin-right: 7px;
@@ -1064,12 +1102,12 @@ time::before {
 }
 .mastery {
   color: var(--wao-text-2);
-  border-color: var(--wao-line);
+  border-color: var(--wao-line-control);
 }
 .mastery[aria-pressed='true'] {
-  color: var(--wao-success-strong);
-  border-color: transparent;
-  background: var(--wao-success-bg);
+  color: var(--wao-text);
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-sub-2);
 }
 .icon-action {
   display: inline-grid;
@@ -1083,7 +1121,7 @@ time::before {
 .audio {
   width: 26px;
   height: 26px;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
 }
 .icon-action:hover:not(:disabled) {
   background: var(--wao-bg-hover);
@@ -1190,9 +1228,6 @@ time::before {
   }
   .book-head {
     gap: 8px;
-  }
-  .hint {
-    width: 100%;
   }
 }
 @container (max-width:380px) {
