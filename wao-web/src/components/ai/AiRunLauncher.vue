@@ -30,6 +30,10 @@ const defaultModeState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 const defaultModeError = ref('')
 const preferredRunnerId = ref('')
 let runnerRefreshTimer: ReturnType<typeof setInterval> | null = null
+let windowBlurred = false
+let lastRunnerRefreshAt = 0
+let unmounted = false
+const RUNNER_REFRESH_MS = 5_000
 const executionModeLabels: Record<ExecutionMode, string> = {
   direct: '直接执行', plan: 'Plan 模式', goal: '目标模式',
 }
@@ -125,7 +129,12 @@ watch(executionMode, () => {
   if (defaultModeState.value === 'saved') defaultModeState.value = 'idle'
 })
 
+function isLauncherActive() {
+  return (typeof document === 'undefined' || !document.hidden) && !windowBlurred
+}
+
 async function refreshRunners() {
+  lastRunnerRefreshAt = Date.now()
   try {
     runners.value = await fetchAiRunners()
   } catch {
@@ -133,7 +142,38 @@ async function refreshRunners() {
   }
 }
 
+function pollRunners() {
+  if (!isLauncherActive()) return
+  void refreshRunners()
+}
+
+function refreshRunnersOnResume() {
+  if (!isLauncherActive()) return
+  if (Date.now() - lastRunnerRefreshAt < RUNNER_REFRESH_MS) return
+  void refreshRunners()
+}
+
+function onWindowBlur() {
+  windowBlurred = true
+}
+
+function onWindowFocus() {
+  windowBlurred = false
+  refreshRunnersOnResume()
+}
+
+function onVisibilityChange() {
+  if (!document.hidden) refreshRunnersOnResume()
+}
+
 onMounted(async () => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
   try {
     const [nodes, config, managedAccounts, options] = await Promise.all([
       fetchAiRunners(), fetchAiProjectConfig(props.projectId), fetchAiAccounts(), fetchAiRunOptions(),
@@ -159,12 +199,24 @@ onMounted(async () => {
     // 读取失败时保留默认选择，用户仍然可以直接开跑。
   } finally {
     loading.value = false
-    runnerRefreshTimer = setInterval(refreshRunners, 5_000)
+    lastRunnerRefreshAt = Date.now()
+    if (!unmounted) runnerRefreshTimer = setInterval(pollRunners, RUNNER_REFRESH_MS)
   }
 })
 
 onBeforeUnmount(() => {
-  if (runnerRefreshTimer) clearInterval(runnerRefreshTimer)
+  unmounted = true
+  if (runnerRefreshTimer) {
+    clearInterval(runnerRefreshTimer)
+    runnerRefreshTimer = null
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('blur', onWindowBlur)
+    window.removeEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
 })
 </script>
 

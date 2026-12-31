@@ -27,9 +27,25 @@ const shortcuts = [
   { label: '10 分钟后', minutes: 10 }, { label: '30 分钟后', minutes: 30 },
   { label: '1 小时后', minutes: 60 }, { label: '明早 9 点', minutes: 0 },
 ]
-let timer: number
-onMounted(() => { timer = window.setInterval(() => { now.value = localMinute(Date.now()) }, 15000) })
-onBeforeUnmount(() => window.clearInterval(timer))
+let timer: number | undefined
+let windowBlurred = false
+const isActive = () => (typeof document === 'undefined' || !document.hidden) && !windowBlurred
+const syncNow = () => { if (isActive()) now.value = localMinute(Date.now()) }
+const onWindowBlur = () => { windowBlurred = true }
+const onWindowFocus = () => { windowBlurred = false; syncNow() }
+const onVisibilityChange = () => { syncNow() }
+onMounted(() => {
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('focus', onWindowFocus)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  timer = window.setInterval(() => { if (isActive()) now.value = localMinute(Date.now()) }, 15000)
+})
+onBeforeUnmount(() => {
+  if (timer !== undefined) window.clearInterval(timer)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('focus', onWindowFocus)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 function later(minutes: number) {
   now.value = localMinute(Date.now())
   value.value = minutes ? localMinute(Date.now() + minutes * 60000) : tomorrow.value + 'T09:00'
