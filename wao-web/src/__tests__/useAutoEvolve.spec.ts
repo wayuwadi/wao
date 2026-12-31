@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AUTO_EVOLVE_GUARDRAILS,
+  formatAutoEvolveConcurrencySummary,
   formatAutoEvolveEventStage,
+  formatAutoEvolveLaneStatusLabel,
   formatAutoEvolveStatusLabel,
   formatAutoEvolveStopReason,
   formatQuotaResetCountdown,
@@ -9,7 +11,10 @@ import {
   formatRunArchiveMarkdown,
   formatRunDuration,
   formatRunShareSummary,
+  normalizeAutoEvolveConcurrency,
+  normalizeAutoEvolveLanes,
   resetAutoEvolveStateForTest,
+  resolveAutoEvolveAutoLanes,
   useAutoEvolve,
 } from '@/composables/useAutoEvolve'
 import * as api from '@/api/autoEvolve'
@@ -182,6 +187,9 @@ describe('useAutoEvolve', () => {
       minQuotaPct: 10,
       focusPrompt: '清零 P1 视觉细节',
       autoDecide: true,
+      maxConcurrency: 2,
+      laneMode: 'auto',
+      lanes: [],
       source: 'recent',
     })
 
@@ -189,5 +197,111 @@ describe('useAutoEvolve', () => {
     expect(api.fetchAutoEvolveRuns).toHaveBeenCalledWith(20)
     expect(runs).toHaveLength(1)
     expect(ae.archiveRuns.value[0]?.id).toBe('run-archive-1')
+  })
+
+  it('normalizes concurrency/lanes, persists them in lastReusableConfig, and optimistically marks non-terminal lanes STOPPING on kill switch', async () => {
+    expect(normalizeAutoEvolveConcurrency(4)).toBe(4)
+    expect(normalizeAutoEvolveConcurrency(99)).toBe(2)
+    expect(normalizeAutoEvolveLanes(['web_ux', 'invalid', 'web_ux', 'ios_native'])).toEqual(['web_ux', 'ios_native'])
+    expect(resolveAutoEvolveAutoLanes(4)).toEqual(['web_ux', 'perf_stability', 'ios_native', 'mac_desktop'])
+    expect(formatAutoEvolveConcurrencySummary(4, 'auto')).toBe('4 线程 · 智能分轨')
+    expect(formatAutoEvolveConcurrencySummary(4, 'custom', ['web_ux', 'ios_native'])).toBe('2 线程 · 自选 2 方向')
+    expect(formatAutoEvolveLaneStatusLabel('QUEUED')).toBe('排队中')
+    expect(formatAutoEvolveLaneStatusLabel('STOPPING')).toBe('收口中')
+
+    const multiLaneRun: api.AutoEvolveRun = {
+      id: 'run-multi-1',
+      ownerMemberId: 'm1',
+      status: 'RUNNING',
+      scope: 'all',
+      focusPrompt: null,
+      autoDecide: true,
+      stopAt: new Date(Date.now() + 120 * 60_000).toISOString(),
+      maxRounds: 5,
+      currentRound: 1,
+      minQuotaPct: 15,
+      dispatchId: 'disp-multi',
+      stopReason: null,
+      deliveredPrs: [],
+      events: [],
+      summaryMarkdown: null,
+      startedAt: new Date().toISOString(),
+      endedAt: null,
+      updatedAt: new Date().toISOString(),
+      orcaOnline: true,
+      notice: null,
+      maxConcurrency: 4,
+      laneMode: 'custom',
+      lanes: ['web_ux', 'perf_stability', 'ios_native'],
+      laneStates: [
+        {
+          lane: 'web_ux',
+          label: 'Web 体验与减噪',
+          exclusivePaths: ['wao-web/src/components/'],
+          status: 'RUNNING',
+          currentTask: '减噪改造',
+          mergedPrCount: 1,
+        },
+        {
+          lane: 'perf_stability',
+          label: '性能与稳定性',
+          exclusivePaths: ['wao-web/src/composables/'],
+          status: 'QUEUED',
+          currentTask: null,
+          mergedPrCount: 0,
+        },
+        {
+          lane: 'ios_native',
+          label: 'iOS 原生端',
+          exclusivePaths: ['wao-ios/'],
+          status: 'COMPLETED',
+          currentTask: '已完成 SwiftUI 拉齐',
+          mergedPrCount: 2,
+        },
+      ],
+    }
+
+    vi.mocked(api.startAutoEvolveRun).mockResolvedValue(multiLaneRun)
+    let resolveStop!: (val: api.AutoEvolveRun) => void
+    vi.mocked(api.stopAutoEvolveRun).mockImplementation(
+      () =>
+        new Promise<api.AutoEvolveRun>((resolve) => {
+          resolveStop = resolve
+        }),
+    )
+
+    const ae = useAutoEvolve()
+    await ae.start({
+      durationMinutes: 120,
+      maxRounds: 5,
+      minQuotaPct: 15,
+      scope: 'all',
+      autoDecide: true,
+      maxConcurrency: 4,
+      laneMode: 'custom',
+      lanes: ['web_ux', 'perf_stability', 'ios_native'],
+    })
+
+    expect(ae.lastReusableConfig.value).toMatchObject({
+      maxConcurrency: 4,
+      laneMode: 'custom',
+      lanes: ['web_ux', 'perf_stability', 'ios_native'],
+      source: 'local',
+    })
+
+    const stopPromise = ae.stop()
+    // 立即乐观更新：RUNNING & QUEUED -> STOPPING，COMPLETED 保持不变
+    expect(ae.activeRun.value?.status).toBe('STOPPING')
+    expect(ae.activeRun.value?.laneStates?.map((l) => l.status)).toEqual(['STOPPING', 'STOPPING', 'COMPLETED'])
+
+    resolveStop({
+      ...multiLaneRun,
+      status: 'STOPPED',
+      stopReason: 'MANUAL_STOP',
+      endedAt: new Date().toISOString(),
+      laneStates: multiLaneRun.laneStates?.map((l) => (l.status === 'COMPLETED' ? l : { ...l, status: 'STOPPED' })),
+    })
+    await stopPromise
+    expect(ae.isActive.value).toBe(false)
   })
 })

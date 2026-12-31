@@ -3,16 +3,34 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import AutoEvolveArchivePanel from '@/components/autoEvolve/AutoEvolveArchivePanel.vue'
-import type { AutoEvolveRun, AutoEvolveScope } from '@/api/autoEvolve'
+import type {
+  AutoEvolveConcurrency,
+  AutoEvolveLaneId,
+  AutoEvolveLaneMode,
+  AutoEvolveLaneState,
+  AutoEvolveLaneStatus,
+  AutoEvolveRun,
+  AutoEvolveScope,
+} from '@/api/autoEvolve'
 import {
+  AUTO_EVOLVE_CONCURRENCY_OPTIONS,
   AUTO_EVOLVE_GUARDRAILS,
+  AUTO_EVOLVE_LANE_MODE_OPTIONS,
+  AUTO_EVOLVE_LANE_OPTIONS,
   AUTO_EVOLVE_SCOPE_OPTIONS,
+  formatAutoEvolveConcurrencySummary,
   formatAutoEvolveEventStage,
+  formatAutoEvolveLaneLabel,
+  formatAutoEvolveLaneStatusLabel,
   formatAutoEvolveScope,
   formatQuotaResetCountdown,
   formatRemainingShort,
+  normalizeAutoEvolveConcurrency,
+  normalizeAutoEvolveLaneMode,
+  normalizeAutoEvolveLanes,
   parseAutoEvolveSummaryMarkdown,
   parseAutoEvolveTime,
+  resolveAutoEvolveAutoLanes,
   useAutoEvolve,
   type AutoEvolveLastConfig,
 } from '@/composables/useAutoEvolve'
@@ -38,8 +56,37 @@ const customMinutes = ref(180)
 const minQuotaPct = ref<number>(15)
 const maxRounds = ref<number>(5)
 const scope = ref<AutoEvolveScope>('all')
+const maxConcurrency = ref<AutoEvolveConcurrency>(2)
+const laneMode = ref<AutoEvolveLaneMode>('auto')
+const selectedLanes = ref<AutoEvolveLaneId[]>(resolveAutoEvolveAutoLanes(2))
 const focusPrompt = ref('')
 const autoDecide = ref(true)
+
+const showLaneConvergenceHint = computed(
+  () =>
+    laneMode.value === 'custom' &&
+    selectedLanes.value.length > 0 &&
+    selectedLanes.value.length < maxConcurrency.value,
+)
+
+function selectLaneMode(mode: AutoEvolveLaneMode) {
+  laneMode.value = mode
+  if (mode === 'custom' && selectedLanes.value.length === 0) {
+    selectedLanes.value = resolveAutoEvolveAutoLanes(maxConcurrency.value)
+  }
+}
+
+function toggleLane(laneId: AutoEvolveLaneId) {
+  const exists = selectedLanes.value.includes(laneId)
+  if (exists) {
+    if (selectedLanes.value.length <= 1) return
+    selectedLanes.value = selectedLanes.value.filter((id) => id !== laneId)
+  } else {
+    const next = [...selectedLanes.value, laneId]
+    // 按 6 泳道标准顺序保序展示
+    selectedLanes.value = AUTO_EVOLVE_LANE_OPTIONS.map((opt) => opt.id).filter((id) => next.includes(id))
+  }
+}
 
 const scrollBodyRef = ref<HTMLElement | null>(null)
 const scrollInnerRef = ref<HTMLElement | null>(null)
@@ -125,6 +172,66 @@ const activeRunSummaryBlocks = computed(() =>
   parseAutoEvolveSummaryMarkdown(activeRun.value?.summaryMarkdown),
 )
 
+const activeLaneStates = computed<AutoEvolveLaneState[]>(() => {
+  const run = activeRun.value
+  if (!run) return []
+  if (Array.isArray(run.laneStates) && run.laneStates.length > 0) {
+    return run.laneStates
+  }
+  const laneIds = normalizeAutoEvolveLanes(run.lanes)
+  if (laneIds.length > 0) {
+    const fallbackStatus: AutoEvolveLaneStatus = run.status === 'STOPPING' ? 'STOPPING' : 'RUNNING'
+    return laneIds.map((lane) => ({
+      lane,
+      label: formatAutoEvolveLaneLabel(lane),
+      exclusivePaths: [],
+      status: fallbackStatus,
+      currentTask: null,
+      mergedPrCount: 0,
+      updatedAt: run.updatedAt,
+    }))
+  }
+  return []
+})
+
+function laneStatusClass(status: AutoEvolveLaneStatus | string): string {
+  switch (status) {
+    case 'RUNNING':
+      return 'is-running'
+    case 'QUEUED':
+      return 'is-queued'
+    case 'STOPPING':
+      return 'is-stopping'
+    case 'COMPLETED':
+      return 'is-completed'
+    case 'STOPPED':
+      return 'is-stopped'
+    case 'FAILED':
+      return 'is-failed'
+    default:
+      return 'is-queued'
+  }
+}
+
+function laneTaskSummary(lane: AutoEvolveLaneState): string {
+  const task = (lane.currentTask ?? '').trim()
+  if (task) return task
+  switch (lane.status) {
+    case 'STOPPING':
+      return '正在安全收口…'
+    case 'STOPPED':
+      return '已停止'
+    case 'COMPLETED':
+      return '已完成本泳道任务'
+    case 'FAILED':
+      return '泳道执行异常'
+    case 'RUNNING':
+      return '执行中…'
+    default:
+      return '等待派单'
+  }
+}
+
 const archiveDisplayRuns = computed<AutoEvolveRun[]>(() => {
   if (autoEvolve.archiveRuns.value.length) return autoEvolve.archiveRuns.value
   return autoEvolve.recentRuns.value
@@ -197,7 +304,8 @@ function formatScopeShortLabel(val: AutoEvolveScope): string {
 const lastConfigPreview = computed(() => {
   const cfg = lastConfig.value
   if (!cfg) return ''
-  return `${formatScopeShortLabel(cfg.scope)} · ${formatDurationShortLabel(cfg.durationMinutes)} · ${cfg.maxRounds} 轮 · ≤${cfg.minQuotaPct}%`
+  const concurrencySummary = formatAutoEvolveConcurrencySummary(cfg.maxConcurrency, cfg.laneMode, cfg.lanes)
+  return `${concurrencySummary} · ${formatScopeShortLabel(cfg.scope)} · ${formatDurationShortLabel(cfg.durationMinutes)} · ${cfg.maxRounds} 轮 · ≤${cfg.minQuotaPct}%`
 })
 
 function applyConfig(cfg: Omit<AutoEvolveLastConfig, 'source'>) {
@@ -212,6 +320,11 @@ function applyConfig(cfg: Omit<AutoEvolveLastConfig, 'source'>) {
   minQuotaPct.value = Math.max(0, Math.min(80, cfg.minQuotaPct))
   focusPrompt.value = cfg.focusPrompt
   autoDecide.value = cfg.autoDecide
+  maxConcurrency.value = normalizeAutoEvolveConcurrency(cfg.maxConcurrency)
+  const normalizedLanes = normalizeAutoEvolveLanes(cfg.lanes)
+  laneMode.value = normalizeAutoEvolveLaneMode(cfg.laneMode) === 'custom' && normalizedLanes.length > 0 ? 'custom' : 'auto'
+  selectedLanes.value =
+    laneMode.value === 'custom' ? normalizedLanes : resolveAutoEvolveAutoLanes(maxConcurrency.value)
 }
 
 function handleReuseLastConfig() {
@@ -227,6 +340,10 @@ function handleReuseArchiveRun(run: AutoEvolveRun) {
     Number.isFinite(startMs) && Number.isFinite(stopMs) && stopMs > startMs
       ? Math.max(15, Math.min(720, Math.round((stopMs - startMs) / 60_000)))
       : 120
+  const normalizedConcurrency = normalizeAutoEvolveConcurrency(run.maxConcurrency)
+  const normalizedLanes = normalizeAutoEvolveLanes(run.lanes)
+  const normalizedMode: AutoEvolveLaneMode =
+    normalizeAutoEvolveLaneMode(run.laneMode) === 'custom' && normalizedLanes.length > 0 ? 'custom' : 'auto'
   applyConfig({
     scope: run.scope,
     durationMinutes: minutes,
@@ -234,6 +351,9 @@ function handleReuseArchiveRun(run: AutoEvolveRun) {
     minQuotaPct: run.minQuotaPct,
     focusPrompt: (run.focusPrompt ?? '').trim(),
     autoDecide: Boolean(run.autoDecide),
+    maxConcurrency: normalizedConcurrency,
+    laneMode: normalizedMode,
+    lanes: normalizedMode === 'custom' ? normalizedLanes : [],
   })
   activeTab.value = 'control'
   toast('已回填该次战报的配置参数', 'ri-history-line')
@@ -291,6 +411,7 @@ function resolveMidnightIso(): string {
 }
 
 async function handleStart() {
+  const customLanes = laneMode.value === 'custom' ? [...selectedLanes.value] : undefined
   const payload =
     durationPreset.value === 'midnight'
       ? {
@@ -300,6 +421,9 @@ async function handleStart() {
           scope: scope.value,
           focusPrompt: focusPrompt.value.trim() || undefined,
           autoDecide: autoDecide.value,
+          maxConcurrency: maxConcurrency.value,
+          laneMode: laneMode.value,
+          lanes: customLanes,
         }
       : {
           durationMinutes:
@@ -311,6 +435,9 @@ async function handleStart() {
           scope: scope.value,
           focusPrompt: focusPrompt.value.trim() || undefined,
           autoDecide: autoDecide.value,
+          maxConcurrency: maxConcurrency.value,
+          laneMode: laneMode.value,
+          lanes: customLanes,
         }
 
   const created = await autoEvolve.start(payload)
@@ -459,6 +586,9 @@ async function handleStop() {
                         <span>{{ activeRun.status === 'STOPPING' ? '正在安全收口…' : '自进化运行中' }}</span>
                       </span>
                       <span class="ae-meta-chip">{{ formatAutoEvolveScope(activeRun.scope) }}</span>
+                      <span class="ae-meta-chip wao-tabular" data-testid="ae-live-concurrency-chip">
+                        {{ formatAutoEvolveConcurrencySummary(activeRun.maxConcurrency, activeRun.laneMode, activeRun.lanes) }}
+                      </span>
                       <span v-if="activeRun.autoDecide" class="ae-meta-chip">首推自动拍板</span>
                     </div>
                     <button
@@ -501,6 +631,42 @@ async function handleStop() {
                     <span class="ae-focus-tag">本次焦点</span>
                     <span>{{ activeRun.focusPrompt }}</span>
                   </p>
+
+                  <!-- 并行泳道实时清单 -->
+                  <div v-if="activeLaneStates.length" class="ae-section" data-testid="ae-lanes-section">
+                    <div class="ae-section-head">
+                      <h3 class="ae-section-title">并行泳道（{{ activeLaneStates.length }} 条）</h3>
+                      <span class="ae-field-hint">目录互斥 · 零冲突并行</span>
+                    </div>
+                    <ul class="ae-lane-list" data-testid="ae-lane-list">
+                      <li
+                        v-for="lane in activeLaneStates"
+                        :key="lane.lane"
+                        class="ae-lane-row"
+                        :data-testid="`ae-lane-row-${lane.lane}`"
+                      >
+                        <span
+                          class="ae-lane-dot"
+                          :class="laneStatusClass(lane.status)"
+                          aria-hidden="true"
+                        ></span>
+                        <span class="ae-lane-label">{{ lane.label || formatAutoEvolveLaneLabel(lane.lane) }}</span>
+                        <span
+                          class="ae-lane-status"
+                          :class="laneStatusClass(lane.status)"
+                          :data-testid="`ae-lane-status-${lane.lane}`"
+                        >
+                          {{ formatAutoEvolveLaneStatusLabel(lane.status) }}
+                        </span>
+                        <span class="ae-lane-task" :title="laneTaskSummary(lane)">
+                          {{ laneTaskSummary(lane) }}
+                        </span>
+                        <span class="ae-lane-pr wao-tabular" :data-testid="`ae-lane-pr-${lane.lane}`">
+                          {{ lane.mergedPrCount }} PR
+                        </span>
+                      </li>
+                    </ul>
+                  </div>
 
                   <!-- 已交付 PR 列表 -->
                   <div class="ae-section">
@@ -586,6 +752,92 @@ async function handleStop() {
                       <strong>沿用上次配置</strong>
                       <span class="ae-reuse-preview wao-tabular">{{ lastConfigPreview }}</span>
                     </button>
+                  </div>
+
+                  <!-- 并发线程：1 行分段胶囊 -->
+                  <div class="ae-field">
+                    <div class="ae-field-head">
+                      <label class="ae-label">并发线程</label>
+                      <span class="ae-field-hint">正交分轨 · 物理互斥零冲突</span>
+                    </div>
+                    <div
+                      class="ae-concurrency-seg"
+                      role="radiogroup"
+                      aria-label="并发线程"
+                      data-testid="ae-concurrency-group"
+                    >
+                      <button
+                        v-for="opt in AUTO_EVOLVE_CONCURRENCY_OPTIONS"
+                        :key="opt.value"
+                        type="button"
+                        class="ae-concurrency-btn wao-tabular"
+                        :class="{ 'is-active': maxConcurrency === opt.value }"
+                        :aria-pressed="maxConcurrency === opt.value"
+                        :data-testid="`ae-concurrency-${opt.value}`"
+                        @click="maxConcurrency = opt.value"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- 演进方向：1 行模式切换 + 原地展开 6 枚多选胶囊 -->
+                  <div class="ae-field">
+                    <div class="ae-lane-mode-row">
+                      <label class="ae-label">演进方向</label>
+                      <div
+                        class="ae-mode-seg"
+                        role="radiogroup"
+                        aria-label="演进方向模式"
+                        data-testid="ae-lane-mode-group"
+                      >
+                        <button
+                          v-for="opt in AUTO_EVOLVE_LANE_MODE_OPTIONS"
+                          :key="opt.value"
+                          type="button"
+                          class="ae-mode-btn"
+                          :class="{ 'is-active': laneMode === opt.value }"
+                          :aria-pressed="laneMode === opt.value"
+                          :data-testid="`ae-lane-mode-${opt.value}`"
+                          @click="selectLaneMode(opt.value)"
+                        >
+                          {{ opt.label }}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      v-if="laneMode === 'custom'"
+                      class="ae-lane-picker"
+                      role="group"
+                      aria-label="自选演进方向"
+                      data-testid="ae-lane-picker"
+                    >
+                      <button
+                        v-for="lane in AUTO_EVOLVE_LANE_OPTIONS"
+                        :key="lane.id"
+                        type="button"
+                        class="ae-lane-chip"
+                        :class="{ 'is-selected': selectedLanes.includes(lane.id) }"
+                        :aria-pressed="selectedLanes.includes(lane.id)"
+                        :data-testid="`ae-lane-chip-${lane.id}`"
+                        @click="toggleLane(lane.id)"
+                      >
+                        <i
+                          :class="selectedLanes.includes(lane.id) ? 'ri-check-line' : 'ri-add-line'"
+                          aria-hidden="true"
+                        ></i>
+                        <span>{{ lane.label }}</span>
+                      </button>
+                    </div>
+
+                    <p
+                      v-if="showLaneConvergenceHint"
+                      class="ae-lane-convergence-hint"
+                      data-testid="ae-lane-convergence-hint"
+                    >
+                      已按所选 {{ selectedLanes.length }} 个方向收敛并发，确保零冲突
+                    </p>
                   </div>
 
                   <div class="ae-field">
@@ -1213,6 +1465,137 @@ async function handleStop() {
   gap: var(--wao-space-1);
 }
 
+.ae-concurrency-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+
+.ae-concurrency-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.ae-concurrency-btn:hover:not(.is-active) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.ae-concurrency-btn.is-active {
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-weight: 600;
+}
+
+.ae-concurrency-btn:focus-visible,
+.ae-mode-btn:focus-visible,
+.ae-lane-chip:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
+.ae-lane-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
+}
+
+.ae-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+}
+
+.ae-mode-btn {
+  min-height: 26px;
+  padding: 2px 12px;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.ae-mode-btn:hover:not(.is-active) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.ae-mode-btn.is-active {
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-weight: 600;
+}
+
+.ae-lane-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ae-lane-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ae-lane-chip:hover:not(.is-selected) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.ae-lane-chip.is-selected {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+
+.ae-lane-convergence-hint {
+  margin: 0;
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+
 .ae-choice-chip {
   min-height: 32px;
   padding: 0 11px;
@@ -1435,44 +1818,14 @@ async function handleStop() {
 }
 
 .ae-pulse-dot {
-  position: relative;
-  isolation: isolate;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--wao-orca-working-dot);
 }
 
-.ae-pulse-dot::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: var(--wao-orca-working-dot);
-  pointer-events: none;
-  animation: aePulse 2s ease-in-out infinite;
-}
-
 .ae-live-badge.is-stopping .ae-pulse-dot {
   background: var(--wao-warning-strong);
-}
-
-.ae-live-badge.is-stopping .ae-pulse-dot::after {
-  animation: none;
-  opacity: 0;
-}
-
-@keyframes aePulse {
-  0% {
-    transform: scale(1);
-    opacity: 0.48;
-  }
-  50%,
-  100% {
-    transform: scale(2.2);
-    opacity: 0;
-  }
 }
 
 .ae-meta-chip {
@@ -1562,11 +1915,124 @@ async function handleStop() {
   gap: var(--wao-space-1);
 }
 
+.ae-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+}
+
 .ae-section-title {
   margin: 0;
   color: var(--wao-text);
   font-size: var(--wao-font-help);
   font-weight: var(--wao-weight-heading);
+}
+
+.ae-lane-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ae-lane-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  font-size: var(--wao-font-caption);
+}
+
+.ae-lane-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--wao-text-3);
+}
+
+.ae-lane-dot.is-running {
+  background: var(--wao-orca-working-dot);
+}
+
+.ae-lane-dot.is-queued {
+  background: var(--wao-text-3);
+}
+
+.ae-lane-dot.is-stopping,
+.ae-lane-dot.is-stopped {
+  background: var(--wao-warning-strong);
+}
+
+.ae-lane-dot.is-completed {
+  background: var(--wao-success-strong);
+}
+
+.ae-lane-dot.is-failed {
+  background: var(--wao-danger-strong);
+}
+
+.ae-lane-label {
+  flex: none;
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
+}
+
+.ae-lane-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
+}
+
+.ae-lane-status.is-running {
+  background: var(--wao-orca-working-bg);
+  color: var(--wao-orca-working-fg);
+}
+
+.ae-lane-status.is-stopping,
+.ae-lane-status.is-stopped {
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+}
+
+.ae-lane-status.is-completed {
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
+}
+
+.ae-lane-status.is-failed {
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+}
+
+.ae-lane-task {
+  flex: 1;
+  min-width: 0;
+  color: var(--wao-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ae-lane-pr {
+  flex: none;
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
 }
 
 .ae-pr-list,
@@ -1730,6 +2196,9 @@ async function handleStop() {
   .ae-scope-grid,
   .ae-kpi-grid {
     grid-template-columns: 1fr;
+  }
+  .ae-concurrency-seg {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .ae-footer {
     flex-wrap: wrap;

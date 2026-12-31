@@ -332,4 +332,150 @@ describe('AutoEvolveModal', () => {
     expect(summary.findAll('strong').map((el) => el.text())).toEqual(['状态', '范围', '结论', '14 项'])
     wrapper.unmount()
   })
+
+  it('configures concurrency & custom orthogonal lanes with convergence hint and reuses concurrency config from history', async () => {
+    const histRun: api.AutoEvolveRun = {
+      id: 'run-hist-conc',
+      ownerMemberId: 'm1',
+      status: 'COMPLETED',
+      scope: 'all',
+      focusPrompt: null,
+      autoDecide: true,
+      stopAt: '2026-12-30T22:00:00+08:00',
+      maxRounds: 5,
+      currentRound: 4,
+      minQuotaPct: 15,
+      dispatchId: 'disp-hc',
+      stopReason: 'COMPLETED',
+      deliveredPrs: [],
+      events: [],
+      summaryMarkdown: null,
+      startedAt: '2026-12-30T20:00:00+08:00',
+      endedAt: '2026-12-30T22:00:00+08:00',
+      updatedAt: '2026-12-30T22:00:00+08:00',
+      orcaOnline: true,
+      notice: null,
+      maxConcurrency: 4,
+      laneMode: 'auto',
+      lanes: ['web_ux', 'perf_stability', 'ios_native', 'mac_desktop'],
+      laneStates: [],
+    }
+    vi.mocked(api.fetchAutoEvolveCurrent).mockResolvedValue({
+      active: null,
+      recent: [histRun],
+      quotaHint: { agyWeeklyRemainPct: 76, agyFiveHourRemainPct: 88, codexRemainPct: 68 },
+      orcaOnline: true,
+    })
+    vi.mocked(api.startAutoEvolveRun).mockResolvedValue({
+      ...histRun,
+      id: 'run-custom-new',
+      status: 'RUNNING',
+      maxConcurrency: 4,
+      laneMode: 'custom',
+      lanes: ['web_ux', 'ios_native'],
+      laneStates: [
+        {
+          lane: 'web_ux',
+          label: 'Web 体验与减噪',
+          exclusivePaths: ['wao-web/src/components/'],
+          status: 'RUNNING',
+          currentTask: '收口配置态单层视觉',
+          mergedPrCount: 0,
+        },
+        {
+          lane: 'ios_native',
+          label: 'iOS 原生端',
+          exclusivePaths: ['wao-ios/'],
+          status: 'QUEUED',
+          currentTask: null,
+          mergedPrCount: 0,
+        },
+      ],
+    })
+
+    const ae = useAutoEvolve()
+    const wrapper = mount(AutoEvolveModal, {
+      global: { plugins: [pinia], stubs: { Teleport: true } },
+    })
+
+    ae.openModal()
+    await flushPromises()
+
+    // 预览摘要包含并发与分轨信息
+    expect(wrapper.get('[data-testid="ae-reuse-last-config-btn"]').text()).toContain('4 线程 · 智能分轨')
+    await wrapper.get('[data-testid="ae-reuse-last-config-btn"]').trigger('click')
+    expect(wrapper.get('[data-testid="ae-concurrency-4"]').attributes('aria-pressed')).toBe('true')
+
+    // 切至自选方向 -> 展开 6 枚胶囊；默认已选 4 条，先取消 2 条使所选 2 < 4 -> 显示收敛提示
+    await wrapper.get('[data-testid="ae-lane-mode-custom"]').trigger('click')
+    expect(wrapper.find('[data-testid="ae-lane-picker"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid^="ae-lane-chip-"]')).toHaveLength(6)
+
+    await wrapper.get('[data-testid="ae-lane-chip-perf_stability"]').trigger('click')
+    await wrapper.get('[data-testid="ae-lane-chip-mac_desktop"]').trigger('click')
+    expect(wrapper.get('[data-testid="ae-lane-convergence-hint"]').text()).toBe(
+      '已按所选 2 个方向收敛并发，确保零冲突',
+    )
+
+    await wrapper.get('[data-testid="ae-start-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(api.startAutoEvolveRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxConcurrency: 4,
+        laneMode: 'custom',
+        lanes: ['web_ux', 'ios_native'],
+      }),
+    )
+
+    // 运行态展示并行泳道清单
+    expect(wrapper.find('[data-testid="ae-lanes-section"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="ae-lane-row-web_ux"]').text()).toContain('Web 体验与减噪')
+    expect(wrapper.get('[data-testid="ae-lane-row-web_ux"]').text()).toContain('收口配置态单层视觉')
+    expect(wrapper.get('[data-testid="ae-lane-status-ios_native"]').text()).toBe('排队中')
+
+    // 点击一键急停立即乐观切换全部非终态泳道为「收口中」
+    let resolveStop!: (val: api.AutoEvolveRun) => void
+    vi.mocked(api.stopAutoEvolveRun).mockImplementation(
+      () =>
+        new Promise<api.AutoEvolveRun>((resolve) => {
+          resolveStop = resolve
+        }),
+    )
+    await wrapper.get('[data-testid="ae-kill-switch-btn"]').trigger('click')
+    expect(wrapper.get('[data-testid="ae-lane-status-web_ux"]').text()).toBe('收口中')
+    expect(wrapper.get('[data-testid="ae-lane-status-ios_native"]').text()).toBe('收口中')
+
+    resolveStop({
+      ...histRun,
+      id: 'run-custom-new',
+      status: 'STOPPING',
+      stopReason: 'MANUAL_STOP',
+      laneStates: [
+        {
+          lane: 'web_ux',
+          label: 'Web 体验与减噪',
+          exclusivePaths: ['wao-web/src/components/'],
+          status: 'STOPPING',
+          currentTask: '正在收口',
+          mergedPrCount: 0,
+        },
+        {
+          lane: 'ios_native',
+          label: 'iOS 原生端',
+          exclusivePaths: ['wao-ios/'],
+          status: 'STOPPING',
+          currentTask: null,
+          mergedPrCount: 0,
+        },
+      ],
+    })
+    await flushPromises()
+
+    // 收起弹窗必须 v-if 卸载
+    ae.closeModal()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="auto-evolve-modal"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

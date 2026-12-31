@@ -2,6 +2,34 @@ import { http, type ApiResponse } from './http'
 
 export type AutoEvolveStatus = 'RUNNING' | 'STOPPING' | 'STOPPED' | 'COMPLETED' | 'FAILED'
 export type AutoEvolveScope = 'all' | 'pc' | 'ios' | 'polish'
+export type AutoEvolveConcurrency = 1 | 2 | 4 | 6
+export type AutoEvolveLaneMode = 'auto' | 'custom'
+export type AutoEvolveLaneId =
+  | 'web_ux'
+  | 'perf_stability'
+  | 'ios_native'
+  | 'mac_desktop'
+  | 'server_sync'
+  | 'knowledge_tools'
+export type AutoEvolveLaneStatus =
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'STOPPING'
+  | 'STOPPED'
+  | 'COMPLETED'
+  | 'FAILED'
+
+export interface AutoEvolveLaneState {
+  lane: AutoEvolveLaneId
+  label: string
+  exclusivePaths: string[]
+  status: AutoEvolveLaneStatus
+  currentTask?: string | null
+  mergedPrCount: number
+  updatedAt?: string | null
+}
+
+export type AutoEvolveLaneStateDto = AutoEvolveLaneState
 
 export interface AutoEvolveQuotaHint {
   agyWeeklyRemainPct: number | null
@@ -48,6 +76,10 @@ export interface AutoEvolveRun {
   updatedAt: string
   orcaOnline: boolean
   notice: string | null
+  maxConcurrency?: number
+  laneMode?: AutoEvolveLaneMode
+  lanes?: AutoEvolveLaneId[]
+  laneStates?: AutoEvolveLaneState[]
 }
 
 export interface AutoEvolveCurrentResponse {
@@ -65,6 +97,9 @@ export interface StartAutoEvolvePayload {
   scope: AutoEvolveScope
   focusPrompt?: string
   autoDecide: boolean
+  maxConcurrency?: AutoEvolveConcurrency
+  laneMode?: AutoEvolveLaneMode
+  lanes?: AutoEvolveLaneId[]
 }
 
 export async function fetchAutoEvolveCurrent(): Promise<AutoEvolveCurrentResponse> {
