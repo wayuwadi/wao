@@ -10,6 +10,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -53,13 +54,20 @@ public class ProjectActivityService {
         members.list().stream()
                 .sorted(Comparator.comparing(MemberDto::id, Comparator.nullsLast(Comparator.naturalOrder())))
                 .forEach(m -> sb.append("m:").append(m.id()).append('=').append(m.name()).append('\u001f'));
-        if (projectIds != null && !projectIds.isEmpty()) {
-            List<String> sortedIds = projectIds.stream().sorted().toList();
-            List<TaskEntity> tasks = taskMapper.selectList(
+        List<String> sortedIds = projectIds == null ? List.of() : projectIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
+        if (!sortedIds.isEmpty()) {
+            List<TaskEntity> tasks = selectInBatches(sortedIds, batch -> taskMapper.selectList(
                     new QueryWrapper<TaskEntity>()
                             .select("id", "project_id", "title", "owner_id", "created_by", "completed_at", "updated_at")
-                            .in("project_id", sortedIds)
-                            .orderByAsc("id"));
+                            .in("project_id", batch)
+                            .orderByAsc("id")));
+            if (sortedIds.size() > IN_BATCH_SIZE && tasks.size() > 1) {
+                tasks.sort(Comparator.comparing(TaskEntity::getId, Comparator.nullsLast(Comparator.naturalOrder())));
+            }
             for (TaskEntity t : tasks) {
                 sb.append("t:").append(t.getId()).append('|')
                         .append(t.getProjectId()).append('|')
@@ -95,6 +103,8 @@ public class ProjectActivityService {
 
     /** 单个项目最多展示的动态条数，避免老项目把时间线拖成长卷。 */
     private static final int LIMIT = 50;
+    /** SQL IN 列表单批上限，防止项目或关联文档较多时触发超大占位符语句。 */
+    static final int IN_BATCH_SIZE = 500;
     private static final Pattern ID_MILLIS = Pattern.compile("^[a-z]+(\\d{13})$");
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
     private static final String GREY = "#9A9DA9";
@@ -130,41 +140,72 @@ public class ProjectActivityService {
      * @return 项目 id → 动态列表（倒序）
      */
     public Map<String, List<Activity>> forProjects(Collection<ProjectEntity> projects) {
-        if (projects.isEmpty()) {
+        if (projects == null || projects.isEmpty()) {
             return Map.of();
         }
-        List<String> ids = projects.stream().map(ProjectEntity::getId).toList();
+        List<String> ids = projects.stream()
+                .filter(Objects::nonNull)
+                .map(ProjectEntity::getId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
         Map<String, String> names = members.list().stream()
                 .collect(Collectors.toMap(MemberDto::id, MemberDto::name, (a, b) -> a));
 
-        Map<String, List<TaskEntity>> tasksByProject = taskMapper.selectList(
+        Map<String, List<TaskEntity>> tasksByProject = selectInBatches(ids, batch -> taskMapper.selectList(
                 new QueryWrapper<TaskEntity>()
                         .select("id", "project_id", "title", "owner_id", "created_by", "completed_at", "detail_json")
-                        .in("project_id", ids))
+                        .in("project_id", batch)))
                 .stream().collect(Collectors.groupingBy(TaskEntity::getProjectId));
         Map<String, Set<String>> docIdsByProject = new HashMap<>();
         tasksByProject.forEach((projectId, tasks) -> docIdsByProject.put(projectId, tasks.stream()
                 .flatMap(task -> TaskDocumentLinks.ids(task.getDetailJson(), json).stream())
                 .collect(Collectors.toSet())));
-        Set<String> docIds = docIdsByProject.values().stream().flatMap(Set::stream).collect(Collectors.toSet());
-        List<DocEntity> docs = docIds.isEmpty() ? List.of() : docMapper.selectList(new QueryWrapper<DocEntity>()
+        List<String> docIds = docIdsByProject.values().stream()
+                .flatMap(Set::stream)
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        List<DocEntity> docs = selectInBatches(docIds, batch -> docMapper.selectList(new QueryWrapper<DocEntity>()
                 .select("id", "kb_id", "title", "author_id", "created_at")
-                .in("id", docIds).isNull("deleted_at").isNull("archived_at"));
+                .in("id", batch).isNull("deleted_at").isNull("archived_at")));
         var visible = knowledgeAccess == null ? null : knowledgeAccess.documentFilter();
-        List<DocEntity> allowedDocs = docs.stream()
-                .filter(doc -> visible == null || visible.test(doc.getKbId(), doc.getAuthorId())).toList();
+        Map<String, DocEntity> allowedDocById = docs.stream()
+                .filter(doc -> visible == null || visible.test(doc.getKbId(), doc.getAuthorId()))
+                .collect(Collectors.toMap(DocEntity::getId, Function.identity(), (a, b) -> a));
         Map<String, List<DocEntity>> docsByProject = new HashMap<>();
         docIdsByProject.forEach((projectId, linkedIds) -> docsByProject.put(projectId,
-                allowedDocs.stream().filter(doc -> linkedIds.contains(doc.getId())).toList()));
+                linkedIds.stream().map(allowedDocById::get).filter(Objects::nonNull).toList()));
 
         Map<String, List<Activity>> out = new HashMap<>();
         for (ProjectEntity p : projects) {
+            if (p == null) {
+                continue;
+            }
             out.put(p.getId(), assemble(p,
                     tasksByProject.getOrDefault(p.getId(), List.of()),
                     docsByProject.getOrDefault(p.getId(), List.of()),
                     names));
         }
         return out;
+    }
+
+    private static <K, V> List<V> selectInBatches(List<K> keys, Function<List<K>, List<V>> loader) {
+        if (keys == null || keys.isEmpty()) {
+            return List.of();
+        }
+        if (keys.size() <= IN_BATCH_SIZE) {
+            List<V> single = loader.apply(keys);
+            return single == null ? List.of() : single;
+        }
+        List<V> results = new ArrayList<>();
+        for (int start = 0; start < keys.size(); start += IN_BATCH_SIZE) {
+            List<V> chunk = loader.apply(keys.subList(start, Math.min(start + IN_BATCH_SIZE, keys.size())));
+            if (chunk != null && !chunk.isEmpty()) {
+                results.addAll(chunk);
+            }
+        }
+        return results;
     }
 
     private List<Activity> assemble(ProjectEntity project, List<TaskEntity> tasks,
