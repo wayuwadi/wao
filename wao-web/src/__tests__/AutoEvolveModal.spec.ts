@@ -39,7 +39,7 @@ describe('AutoEvolveModal', () => {
     resetAutoEvolveStateForTest()
   })
 
-  it('renders 3-second configuration defaults, quota hint, and 4 non-closable guardrails, then starts a run', async () => {
+  it('renders single-focal-point minimal idle view with collapsed advanced settings, zero jargon, and starts with defaults', async () => {
     vi.mocked(api.fetchAutoEvolveCurrent).mockResolvedValue({
       active: null,
       recent: [],
@@ -60,7 +60,7 @@ describe('AutoEvolveModal', () => {
       dispatchId: 'disp-1',
       stopReason: null,
       deliveredPrs: [],
-      events: [{ at: new Date().toISOString(), stage: 'STARTED', summary: '已通过既有 Orca 中继下发' }],
+      events: [{ at: new Date().toISOString(), stage: 'STARTED', summary: '已启动' }],
       summaryMarkdown: null,
       startedAt: new Date().toISOString(),
       endedAt: null,
@@ -78,12 +78,22 @@ describe('AutoEvolveModal', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="ae-config-panel"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('AGY 周余量')
-    expect(wrapper.text()).toContain('78%')
-    expect(wrapper.text()).toContain('仅限个人 WAO')
-    expect(wrapper.text()).toContain('必过单测与视觉门禁')
-    expect(wrapper.text()).toContain('截止前 20–30 分钟自动收口')
-    expect(wrapper.text()).toContain('随时一键急停与自动战报')
+    // 1 行紧凑额度条
+    expect(wrapper.get('[data-testid="ae-quota-strip"]').text()).toContain('Gemini 周余')
+    expect(wrapper.get('[data-testid="ae-quota-strip"]').text()).toContain('78%')
+    // 零工程黑话、零常驻绿点、零护栏大卡、零复用横幅
+    expect(wrapper.text()).not.toContain('Auto-Evolve')
+    expect(wrapper.text()).not.toContain('本机 Orca 在线')
+    expect(wrapper.text()).not.toContain('沿用上次配置')
+    expect(wrapper.text()).not.toContain('物理互斥零冲突')
+    expect(wrapper.text()).not.toContain('服务端硬上限')
+    expect(wrapper.text()).not.toContain('内置不可关闭安全护栏')
+    expect(wrapper.find('[data-testid="ae-orca-offline-badge"]').exists()).toBe(false)
+    // 高级设置默认严格收起
+    expect(wrapper.find('[data-testid="ae-advanced-panel"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="ae-advanced-toggle"]').text()).toContain(
+      '高级设置 · 智能分轨 · 留底 15% · 最多 5 轮 · 全端',
+    )
 
     await wrapper.get('[data-testid="ae-start-btn"]').trigger('click')
     await flushPromises()
@@ -95,14 +105,18 @@ describe('AutoEvolveModal', () => {
         minQuotaPct: 15,
         scope: 'all',
         autoDecide: true,
+        maxConcurrency: 2,
+        laneMode: 'auto',
       }),
     )
     expect(wrapper.find('[data-testid="ae-live-panel"]').exists()).toBe(true)
+    // 0 PR 运行中按 PR #477 规范显示「进行中」
+    expect(wrapper.get('[data-testid="ae-pr-count"]').text()).toBe('进行中')
     expect(wrapper.find('[data-testid="ae-kill-switch-btn"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
-  it('shows live telemetry, delivered PRs, and triggers Kill Switch stop', async () => {
+  it('shows offline hint only when Orca is offline, and supports live telemetry + Kill Switch stop', async () => {
     const activeRun: api.AutoEvolveRun = {
       id: 'run-2',
       ownerMemberId: 'm1',
@@ -124,14 +138,14 @@ describe('AutoEvolveModal', () => {
       startedAt: new Date().toISOString(),
       endedAt: null,
       updatedAt: new Date().toISOString(),
-      orcaOnline: true,
+      orcaOnline: false,
       notice: null,
     }
     vi.mocked(api.fetchAutoEvolveCurrent).mockResolvedValue({
       active: activeRun,
       recent: [],
       quotaHint: { agyWeeklyRemainPct: 60, agyFiveHourRemainPct: 75, codexRemainPct: 55 },
-      orcaOnline: true,
+      orcaOnline: false,
     })
     vi.mocked(api.stopAutoEvolveRun).mockResolvedValue({
       ...activeRun,
@@ -147,7 +161,9 @@ describe('AutoEvolveModal', () => {
     ae.openModal()
     await flushPromises()
 
+    expect(wrapper.get('[data-testid="ae-orca-offline-badge"]').text()).toBe('本机 Orca 离线')
     expect(wrapper.get('[data-testid="ae-round-progress"]').text()).toContain('2 / 5 轮')
+    expect(wrapper.get('[data-testid="ae-pr-count"]').text()).toBe('1 PR')
     expect(wrapper.get('[data-testid="ae-pr-list"]').text()).toContain('#421')
     expect(wrapper.get('[data-testid="ae-event-timeline"]').text()).toContain('第 2 轮')
 
@@ -155,11 +171,11 @@ describe('AutoEvolveModal', () => {
     await flushPromises()
 
     expect(api.stopAutoEvolveRun).toHaveBeenCalledWith('run-2')
-    expect(wrapper.text()).toContain('正在安全收口')
+    expect(wrapper.text()).toContain('正在收口')
     wrapper.unmount()
   })
 
-  it('shows quota countdown, adopts smart recommendation, reuses last config, and supports archive save-to-note + share-to-self-chat', async () => {
+  it('silently prefills last config on open, shows subtle recommendation in advanced panel, and supports archive save-to-note + share-to-self-chat + silent reuse', async () => {
     const futureWeeklyReset = Math.floor(Date.now() / 1000) + 12 * 3600 + 30 * 60
     const recentRun: api.AutoEvolveRun = {
       id: 'run-hist-1',
@@ -184,6 +200,10 @@ describe('AutoEvolveModal', () => {
       updatedAt: '2026-12-30T23:30:00+08:00',
       orcaOnline: true,
       notice: null,
+      maxConcurrency: 4,
+      laneMode: 'auto',
+      lanes: ['web_ux', 'perf_stability', 'ios_native', 'mac_desktop'],
+      laneStates: [],
     }
 
     vi.mocked(api.fetchAutoEvolveCurrent).mockResolvedValue({
@@ -222,17 +242,19 @@ describe('AutoEvolveModal', () => {
     ae.openModal()
     await flushPromises()
 
-    // 1. 额度刷新倒计时 + 推荐 10% + 沿用上次配置
+    // 1. 打开即静默预填上次配置（4 线程、留底 20%、最多 8 轮、仅 Web），无横幅
     expect(wrapper.find('[data-testid="ae-quota-countdown"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="ae-recommend-quota-btn"]').text()).toContain('推荐 10%')
-    expect(wrapper.get('[data-testid="ae-reuse-last-config-btn"]').text()).toContain('沿用上次配置')
+    expect(wrapper.get('[data-testid="ae-concurrency-4"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-testid="ae-advanced-toggle"]').text()).toContain(
+      '高级设置 · 智能分轨 · 留底 20% · 最多 8 轮 · 仅 Web',
+    )
 
-    // 点击沿用上次配置 -> 回填 scope=pc, maxRounds=8, minQuotaPct=20, focusPrompt
-    await wrapper.get('[data-testid="ae-reuse-last-config-btn"]').trigger('click')
-    // 再点击采纳推荐 10%
-    await wrapper.get('[data-testid="ae-recommend-quota-btn"]').trigger('click')
+    // 展开高级设置：10% 旁仅轻灰字「建议」
+    await wrapper.get('[data-testid="ae-advanced-toggle"]').trigger('click')
+    expect(wrapper.get('[data-testid="ae-quota-floor-10"]').text()).toContain('建议')
+    await wrapper.get('[data-testid="ae-quota-floor-10"]').trigger('click')
 
-    // 2. 切换「战报档案」并测试存小记与发到自我对话
+    // 2. 切换「战报」并测试存小记与发到自我对话
     await wrapper.get('[data-testid="ae-tab-archive"]').trigger('click')
     await flushPromises()
 
@@ -261,7 +283,7 @@ describe('AutoEvolveModal', () => {
       }),
     )
 
-    // 3. 切回当前控制并启动，确认参数已生效
+    // 3. 切回控制并启动，确认静默预填 + 改选 10% 均生效
     await wrapper.get('[data-testid="ae-tab-control"]').trigger('click')
     await wrapper.get('[data-testid="ae-start-btn"]').trigger('click')
     await flushPromises()
@@ -270,6 +292,8 @@ describe('AutoEvolveModal', () => {
         scope: 'pc',
         maxRounds: 8,
         minQuotaPct: 10,
+        maxConcurrency: 4,
+        laneMode: 'auto',
         focusPrompt: '打磨快捷键与复盘体验',
       }),
     )
@@ -277,36 +301,56 @@ describe('AutoEvolveModal', () => {
     wrapper.unmount()
   })
 
-  it('formats reuse duration >= 60m as hours+minutes and renders archive summary without raw markdown or English enums', async () => {
-    const histRun: api.AutoEvolveRun = {
-      id: 'run-hist-2',
-      ownerMemberId: 'm1',
-      status: 'COMPLETED',
-      scope: 'pc',
-      focusPrompt: 'Wave 6D 抛光',
-      autoDecide: true,
-      stopAt: '2026-12-30T22:30:00+08:00',
-      maxRounds: 5,
-      currentRound: 3,
-      minQuotaPct: 15,
-      dispatchId: 'disp-h2',
-      stopReason: 'DEADLINE_REACHED',
-      deliveredPrs: [],
-      events: [],
-      summaryMarkdown: '### WAO 自进化收口战报\n- **状态**：COMPLETED（DEADLINE_REACHED）\n- **范围**：pc\n- **结论**：完成 **14 项**抛光',
-      startedAt: '2026-12-30T20:00:00+08:00',
-      endedAt: '2026-12-30T22:30:00+08:00',
-      updatedAt: '2026-12-30T22:30:00+08:00',
-      orcaOnline: true,
-      notice: null,
-    }
+  it('expands advanced custom lanes with convergence hint, renders running lanes, optimistically stops non-terminal lanes, and unmounts via v-if on close', async () => {
     vi.mocked(api.fetchAutoEvolveCurrent).mockResolvedValue({
       active: null,
-      recent: [histRun],
-      quotaHint: { agyWeeklyRemainPct: 70, agyFiveHourRemainPct: 80, codexRemainPct: 65 },
+      recent: [],
+      quotaHint: { agyWeeklyRemainPct: 76, agyFiveHourRemainPct: 88, codexRemainPct: 68 },
       orcaOnline: true,
     })
-    vi.mocked(api.fetchAutoEvolveRuns).mockResolvedValue([histRun])
+    vi.mocked(api.startAutoEvolveRun).mockResolvedValue({
+      id: 'run-custom-new',
+      ownerMemberId: 'm1',
+      status: 'RUNNING',
+      scope: 'all',
+      focusPrompt: null,
+      autoDecide: true,
+      stopAt: new Date(Date.now() + 120 * 60_000).toISOString(),
+      maxRounds: 5,
+      currentRound: 1,
+      minQuotaPct: 15,
+      dispatchId: 'disp-c',
+      stopReason: null,
+      deliveredPrs: [],
+      events: [],
+      summaryMarkdown: null,
+      startedAt: new Date().toISOString(),
+      endedAt: null,
+      updatedAt: new Date().toISOString(),
+      orcaOnline: true,
+      notice: null,
+      maxConcurrency: 4,
+      laneMode: 'custom',
+      lanes: ['web_ux', 'ios_native'],
+      laneStates: [
+        {
+          lane: 'web_ux',
+          label: 'Web 体验与减噪',
+          exclusivePaths: ['wao-web/src/components/'],
+          status: 'RUNNING',
+          currentTask: '收口单焦点配置态',
+          mergedPrCount: 0,
+        },
+        {
+          lane: 'ios_native',
+          label: 'iOS 原生端',
+          exclusivePaths: ['wao-ios/'],
+          status: 'QUEUED',
+          currentTask: null,
+          mergedPrCount: 0,
+        },
+      ],
+    })
 
     const ae = useAutoEvolve()
     const wrapper = mount(AutoEvolveModal, {
@@ -316,20 +360,93 @@ describe('AutoEvolveModal', () => {
     ae.openModal()
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="ae-reuse-last-config-btn"]').text()).toContain('2h 30m')
+    // 选 4 线程并展开高级设置 -> 切至自选方向 -> 6 枚中性胶囊 + 2 < 4 显示收敛提示
+    await wrapper.get('[data-testid="ae-concurrency-4"]').trigger('click')
+    await wrapper.get('[data-testid="ae-advanced-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="ae-lane-mode-custom"]').trigger('click')
 
-    await wrapper.get('[data-testid="ae-tab-archive"]').trigger('click')
+    expect(wrapper.find('[data-testid="ae-lane-picker"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid^="ae-lane-chip-"]')).toHaveLength(6)
+    expect(wrapper.get('[data-testid="ae-lane-convergence-hint"]').text()).toBe(
+      '已按所选 2 个方向收敛并发，确保零冲突',
+    )
+
+    await wrapper.get('[data-testid="ae-start-btn"]').trigger('click')
     await flushPromises()
 
-    const summary = wrapper.get('[data-testid="ae-archive-summary"]')
-    expect(summary.text()).toContain('WAO 自进化收口战报')
-    expect(summary.text()).toContain('已完成（到达截止时刻自动收口）')
-    expect(summary.text()).toContain('仅 PC')
-    expect(summary.text()).not.toContain('###')
-    expect(summary.text()).not.toContain('**')
-    expect(summary.text()).not.toContain('COMPLETED')
-    expect(summary.text()).not.toContain('DEADLINE_REACHED')
-    expect(summary.findAll('strong').map((el) => el.text())).toEqual(['状态', '范围', '结论', '14 项'])
+    expect(api.startAutoEvolveRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxConcurrency: 4,
+        laneMode: 'custom',
+        lanes: ['web_ux', 'ios_native'],
+      }),
+    )
+
+    expect(wrapper.find('[data-testid="ae-lanes-section"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="ae-lane-row-web_ux"]').text()).toContain('Web 体验与减噪')
+    expect(wrapper.get('[data-testid="ae-lane-status-ios_native"]').text()).toBe('排队中')
+
+    // 点击一键急停立即乐观切换全部非终态泳道为「收口中」
+    let resolveStop!: (val: api.AutoEvolveRun) => void
+    vi.mocked(api.stopAutoEvolveRun).mockImplementation(
+      () =>
+        new Promise<api.AutoEvolveRun>((resolve) => {
+          resolveStop = resolve
+        }),
+    )
+    await wrapper.get('[data-testid="ae-kill-switch-btn"]').trigger('click')
+    expect(wrapper.get('[data-testid="ae-lane-status-web_ux"]').text()).toBe('收口中')
+    expect(wrapper.get('[data-testid="ae-lane-status-ios_native"]').text()).toBe('收口中')
+
+    resolveStop({
+      id: 'run-custom-new',
+      ownerMemberId: 'm1',
+      status: 'STOPPING',
+      scope: 'all',
+      focusPrompt: null,
+      autoDecide: true,
+      stopAt: new Date(Date.now() + 120 * 60_000).toISOString(),
+      maxRounds: 5,
+      currentRound: 1,
+      minQuotaPct: 15,
+      dispatchId: 'disp-c',
+      stopReason: 'MANUAL_STOP',
+      deliveredPrs: [],
+      events: [],
+      summaryMarkdown: null,
+      startedAt: new Date().toISOString(),
+      endedAt: null,
+      updatedAt: new Date().toISOString(),
+      orcaOnline: true,
+      notice: null,
+      maxConcurrency: 4,
+      laneMode: 'custom',
+      lanes: ['web_ux', 'ios_native'],
+      laneStates: [
+        {
+          lane: 'web_ux',
+          label: 'Web 体验与减噪',
+          exclusivePaths: ['wao-web/src/components/'],
+          status: 'STOPPING',
+          currentTask: '正在收口',
+          mergedPrCount: 0,
+        },
+        {
+          lane: 'ios_native',
+          label: 'iOS 原生端',
+          exclusivePaths: ['wao-ios/'],
+          status: 'STOPPING',
+          currentTask: null,
+          mergedPrCount: 0,
+        },
+      ],
+    })
+    await flushPromises()
+
+    // 收起弹窗 v-if 完整卸载
+    ae.closeModal()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="auto-evolve-modal"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

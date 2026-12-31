@@ -4,7 +4,11 @@ import {
   fetchAutoEvolveRuns,
   startAutoEvolveRun,
   stopAutoEvolveRun,
+  type AutoEvolveConcurrency,
   type AutoEvolveCurrentResponse,
+  type AutoEvolveLaneId,
+  type AutoEvolveLaneMode,
+  type AutoEvolveLaneStatus,
   type AutoEvolveQuotaHint,
   type AutoEvolveRun,
   type AutoEvolveScope,
@@ -26,6 +30,153 @@ export const AUTO_EVOLVE_SCOPE_OPTIONS: Array<{ value: AutoEvolveScope; label: s
   { value: 'ios', label: '仅 iOS', hint: 'wao-ios 浅色锁定与 5 Tab 护栏内' },
   { value: 'polish', label: '仅体验抛光与 Bug 清零', hint: '聚焦达芬奇留档 P1/P2 与测试债' },
 ]
+
+export const AUTO_EVOLVE_CONCURRENCY_OPTIONS: Array<{
+  value: AutoEvolveConcurrency
+  label: string
+  shortLabel: string
+}> = [
+  { value: 1, label: '1 单线稳健', shortLabel: '1 线程' },
+  { value: 2, label: '2 双线均衡', shortLabel: '2 线程' },
+  { value: 4, label: '4 四线加速', shortLabel: '4 线程' },
+  { value: 6, label: '6 六线满载', shortLabel: '6 线程' },
+]
+
+export const AUTO_EVOLVE_LANE_MODE_OPTIONS: Array<{
+  value: AutoEvolveLaneMode
+  label: string
+}> = [
+  { value: 'auto', label: '智能自动分轨' },
+  { value: 'custom', label: '自选方向' },
+]
+
+export const AUTO_EVOLVE_LANE_OPTIONS: Array<{
+  id: AutoEvolveLaneId
+  label: string
+  exclusivePaths: string[]
+}> = [
+  {
+    id: 'web_ux',
+    label: 'Web 体验与减噪',
+    exclusivePaths: ['wao-web/src/components/', 'wao-web/src/views/'],
+  },
+  {
+    id: 'perf_stability',
+    label: '性能与稳定性',
+    exclusivePaths: ['wao-web/src/composables/', 'wao-web/src/utils/', 'wao-web/src/__tests__/perf*'],
+  },
+  {
+    id: 'ios_native',
+    label: 'iOS 原生端',
+    exclusivePaths: ['wao-ios/'],
+  },
+  {
+    id: 'mac_desktop',
+    label: 'Mac 桌面端',
+    exclusivePaths: ['wao-client/'],
+  },
+  {
+    id: 'server_sync',
+    label: '服务端与同步',
+    exclusivePaths: ['wao-server/', 'docs/api.md'],
+  },
+  {
+    id: 'knowledge_tools',
+    label: '知识库与效率工具',
+    exclusivePaths: [
+      'wao-web/src/views/Knowledge*',
+      'wao-web/src/views/Notes*',
+      'wao-web/src/views/Todo*',
+      'wao-web/src/components/knowledge/',
+      'wao-web/src/components/notes/',
+      'wao-web/src/components/todo/',
+    ],
+  },
+]
+
+const VALID_CONCURRENCIES = new Set<number>([1, 2, 4, 6])
+const VALID_LANE_IDS = new Set<AutoEvolveLaneId>(AUTO_EVOLVE_LANE_OPTIONS.map((item) => item.id))
+
+export function normalizeAutoEvolveConcurrency(raw: unknown): AutoEvolveConcurrency {
+  const num = Number(raw)
+  if (VALID_CONCURRENCIES.has(num)) return num as AutoEvolveConcurrency
+  return 2
+}
+
+export function normalizeAutoEvolveLaneMode(raw: unknown): AutoEvolveLaneMode {
+  return raw === 'custom' ? 'custom' : 'auto'
+}
+
+export function normalizeAutoEvolveLanes(raw: unknown): AutoEvolveLaneId[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<AutoEvolveLaneId>()
+  const result: AutoEvolveLaneId[] = []
+  for (const item of raw) {
+    if (typeof item === 'string' && VALID_LANE_IDS.has(item as AutoEvolveLaneId)) {
+      const id = item as AutoEvolveLaneId
+      if (!seen.has(id)) {
+        seen.add(id)
+        result.push(id)
+      }
+    }
+  }
+  return result
+}
+
+export function resolveAutoEvolveAutoLanes(concurrency: AutoEvolveConcurrency): AutoEvolveLaneId[] {
+  switch (concurrency) {
+    case 1:
+      return ['web_ux']
+    case 2:
+      return ['web_ux', 'ios_native']
+    case 4:
+      return ['web_ux', 'perf_stability', 'ios_native', 'mac_desktop']
+    case 6:
+      return ['web_ux', 'perf_stability', 'ios_native', 'mac_desktop', 'server_sync', 'knowledge_tools']
+  }
+}
+
+export function formatAutoEvolveLaneLabel(laneId: AutoEvolveLaneId | string): string {
+  return AUTO_EVOLVE_LANE_OPTIONS.find((item) => item.id === laneId)?.label ?? String(laneId)
+}
+
+export function formatAutoEvolveLaneStatusLabel(status: AutoEvolveLaneStatus | string): string {
+  switch (status) {
+    case 'QUEUED':
+      return '排队中'
+    case 'RUNNING':
+      return '运行中'
+    case 'STOPPING':
+      return '收口中'
+    case 'STOPPED':
+      return '已停止'
+    case 'COMPLETED':
+      return '已完成'
+    case 'FAILED':
+      return '异常中止'
+    default:
+      return status || '未知'
+  }
+}
+
+export function isTerminalAutoEvolveLaneStatus(status: AutoEvolveLaneStatus | string): boolean {
+  return status === 'STOPPED' || status === 'COMPLETED' || status === 'FAILED'
+}
+
+export function formatAutoEvolveConcurrencySummary(
+  maxConcurrency: number | null | undefined,
+  laneMode: AutoEvolveLaneMode | string | null | undefined,
+  lanes?: AutoEvolveLaneId[] | null,
+): string {
+  const normalizedConcurrency = normalizeAutoEvolveConcurrency(maxConcurrency)
+  const normalizedMode = normalizeAutoEvolveLaneMode(laneMode)
+  const normalizedLanes = normalizeAutoEvolveLanes(lanes)
+  if (normalizedMode === 'custom' && normalizedLanes.length > 0) {
+    const effective = Math.min(normalizedConcurrency, normalizedLanes.length)
+    return `${effective} 线程 · 自选 ${normalizedLanes.length} 方向`
+  }
+  return `${normalizedConcurrency} 线程 · 智能分轨`
+}
 
 export function formatAutoEvolveStopReason(reason: string | null | undefined): string {
   switch (reason) {
@@ -142,6 +293,31 @@ export function formatQuotaResetCountdown(resetAtSec: number | null | undefined,
   }
 
   return `${whenLabel} 刷新 · 剩 ${remainLabel}`
+}
+
+export function formatQuotaResetClock(resetAtSec: number | null | undefined, nowMs: number): string {
+  if (resetAtSec === null || resetAtSec === undefined || !Number.isFinite(resetAtSec) || resetAtSec <= 0) {
+    return ''
+  }
+  const targetMs = resetAtSec * 1000
+  if (targetMs - nowMs <= 0) return '即将刷新'
+
+  const nowDate = new Date(nowMs)
+  const targetDate = new Date(targetMs)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const hhmm = `${pad(targetDate.getHours())}:${pad(targetDate.getMinutes())}`
+
+  const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime()
+  const startOfTarget = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate()).getTime()
+  const dayDiff = Math.round((startOfTarget - startOfToday) / 86_400_000)
+
+  if (dayDiff === 0) {
+    return targetDate.getHours() >= 18 ? `今晚 ${hhmm} 刷新` : `今日 ${hhmm} 刷新`
+  }
+  if (dayDiff === 1) {
+    return targetDate.getHours() < 12 ? `明早 ${hhmm} 刷新` : `明日 ${hhmm} 刷新`
+  }
+  return `${pad(targetDate.getMonth() + 1)}-${pad(targetDate.getDate())} ${hhmm} 刷新`
 }
 
 export function formatRunDuration(
@@ -363,6 +539,9 @@ export interface AutoEvolveLastConfig {
   minQuotaPct: number
   focusPrompt: string
   autoDecide: boolean
+  maxConcurrency: AutoEvolveConcurrency
+  laneMode: AutoEvolveLaneMode
+  lanes: AutoEvolveLaneId[]
   source: 'recent' | 'local'
 }
 
@@ -393,7 +572,21 @@ function readStoredLastConfig(): Omit<AutoEvolveLastConfig, 'source'> | null {
     const minQuotaPct = Math.max(0, Math.min(80, Math.round(Number(parsed.minQuotaPct ?? 15))))
     const focusPrompt = typeof parsed.focusPrompt === 'string' ? parsed.focusPrompt.slice(0, 500) : ''
     const autoDecide = parsed.autoDecide !== false
-    return { scope, durationMinutes, maxRounds, minQuotaPct, focusPrompt, autoDecide }
+    const maxConcurrency = normalizeAutoEvolveConcurrency(parsed.maxConcurrency)
+    const lanes = normalizeAutoEvolveLanes(parsed.lanes)
+    const laneMode: AutoEvolveLaneMode =
+      normalizeAutoEvolveLaneMode(parsed.laneMode) === 'custom' && lanes.length > 0 ? 'custom' : 'auto'
+    return {
+      scope,
+      durationMinutes,
+      maxRounds,
+      minQuotaPct,
+      focusPrompt,
+      autoDecide,
+      maxConcurrency,
+      laneMode,
+      lanes: laneMode === 'custom' ? lanes : [],
+    }
   } catch {
     return null
   }
@@ -414,6 +607,10 @@ function configFromRun(run: AutoEvolveRun): AutoEvolveLastConfig {
   const rawMinutes = Number.isFinite(startMs) && Number.isFinite(stopMs) && stopMs > startMs
     ? (stopMs - startMs) / 60_000
     : 120
+  const maxConcurrency = normalizeAutoEvolveConcurrency(run.maxConcurrency)
+  const lanes = normalizeAutoEvolveLanes(run.lanes)
+  const laneMode: AutoEvolveLaneMode =
+    normalizeAutoEvolveLaneMode(run.laneMode) === 'custom' && lanes.length > 0 ? 'custom' : 'auto'
   return {
     scope: VALID_SCOPES.has(run.scope) ? run.scope : 'all',
     durationMinutes: normalizeDurationMinutes(rawMinutes),
@@ -421,6 +618,9 @@ function configFromRun(run: AutoEvolveRun): AutoEvolveLastConfig {
     minQuotaPct: Math.max(0, Math.min(80, run.minQuotaPct ?? 15)),
     focusPrompt: (run.focusPrompt ?? '').trim(),
     autoDecide: Boolean(run.autoDecide),
+    maxConcurrency,
+    laneMode,
+    lanes: laneMode === 'custom' ? lanes : [],
     source: 'recent',
   }
 }
@@ -580,6 +780,12 @@ async function start(payload: StartAutoEvolvePayload): Promise<AutoEvolveRun | n
     notice.value = run.notice ?? ''
     loaded.value = true
     nowMs.value = Date.now()
+    const savedConcurrency = normalizeAutoEvolveConcurrency(payload.maxConcurrency ?? run.maxConcurrency)
+    const savedLanes = normalizeAutoEvolveLanes(payload.lanes ?? run.lanes)
+    const savedLaneMode: AutoEvolveLaneMode =
+      normalizeAutoEvolveLaneMode(payload.laneMode ?? run.laneMode) === 'custom' && savedLanes.length > 0
+        ? 'custom'
+        : 'auto'
     const savedCfg: Omit<AutoEvolveLastConfig, 'source'> = {
       scope: payload.scope,
       durationMinutes: normalizeDurationMinutes(
@@ -590,6 +796,9 @@ async function start(payload: StartAutoEvolvePayload): Promise<AutoEvolveRun | n
       minQuotaPct: payload.minQuotaPct,
       focusPrompt: (payload.focusPrompt ?? '').trim(),
       autoDecide: payload.autoDecide,
+      maxConcurrency: savedConcurrency,
+      laneMode: savedLaneMode,
+      lanes: savedLaneMode === 'custom' ? savedLanes : [],
     }
     storedLastConfig.value = savedCfg
     writeStoredLastConfig(savedCfg)
@@ -607,6 +816,20 @@ async function stop(): Promise<AutoEvolveRun | null> {
   if (!current || stopping.value) return null
   stopping.value = true
   error.value = ''
+  const previousRun = current
+  // 乐观更新：点击一键急停立即将非终态泳道切换为「收口中」，无需等待网络往返
+  activeRun.value = {
+    ...current,
+    status: 'STOPPING',
+    stopReason: current.stopReason ?? 'MANUAL_STOP',
+    laneStates: Array.isArray(current.laneStates)
+      ? current.laneStates.map((lane) =>
+          isTerminalAutoEvolveLaneStatus(lane.status)
+            ? lane
+            : { ...lane, status: 'STOPPING' as AutoEvolveLaneStatus },
+        )
+      : current.laneStates,
+  }
   try {
     const updated = await stopAutoEvolveRun(current.id)
     if (updated.status === 'RUNNING' || updated.status === 'STOPPING') {
@@ -620,6 +843,7 @@ async function stop(): Promise<AutoEvolveRun | null> {
     nowMs.value = Date.now()
     return updated
   } catch (err) {
+    activeRun.value = previousRun
     error.value = extractErrorMessage(err, '触发一键急停失败，请立即重试')
     return null
   } finally {
