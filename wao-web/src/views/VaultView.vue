@@ -13,14 +13,53 @@ import { toast } from '@/composables/toast'
 import { useNarrowWorkspace } from '@/composables/viewport'
 import { useClientPagination } from '@/composables/clientPagination'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import WaoPagination from '@/components/ui/WaoPagination.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoSelect from '@/components/ui/WaoSelect.vue'
+import type { ContextAction } from '@/types/contextAction'
 import type { VaultItem } from '@/types'
 
 const VAULT_PAGE_SIZE = 9
 const MAX_VAULT_SITE_LENGTH = 2048
+const REVEAL_AUTO_HIDE_MS = 30_000
+const STRONG_PASSWORD_LENGTH = 16
+
+function randomInt(max: number): number {
+  const buf = new Uint32Array(1)
+  const limit = Math.floor(0x100000000 / max) * max
+  let value = 0
+  do {
+    crypto.getRandomValues(buf)
+    value = buf[0]!
+  } while (value >= limit)
+  return value % max
+}
+
+function generateStrongPassword(length = STRONG_PASSWORD_LENGTH): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
+  const lower = 'abcdefghijkmnopqrstuvwxyz'
+  const digits = '23456789'
+  const symbols = '!@#$%^&*_-+=?'
+  const all = upper + lower + digits + symbols
+  const chars = [
+    upper[randomInt(upper.length)]!,
+    lower[randomInt(lower.length)]!,
+    digits[randomInt(digits.length)]!,
+    symbols[randomInt(symbols.length)]!,
+  ]
+  while (chars.length < length) {
+    chars.push(all[randomInt(all.length)]!)
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1)
+    const tmp = chars[i]!
+    chars[i] = chars[j]!
+    chars[j] = tmp
+  }
+  return chars.join('')
+}
 
 function textField(value: string | null | undefined): string {
   return typeof value === 'string' ? value : ''
@@ -35,7 +74,10 @@ const cardMode = ref(true)
 const copiedBadge = ref('')
 let copiedTimer: number | null = null
 const savedTimers = new Map<string, number>()
+const revealTimers = new Map<string, number>()
 const revealGenerations = new Map<string, number>()
+const cardMenu = ref<InstanceType<typeof ContextActionMenu> | null>(null)
+const searchInput = ref<HTMLInputElement | null>(null)
 const groupId = ref('all')
 const newGroupOpen = ref(false)
 const newGroupName = ref('')
@@ -212,15 +254,43 @@ function syncDraftFromItem(entry: FlatItem) {
   }
 }
 
+function clearRevealTimer(id: string) {
+  const timer = revealTimers.get(id)
+  if (timer != null) {
+    window.clearTimeout(timer)
+    revealTimers.delete(id)
+  }
+}
+
+function clearAllRevealTimers() {
+  for (const timer of revealTimers.values()) window.clearTimeout(timer)
+  revealTimers.clear()
+}
+
+function hideCardReveal(id: string) {
+  clearRevealTimer(id)
+  revealGenerations.set(id, (revealGenerations.get(id) ?? 0) + 1)
+  const draft = cardDrafts[id]
+  if (!draft) return
+  draft.revealing = false
+  if (draft.revealed != null) {
+    draft.revealed = null
+    if (!draft.secretModified) draft.secret = ''
+  }
+}
+
+function scheduleRevealAutoHide(id: string) {
+  clearRevealTimer(id)
+  revealTimers.set(id, window.setTimeout(() => {
+    revealTimers.delete(id)
+    hideCardReveal(id)
+  }, REVEAL_AUTO_HIDE_MS))
+}
+
 function resetHiddenReveals(visibleIds: Set<string>) {
-  for (const [id, draft] of Object.entries(cardDrafts)) {
+  for (const id of Object.keys(cardDrafts)) {
     if (visibleIds.has(id)) continue
-    revealGenerations.set(id, (revealGenerations.get(id) ?? 0) + 1)
-    draft.revealing = false
-    if (draft.revealed != null) {
-      draft.revealed = null
-      if (!draft.secretModified) draft.secret = ''
-    }
+    hideCardReveal(id)
   }
 }
 
@@ -240,14 +310,72 @@ function onVaultVisibilityChange() {
   if (document.hidden) hideAllRevealedSecrets()
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return target.matches('input, textarea, select, [contenteditable], [contenteditable="true"]')
+    || Boolean(target.closest('[contenteditable="true"]'))
+}
+
+function onVaultKeydown(event: KeyboardEvent) {
+  if (event.isComposing || itemOpen.value || newGroupOpen.value || confirmation.value) return
+  const isCmdF = (event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f'
+  const isSlash = event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !isEditableElement(event.target)
+  if (isCmdF || isSlash) {
+    event.preventDefault()
+    searchInput.value?.focus()
+    searchInput.value?.select()
+  }
+}
+
+function clearSearchAndBlur() {
+  query.value = ''
+  searchInput.value?.blur()
+}
+
+async function copyFirstFilteredSecret(event: KeyboardEvent) {
+  if (event.isComposing) return
+  const first = filtered.value[0]
+  if (!first) return
+  const draft = ensureDraft(first)
+  const label = draft.name.trim() || first.name || '条目'
+  if (draft.secretModified && draft.secret) {
+    void copyText(draft.secret, `已复制「${label}」密码`)
+    flashCopied(`p:${first.id}`)
+    return
+  }
+  if (first.hasSecret) {
+    const secret = draft.revealed != null ? draft.revealed : await data.revealVaultItem(first.id)
+    if (secret == null) {
+      toast('未能获取密码', 'ri-error-warning-line')
+      return
+    }
+    void copyText(secret, `已复制「${label}」密码`)
+    flashCopied(`p:${first.id}`)
+    return
+  }
+  const user = textField(draft.user).trim() || textField(first.user).trim()
+  if (user) {
+    void copyText(user, `已复制「${label}」账号`)
+    flashCopied(`u:${first.id}`)
+    return
+  }
+  toast(`「${label}」未设置密码或账号`, 'ri-information-line')
+}
+
 onMounted(() => {
   document.addEventListener('visibilitychange', onVaultVisibilityChange)
+  window.addEventListener('blur', hideAllRevealedSecrets)
   window.addEventListener('pagehide', hideAllRevealedSecrets)
+  window.addEventListener('keydown', onVaultKeydown)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVaultVisibilityChange)
+  window.removeEventListener('blur', hideAllRevealedSecrets)
   window.removeEventListener('pagehide', hideAllRevealedSecrets)
+  window.removeEventListener('keydown', onVaultKeydown)
+  hideAllRevealedSecrets()
+  clearAllRevealTimers()
   if (copiedTimer != null) window.clearTimeout(copiedTimer)
   for (const timer of savedTimers.values()) window.clearTimeout(timer)
   savedTimers.clear()
@@ -262,6 +390,7 @@ watch(
     const alive = new Set(list.map((entry) => entry.id))
     for (const id of Object.keys(cardDrafts)) {
       if (!alive.has(id)) {
+        clearRevealTimer(id)
         delete cardDrafts[id]
         revealGenerations.delete(id)
         const timer = savedTimers.get(id)
@@ -312,10 +441,6 @@ const groups = computed(() =>
 /** 新建条目时的默认落点：自己的默认分组，没有就用第一个分组。 */
 const defaultGroupId = computed(
   () => (data.vault ?? []).find((g) => g.isDefault)?.id ?? data.vault?.[0]?.id ?? '',
-)
-/** 默认落点的现名，用于新建条目弹窗的提示文案——默认分组改过名时提示也要跟着改。 */
-const defaultGroupName = computed(
-  () => textField((data.vault ?? []).find((g) => g.id === defaultGroupId.value)?.group) || '未分组',
 )
 
 const retrying = ref(false)
@@ -466,8 +591,12 @@ async function revealCard(entry: FlatItem) {
     if (revealGenerations.get(entry.id) !== gen) return
     if (!visibleItems.value.some((it) => it.id === entry.id)) return
     draft.revealed = secret
-    if (secret != null && !draft.secretModified) draft.secret = secret
-    if (secret == null) toast('未能获取密码', 'ri-error-warning-line')
+    if (secret != null) {
+      if (!draft.secretModified) draft.secret = secret
+      scheduleRevealAutoHide(entry.id)
+    } else {
+      toast('未能获取密码', 'ri-error-warning-line')
+    }
   } finally {
     if (revealGenerations.get(entry.id) === gen) {
       draft.revealing = false
@@ -480,11 +609,67 @@ function toggleCardReveal(entry: FlatItem) {
   if (draft.revealed == null) {
     void revealCard(entry)
   } else {
-    revealGenerations.set(entry.id, (revealGenerations.get(entry.id) ?? 0) + 1)
-    draft.revealed = null
-    draft.revealing = false
-    if (!draft.secretModified) draft.secret = ''
+    hideCardReveal(entry.id)
   }
+}
+
+function generateCardSecret(entry: FlatItem) {
+  const draft = ensureDraft(entry)
+  const generated = generateStrongPassword()
+  draft.secret = generated
+  draft.secretModified = true
+  draft.revealed = generated
+  draft.revealing = false
+  scheduleRevealAutoHide(entry.id)
+}
+
+function copyCardFull(entry: FlatItem) {
+  const draft = ensureDraft(entry)
+  const user = textField(draft.user).trim() || textField(entry.user).trim()
+  const site = textField(draft.site).trim() || textField(entry.site).trim()
+  const lines: string[] = []
+  if (user) lines.push(`账号：${user}`)
+  if (site) lines.push(`网址：${site}`)
+  if (!lines.length) {
+    toast('该条目未填写账号和网址', 'ri-information-line')
+    return
+  }
+  void copyText(lines.join('\n'), '已复制完整条目')
+}
+
+function openCardMenu(event: MouseEvent, entry: FlatItem) {
+  const draft = ensureDraft(entry)
+  const hasSite = Boolean(textField(draft.site).trim() || expandedSiteIds[entry.id])
+  const hasUserOrSite = Boolean(
+    textField(draft.user).trim() || textField(entry.user).trim() ||
+    textField(draft.site).trim() || textField(entry.site).trim(),
+  )
+  const actions: ContextAction[] = []
+  if (!hasSite) {
+    actions.push({
+      id: 'add-site',
+      label: '补充网址',
+      icon: 'ri-link',
+      run: () => openSiteField(entry.id),
+    })
+  }
+  actions.push({
+    id: 'copy-full',
+    label: '复制完整条目',
+    icon: 'ri-file-copy-2-line',
+    disabled: !hasUserOrSite,
+    run: () => copyCardFull(entry),
+  })
+  actions.push({
+    id: 'delete',
+    label: '删除条目',
+    icon: 'ri-delete-bin-line',
+    danger: true,
+    separatorBefore: true,
+    run: () => deleteItem(entry),
+  })
+  const anchor = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  void cardMenu.value?.openAt(event, draft.name.trim() || entry.name || '条目', actions, anchor)
 }
 
 function copyCardUser(entry: FlatItem) {
@@ -595,6 +780,7 @@ const formUser = ref('')
 const formSite = ref('')
 const formNote = ref('')
 const formSecret = ref('')
+const formSecretVisible = ref(false)
 const itemSnapshot = () => JSON.stringify([formGroupId.value, formName.value, formUser.value, formSite.value, formNote.value, formSecret.value])
 const itemOriginal = ref('')
 
@@ -602,13 +788,20 @@ const nameInput = ref<HTMLInputElement | null>(null)
 const savingItem = ref(false)
 const itemError = ref('')
 
+function generateFormSecret() {
+  formSecret.value = generateStrongPassword()
+  formSecretVisible.value = true
+}
+
 async function openNewItem() {
+  cardMenu.value?.close()
   formGroupId.value = groupId.value === 'all' ? defaultGroupId.value : groupId.value
   formName.value = ''
   formUser.value = ''
   formSite.value = ''
   formNote.value = ''
   formSecret.value = ''
+  formSecretVisible.value = false
   itemError.value = ''
   itemOriginal.value = itemSnapshot()
   itemOpen.value = true
@@ -635,6 +828,7 @@ async function saveItem() {
     await nextTick()
     itemOpen.value = false
     formSecret.value = ''
+    formSecretVisible.value = false
   } catch {
     itemError.value = '保存失败，输入已保留，请重试。'
   } finally { savingItem.value = false }
@@ -649,7 +843,10 @@ async function closeItem() {
   if (itemSnapshot() !== itemOriginal.value) {
     if (!formName.value.trim()) { itemError.value = '请填写名称后保存，输入已保留。'; return }
     await saveItem()
-  } else itemOpen.value = false
+  } else {
+    itemOpen.value = false
+    formSecretVisible.value = false
+  }
 }
 async function closeNewGroup() {
   if (savingGroup.value) return
@@ -662,6 +859,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 
 <template>
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
+  <ContextActionMenu ref="cardMenu" />
   <div ref="workspace" class="vault wao-page-frame">
     <div class="vault-workspace">
     <div class="group-col" :class="{ managing: managingGroups }" :style="isMobile ? undefined : { width: `${groupWidth}px` }">
@@ -717,7 +915,16 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
       <div class="spacer"></div>
       <div class="vault-search-box">
         <i class="ri-search-line" aria-hidden="true" />
-        <input v-model="query" class="vault-search f-input" type="search" aria-label="搜索密码条目" placeholder="搜索名称、账号、网址或备注" />
+        <input
+          ref="searchInput"
+          v-model="query"
+          class="vault-search f-input"
+          type="search"
+          aria-label="搜索密码条目"
+          placeholder="搜索名称、账号或网址（/）"
+          @keydown.escape.prevent="clearSearchAndBlur"
+          @keydown.enter.prevent="copyFirstFilteredSecret($event)"
+        />
       </div>
       <div class="view-switch" role="group" aria-label="密码本视图切换">
         <button type="button" :class="{ on: cardMode }" title="卡片墙视图" aria-label="卡片墙视图" @click="cardMode = true"><i class="ri-layout-grid-line" aria-hidden="true" /></button>
@@ -799,23 +1006,14 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
               </div>
               <div class="vc-head-actions">
                 <button
-                  v-if="!textField(ensureDraft(it).site).trim() && !expandedSiteIds[it.id]"
                   type="button"
-                  class="vc-add-site-btn"
-                  title="补充网址"
-                  aria-label="补充网址"
-                  @click="openSiteField(it.id)"
+                  class="vc-more-btn"
+                  title="更多操作"
+                  aria-label="更多操作"
+                  aria-haspopup="menu"
+                  @click.stop="openCardMenu($event, it)"
                 >
-                  <i class="ri-link" aria-hidden="true" /><span>补充网址</span>
-                </button>
-                <button
-                  type="button"
-                  class="vc-del-btn"
-                  title="删除条目"
-                  aria-label="删除条目"
-                  @click="deleteItem(it)"
-                >
-                  <i class="ri-delete-bin-line" aria-hidden="true" />
+                  <i class="ri-more-fill" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -898,6 +1096,15 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
                     @click="toggleCardReveal(it)"
                   >
                     <i :class="ensureDraft(it).revealed == null ? 'ri-eye-off-line' : 'ri-eye-line'" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="vc-act"
+                    title="生成 16 位强密码"
+                    aria-label="生成 16 位强密码"
+                    @click="generateCardSecret(it)"
+                  >
+                    <i class="ri-magic-line" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -988,14 +1195,14 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
     <!-- 新建条目弹层 -->
     <template v-if="itemOpen">
       <div class="modal-mask" @click="closeItem()"></div>
-      <div class="modal">
+      <div v-dialog-focus class="modal" role="dialog" aria-modal="true" aria-labelledby="vault-new-item-title">
         <div class="modal-head">
-          <div class="modal-title">新建条目</div>
+          <div id="vault-new-item-title" class="modal-title">新建条目</div>
           <div class="spacer"></div>
           <button type="button" class="icon-btn" aria-label="关闭" title="关闭" @click="closeItem()"><i class="ri-close-line" aria-hidden="true"></i></button>
         </div>
         <fieldset class="modal-body" :disabled="savingItem" style="border: 0; margin: 0; min-width: 0">
-          <label class="f-label">分组 <span class="optional">点选分组；全部视图默认放入“{{ defaultGroupName }}”</span></label>
+          <label class="f-label">分组</label>
           <div class="group-choices" role="group" aria-label="条目分组"><button v-for="g in data.vault" :key="g.id" type="button" :aria-pressed="formGroupId === g.id" :class="{ on: formGroupId === g.id }" @click="formGroupId = g.id">{{ g.group }}</button></div>
           <label class="f-label">名称</label>
           <input ref="nameInput" v-model="formName" class="f-input" placeholder="例如「家庭 Wi-Fi」" />
@@ -1004,7 +1211,37 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
           <label class="f-label">网址</label>
           <input v-model="formSite" name="vault-site" :maxlength="MAX_VAULT_SITE_LENGTH" autocomplete="off" class="f-input" placeholder="选填" />
           <label class="f-label">密码</label>
-          <input v-model="formSecret" type="password" name="vault-secret" autocomplete="new-password" class="f-input" placeholder="选填" />
+          <div class="secret-input-wrap">
+            <input
+              v-model="formSecret"
+              :type="formSecretVisible ? 'text' : 'password'"
+              name="vault-secret"
+              autocomplete="new-password"
+              class="f-input secret-input"
+              :class="{ 'wao-mono': formSecretVisible && formSecret }"
+              placeholder="选填"
+            />
+            <div class="secret-input-acts">
+              <button
+                type="button"
+                class="secret-act-btn"
+                :title="formSecretVisible ? '隐藏密码' : '显示密码'"
+                :aria-label="formSecretVisible ? '隐藏密码' : '显示密码'"
+                @click="formSecretVisible = !formSecretVisible"
+              >
+                <i :class="formSecretVisible ? 'ri-eye-line' : 'ri-eye-off-line'" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                class="secret-act-btn"
+                title="生成 16 位强密码"
+                aria-label="生成 16 位强密码"
+                @click="generateFormSecret"
+              >
+                <i class="ri-magic-line" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
           <label class="f-label">备注</label>
           <textarea v-model="formNote" class="f-textarea" rows="2" placeholder="选填"></textarea>
         </fieldset>
@@ -1047,9 +1284,10 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .group-scroll, .item-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
 .vault-search { max-width: 260px; }
-.group-choices { display: flex; flex-wrap: wrap; gap: 8px; }
-.group-choices button { border: 1px solid var(--wao-line); border-radius: 7px; background: var(--wao-bg-card); color: var(--wao-text); padding: 7px 12px; cursor: pointer; }
-.group-choices button.on { color: var(--wao-primary-text); border-color: var(--wao-primary); background: var(--wao-primary-soft); }
+.group-choices { display: flex; flex-wrap: wrap; gap: var(--wao-space-1); }
+.group-choices button { border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text-2); padding: 6px 12px; font-size: var(--wao-font-help); cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+.group-choices button:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.group-choices button.on { color: var(--wao-text); border-color: var(--wao-line-strong); background: var(--wao-bg-hover-2); font-weight: 600; }
 @container app-main (max-width: 760px) { .vtop { flex-wrap: wrap; } .vault-search { max-width: none; flex: 1; min-width: 140px; } }
 .vault {
   padding: 16px 24px 40px;
@@ -1146,8 +1384,8 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 .group-manage:hover,
 .group-manage.on {
-  color: var(--wao-primary-text);
-  background: var(--wao-primary-soft);
+  color: var(--wao-text);
+  background: var(--wao-bg-hover-2);
 }
 .btn-ghost {
   height: 32px;
@@ -1232,7 +1470,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   color: var(--wao-text-3);
 }
 .group-btn.on .gb-icon {
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
 }
 .col-label {
   padding: 2px 8px 6px;
@@ -1258,11 +1496,11 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   background: var(--wao-bg-hover);
 }
 .group-btn.on {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
   font-weight: 600;
 }
-.group-btn.drop-target { outline: 2px solid var(--wao-primary); outline-offset: -2px; background: var(--wao-primary-soft); }
+.group-btn.drop-target { outline: 2px solid var(--wao-line-strong); outline-offset: -2px; background: var(--wao-bg-hover-2); }
 .group-edit-row {
   min-height: 32px;
   display: flex;
@@ -1278,7 +1516,6 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .group-action:hover { background: var(--wao-bg-card); color: var(--wao-text); }
 .group-action.danger:hover { color: var(--wao-danger-strong); }
 .group-action:disabled { opacity: .25; cursor: not-allowed; }
-.optional { color: var(--wao-text-faint); font-weight: 400; }
 .gb-label {
   flex: 1;
   text-align: left;
@@ -1362,7 +1599,8 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   box-shadow: var(--wao-shadow-card-hover);
 }
 .vault-card:focus-within {
-  border-color: var(--wao-primary);
+  border-color: var(--wao-line-strong);
+  box-shadow: var(--wao-shadow-card-hover);
 }
 .vault-card.dragging {
   opacity: 0.5;
@@ -1430,7 +1668,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 .vc-grow-textarea:focus {
   background: var(--wao-bg-card);
-  border-color: var(--wao-primary);
+  border-color: var(--wao-line-strong);
 }
 .vc-name-wrap {
   margin: -1px 0 0 -5px;
@@ -1479,45 +1717,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   align-items: center;
   gap: 2px;
 }
-.vc-add-site-btn {
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-checkbox);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-2);
-  font: inherit;
-  font-size: var(--wao-font-caption);
-  white-space: nowrap;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-.vault-card:is(:hover, :focus-within) .vc-add-site-btn,
-.vc-add-site-btn:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-.vc-add-site-btn:hover {
-  border-color: var(--wao-primary-line);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-}
-@media (max-width: 760px), (hover: none), (pointer: coarse) {
-  .vc-add-site-btn {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-.vc-del-btn {
+.vc-more-btn {
   flex: none;
   display: inline-grid;
   place-items: center;
@@ -1526,19 +1726,24 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
   cursor: pointer;
-  opacity: 0.55;
+  opacity: 0;
   transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
 }
-.vault-card:hover .vc-del-btn,
-.vault-card:focus-within .vc-del-btn,
-.vc-del-btn:focus-visible {
+.vault-card:is(:hover, :focus-within) .vc-more-btn,
+.vc-more-btn:focus-visible {
   opacity: 1;
 }
-.vc-del-btn:hover {
-  background: var(--wao-danger-bg);
-  color: var(--wao-danger-strong);
+.vc-more-btn:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+@media (max-width: 760px), (hover: none), (pointer: coarse) {
+  .vc-more-btn {
+    opacity: 1;
+  }
 }
 .vc-fields {
   display: flex;
@@ -1590,7 +1795,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 .vc-input:focus {
   background: var(--wao-bg-card);
-  border-color: var(--wao-primary);
+  border-color: var(--wao-line-strong);
 }
 .vc-pass {
   color: var(--wao-text-faint);
@@ -1629,6 +1834,14 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   color: var(--wao-text-3);
   font-size: var(--wao-font-help);
   cursor: pointer;
+  opacity: 0.42;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.vault-card:is(:hover, :focus-within) .vc-act,
+.vc-row:is(:hover, :focus-within) .vc-act,
+.vc-act:focus-visible,
+.vc-act.copied {
+  opacity: 1;
 }
 .vc-act:hover:not(:disabled) {
   background: var(--wao-bg-hover);
@@ -1641,7 +1854,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   color: var(--wao-note-save);
 }
 .vc-act:disabled {
-  opacity: 0.35;
+  opacity: 0.28;
   cursor: not-allowed;
 }
 .vault-card.is-list {
@@ -1827,8 +2040,39 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 .f-input:focus,
 .f-textarea:focus {
-  border-color: var(--wao-primary);
-  box-shadow: 0 0 0 3px rgba(67, 88, 214, 0.12);
+  border-color: var(--wao-line-strong);
+  box-shadow: var(--wao-shadow-card-hover);
+}
+.secret-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.secret-input {
+  padding-right: 68px;
+}
+.secret-input-acts {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.secret-act-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+}
+.secret-act-btn:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .f-textarea {
   resize: vertical;
@@ -1890,21 +2134,23 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 
   .item-col { width: auto; max-width: none; border-right: 0; }
   .item-scroll { padding: var(--wao-space-1); }
-  .vc-del-btn { opacity: 1; }
+  .vc-more-btn,
+  .vc-act { opacity: 1; }
   .vc-grow-wrap,
   .vc-input { font-size: var(--wao-font-body); }
   .vc-label { padding-top: 4px; }
 }
 @container app-main (max-width: 760px) { .vault .group-col { flex: 0 0 auto; max-height: 25%; } .vault .item-col { flex: 1; min-height: 0; } }
 @media (max-width: 760px), (hover: none), (pointer: coarse) {
-  .group-action, .vc-act, .vc-del-btn, .icon-btn, .group-manage, .btn-primary, .retry {
+  .group-action, .vc-act, .vc-more-btn, .icon-btn, .group-manage, .btn-primary, .retry {
     min-width: 44px;
     min-height: 44px;
   }
   .vc-meta :deep(.wao-select-trigger) {
     min-height: 44px;
   }
-  .vc-del-btn { opacity: 1; }
+  .vc-more-btn,
+  .vc-act { opacity: 1; }
   .group-edit-row { flex-wrap: wrap; }
 }
 </style>
