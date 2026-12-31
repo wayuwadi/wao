@@ -16,13 +16,47 @@ const hostStyle = computed(() => ({
 }))
 
 let restTimer: ReturnType<typeof setInterval> | undefined
+let restTimerMs = 0
+let windowBlurred = false
 let composeResizeObserver: ResizeObserver | undefined
 let composeMutationObserver: MutationObserver | undefined
 let observedComposeEl: Element | null = null
 let measureRafId: number | null = null
 
+function shouldRemeasureForMutations(records: MutationRecord[]): boolean {
+  if (observedComposeEl && !observedComposeEl.isConnected) return true
+  for (const record of records) {
+    const targetEl =
+      record.target instanceof Element ? record.target : record.target.parentElement
+    if (targetEl?.closest('.im-stream, .im-inbox-list, .water-rest-host')) continue
+    if (!observedComposeEl) {
+      for (const node of record.addedNodes) {
+        if (node instanceof Element) return true
+      }
+      continue
+    }
+    const checkNodes = (nodes: NodeList) => {
+      for (const node of nodes) {
+        if (!(node instanceof Element)) continue
+        if (node === observedComposeEl || node.contains(observedComposeEl)) return true
+        if (node.matches('.im-compose-wrap, .im-compose')) return true
+        if (node.querySelector('.im-compose-wrap, .im-compose')) return true
+      }
+      return false
+    }
+    if (checkNodes(record.addedNodes) || checkNodes(record.removedNodes)) return true
+  }
+  return false
+}
+
 function scheduleMeasure() {
-  if (typeof window === 'undefined' || (typeof document !== 'undefined' && document.hidden)) return
+  if (
+    typeof window === 'undefined' ||
+    windowBlurred ||
+    (typeof document !== 'undefined' && document.hidden)
+  ) {
+    return
+  }
   if (typeof window.requestAnimationFrame !== 'function') {
     measureBottomClearance()
     return
@@ -35,7 +69,14 @@ function scheduleMeasure() {
 }
 
 function measureBottomClearance() {
-  if (typeof window === 'undefined' || typeof document === 'undefined' || document.hidden) return
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    windowBlurred ||
+    document.hidden
+  ) {
+    return
+  }
   const candidates = document.querySelectorAll('.im-compose-wrap, .im-compose')
   let activeEl: Element | null = null
   let highestNeeded = DEFAULT_BOTTOM_OFFSET_PX
@@ -54,7 +95,10 @@ function measureBottomClearance() {
 
   // 限制最大上移，确保极矮窗口内卡片顶部不被推出视口
   const maxSafeOffset = Math.max(DEFAULT_BOTTOM_OFFSET_PX, window.innerHeight - 160)
-  bottomOffsetPx.value = Math.min(highestNeeded, maxSafeOffset)
+  const nextOffset = Math.min(highestNeeded, maxSafeOffset)
+  if (nextOffset !== bottomOffsetPx.value) {
+    bottomOffsetPx.value = nextOffset
+  }
 
   if (composeResizeObserver && observedComposeEl !== activeEl) {
     if (observedComposeEl) composeResizeObserver.unobserve(observedComposeEl)
@@ -64,21 +108,40 @@ function measureBottomClearance() {
 }
 
 function syncRestTimer() {
-  const active =
-    reminder.mode === 'resting-expanded' ||
-    reminder.mode === 'resting-collapsed' ||
-    reminder.mode === 'prompt'
-  if (active && !restTimer) {
+  const targetMs =
+    reminder.mode === 'resting-expanded' || reminder.mode === 'resting-collapsed'
+      ? 1000
+      : reminder.mode === 'prompt'
+        ? 15_000
+        : 0
+  if (targetMs === 0) {
+    if (restTimer) {
+      clearInterval(restTimer)
+      restTimer = undefined
+    }
+    restTimerMs = 0
+    return
+  }
+  if (restTimerMs !== targetMs || !restTimer) {
+    if (restTimer) clearInterval(restTimer)
+    restTimerMs = targetMs
     restTimer = setInterval(() => {
+      if (windowBlurred || (typeof document !== 'undefined' && document.hidden)) return
       reminder.tickRest(Date.now())
-    }, 1000)
-  } else if (!active && restTimer) {
-    clearInterval(restTimer)
-    restTimer = undefined
+    }, targetMs)
+  }
+}
+
+function onBlur() {
+  windowBlurred = true
+  if (measureRafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+    window.cancelAnimationFrame(measureRafId)
+    measureRafId = null
   }
 }
 
 function onFocus() {
+  windowBlurred = false
   measureBottomClearance()
   if (!document.hidden) {
     reminder.evaluateTrigger(Date.now())
@@ -151,13 +214,14 @@ onMounted(() => {
     })
   }
   if (typeof MutationObserver !== 'undefined' && document.body) {
-    composeMutationObserver = new MutationObserver(() => {
-      if (reminder.mode !== 'hidden') {
+    composeMutationObserver = new MutationObserver((records) => {
+      if (reminder.mode !== 'hidden' && shouldRemeasureForMutations(records)) {
         scheduleMeasure()
       }
     })
   }
   syncComposeObservers(reminder.mode !== 'hidden')
+  window.addEventListener('blur', onBlur)
   window.addEventListener('focus', onFocus)
   window.addEventListener('resize', onResize)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -174,6 +238,7 @@ onBeforeUnmount(() => {
     clearInterval(restTimer)
     restTimer = undefined
   }
+  restTimerMs = 0
   composeResizeObserver?.disconnect()
   composeResizeObserver = undefined
   observedComposeEl = null
@@ -183,6 +248,7 @@ onBeforeUnmount(() => {
     window.cancelAnimationFrame(measureRafId)
     measureRafId = null
   }
+  window.removeEventListener('blur', onBlur)
   window.removeEventListener('focus', onFocus)
   window.removeEventListener('resize', onResize)
   document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -500,8 +566,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--wao-water-rest-border);
   background: var(--wao-water-rest-bg);
   box-shadow: var(--wao-water-rest-shadow);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   color: var(--wao-text);
   pointer-events: auto;
   animation: waoPop 0.22s ease-out;
@@ -805,8 +869,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--wao-water-rest-border);
   background: var(--wao-water-rest-bg);
   box-shadow: var(--wao-water-rest-shadow);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   pointer-events: auto;
 }
 

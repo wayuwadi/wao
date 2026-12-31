@@ -8,6 +8,21 @@ const fetchProjectsMock = vi.fn(async () => [])
 const fetchTasksMock = vi.fn(async () => [])
 const inboxMock = vi.fn()
 const messagesMock = vi.fn()
+let fakeConversationCache = false
+
+vi.mock('@/utils/conversationCache', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/conversationCache')>()
+  return {
+    ...actual,
+    isConversationCacheAvailable: () => (fakeConversationCache ? true : actual.isConversationCacheAvailable()),
+    saveChatImageCache: (...args: Parameters<typeof actual.saveChatImageCache>) =>
+      fakeConversationCache ? Promise.resolve() : actual.saveChatImageCache(...args),
+    loadChatImageCache: (...args: Parameters<typeof actual.loadChatImageCache>) =>
+      fakeConversationCache ? Promise.resolve(undefined) : actual.loadChatImageCache(...args),
+    touchChatImageCache: (...args: Parameters<typeof actual.touchChatImageCache>) =>
+      fakeConversationCache ? Promise.resolve() : actual.touchChatImageCache(...args),
+  }
+})
 
 vi.mock('@/api/board', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/board')>()
@@ -28,9 +43,13 @@ vi.mock('@/api/conversations', async (importOriginal) => {
 })
 
 import HomeWaoTimeStage from '@/components/home/HomeWaoTimeStage.vue'
+import ChatImage from '@/components/chat/ChatImage.vue'
+import WaterRestReminderHost from '@/components/overlays/WaterRestReminderHost.vue'
+import { fileUrl } from '@/api/conversations'
 import { useDataStore } from '@/stores/data'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
+import { useWaterRestReminder } from '@/stores/waterRestReminder'
 
 const readSrc = (rel: string) => readFileSync(resolve(__dirname, '..', rel), 'utf8')
 
@@ -112,8 +131,11 @@ describe('永久性能防回归门禁（4 条铁律）', () => {
     expect(extractCssRuleBody(commCss, '.im-stream')).toContain('contain: layout style')
     expect(extractCssRuleBody(commCss, '.im-inbox-list')).toContain('contain: layout style')
     expect(extractCssRuleBody(commCss, '.im .im-contact')).toContain('contain: layout style')
-    expect(extractCssRuleBody(commCss, '.im .im-contact')).toContain('content-visibility: auto')
-    expect(extractCssRuleBody(commCss, '.im-message')).toContain('contain: layout style')
+    expect(commCss).not.toContain('content-visibility')
+    expect(commCss).not.toContain('contain-intrinsic-size')
+    expect(extractCssRuleBody(commCss, '.im-message')).not.toContain('content-visibility')
+    expect(extractCssRuleBody(commCss, '.im-message')).toContain('contain: style')
+    expect(extractCssRuleBody(commCss, '.im-message')).not.toContain('contain: layout')
     expect(extractCssRuleBody(commCss, '.im-compose')).toContain('contain: style')
 
     const notesSrc = readSrc('views/NotesView.vue')
@@ -173,7 +195,22 @@ describe('永久性能防回归门禁（4 条铁律）', () => {
     expect(readSrc('components/chat/ChatMessageStream.vue')).toMatch(/class="im-quote-thumb"[\s\S]*?loading="lazy"[\s\S]*?decoding="async"/)
 
     expect(readSrc('components/tabs/TabWorkspace.vue')).toContain('MAX_RETAINED_INACTIVE_TABS = 1')
-    expect(readSrc('stores/conversations.ts')).toContain('MAX_MEMORY_IMAGE_URLS = 24')
+    const convSrc = readSrc('stores/conversations.ts')
+    expect(convSrc).toContain('MAX_MEMORY_IMAGE_URLS = 24')
+    expect(convSrc).toContain('ACTIVE_ROOM_WARM_LIMIT = 20')
+    expect(convSrc).toContain('pinnedImageUrls')
+    expect(convSrc).toContain('function pinChatImage')
+    expect(convSrc).toContain('function unpinChatImage')
+    const chatImageSrc = readSrc('components/chat/ChatImage.vue')
+    expect(chatImageSrc).toContain('store.pinChatImage(')
+    expect(chatImageSrc).toContain('store.unpinChatImage(')
+    const waterHostSrc = readSrc('components/overlays/WaterRestReminderHost.vue')
+    expect(waterHostSrc).toContain('shouldRemeasureForMutations')
+    expect(waterHostSrc).toContain(".im-stream, .im-inbox-list, .water-rest-host")
+    expect(waterHostSrc).not.toMatch(/backdrop-filter:(?!\s*none\b)/i)
+    const roomGuardSrc = readSrc('components/chat/RoomThread.vue')
+    expect(roomGuardSrc).toContain('schedulePlaceTools')
+    expect(roomGuardSrc).toContain('streamScrolling')
     expect(readSrc('utils/resourceThumbCache.ts')).toContain('MAX_MEMORY_THUMBS = 64')
     expect(readSrc('components/home/HomeParticleBackdrop.vue')).toContain('windowBlurred')
     expect(readSrc('components/home/HomeParticleBackdrop.vue')).toContain('element.width = 0')
@@ -346,5 +383,136 @@ describe('永久性能防回归门禁（4 条铁律）', () => {
     await flushPromises()
     expect(messagesMock.mock.calls.length).toBe(callsAfterFirst)
     expect(() => store.pruneChatImagesExcept('r1')).not.toThrow()
+  })
+
+  it('行为守卫：挂载 30 张 ChatImage 期间禁止 LRU 驱逐抖动与白块回退，卸载后立即回收超额缓存', async () => {
+    fakeConversationCache = true
+    let blobSeq = 0
+    const revokedUrls: string[] = []
+    const OriginalURL = URL
+    class TestURL extends OriginalURL {}
+    TestURL.createObjectURL = vi.fn(() => `blob:pin-guard-${++blobSeq}`)
+    TestURL.revokeObjectURL = vi.fn((url: string) => {
+      revokedUrls.push(url)
+    })
+    vi.stubGlobal('URL', TestURL)
+    try {
+      setActivePinia(createPinia())
+      const session = useSessionStore()
+      session.accept({
+        accountId: 'acc-pin-guard',
+        member: { id: 'wg', name: '娃哥', initial: '娃', color: '#4358d6', role: '' },
+        identities: [],
+        createdAt: '2026-12-31T00:00:00Z',
+      })
+      const store = useConversations()
+      await flushPromises()
+
+      const urls = Array.from({ length: 30 }, (_, idx) => fileUrl('room-thrash', idx + 1, 0))
+      const wrappers = urls.map((url, idx) =>
+        mount(ChatImage, {
+          props: { source: url, name: `shot-${idx + 1}.png` },
+        }),
+      )
+      await flushPromises()
+
+      const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+      for (const url of urls) {
+        store.seedChatImage(url, pngBlob)
+      }
+      await flushPromises()
+
+      expect(revokedUrls).toHaveLength(0)
+      for (let i = 0; i < wrappers.length; i++) {
+        const img = wrappers[i]!.find('img')
+        expect(img.exists(), `第 ${i + 1} 张挂载中图片不得退回 loading 占位`).toBe(true)
+        expect(img.attributes('src')).toMatch(/^blob:pin-guard-/)
+        expect(store.resolveChatImage(urls[i]!)).toMatch(/^blob:pin-guard-/)
+      }
+      expect(revokedUrls).toHaveLength(0)
+
+      for (const w of wrappers) w.unmount()
+      await flushPromises()
+      expect(revokedUrls.length).toBeGreaterThanOrEqual(6)
+    } finally {
+      fakeConversationCache = false
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('行为守卫：喝水提醒弹出后 .im-stream 变更不触发输入栏重测，且滚动位置保持 0px 跳变', async () => {
+    const origRaf = globalThis.requestAnimationFrame
+    const origCaf = globalThis.cancelAnimationFrame
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0)
+      return 1
+    }) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = vi.fn()
+
+    const compose = document.createElement('div')
+    compose.className = 'im-compose-wrap'
+    const getRectSpy = vi.fn(
+      () =>
+        ({
+          top: 808,
+          bottom: 900,
+          left: 320,
+          right: 1440,
+          width: 1120,
+          height: 92,
+          x: 320,
+          y: 808,
+          toJSON: () => {},
+        }) as DOMRect,
+    )
+    compose.getBoundingClientRect = getRectSpy
+    document.body.appendChild(compose)
+
+    const stream = document.createElement('div')
+    stream.className = 'im-stream'
+    Object.defineProperty(stream, 'scrollTop', { configurable: true, writable: true, value: 420 })
+    document.body.appendChild(stream)
+
+    const origInnerHeight = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+
+    try {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      const reminder = useWaterRestReminder()
+      reminder.mode = 'hidden'
+      const wrapper = mount(WaterRestReminderHost, {
+        global: {
+          plugins: [pinia],
+          stubs: {
+            Teleport: { template: '<div data-teleport-stub><slot /></div>' },
+          },
+        },
+      })
+      await flushPromises()
+
+      reminder.mode = 'prompt'
+      await flushPromises()
+      expect(wrapper.find('[data-testid="water-rest-reminder-card"]').exists()).toBe(true)
+
+      getRectSpy.mockClear()
+      const toolbarNode = document.createElement('div')
+      toolbarNode.className = 'im-hover-tools'
+      stream.appendChild(toolbarNode)
+      await flushPromises()
+      stream.removeChild(toolbarNode)
+      await flushPromises()
+
+      expect(getRectSpy).not.toHaveBeenCalled()
+      expect(stream.scrollTop).toBe(420)
+
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      compose.remove()
+      stream.remove()
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCaf
+    }
   })
 })

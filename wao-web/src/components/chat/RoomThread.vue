@@ -3881,6 +3881,12 @@ let hoverMoveRaf = 0
 let hoverMoveQueued = false
 let pendingHoverMove: { row: HTMLElement; key: string; clientX: number } | null = null
 let lastHoverClientX = Number.NaN
+let streamScrolling = false
+let streamScrollIdleTimer: ReturnType<typeof setTimeout> | undefined
+let placeToolsRaf = 0
+let placeToolsQueued = false
+let lastPointerClientX = Number.NaN
+let lastPointerClientY = Number.NaN
 const hoveredRowKey = ref<string | null>(null)
 const focusedRowKey = ref<string | null>(null)
 const insideTopRowKey = ref<string | null>(null)
@@ -4007,6 +4013,27 @@ function updateToolbarInsideTop(row: HTMLElement | undefined, key: string | null
 }
 function onMessageRowEnter(event: Event, key: string) {
   if (!(event.currentTarget instanceof HTMLElement)) return
+  const clientX =
+    event.type !== 'focusin' && 'clientX' in event && typeof (event as MouseEvent).clientX === 'number'
+      ? (event as MouseEvent).clientX
+      : Number.NaN
+  const clientY =
+    event.type !== 'focusin' && 'clientY' in event && typeof (event as MouseEvent).clientY === 'number'
+      ? (event as MouseEvent).clientY
+      : Number.NaN
+  if (Number.isFinite(clientX) && Number.isFinite(clientY)) {
+    if (
+      streamScrolling &&
+      Number.isFinite(lastPointerClientX) &&
+      Number.isFinite(lastPointerClientY) &&
+      Math.abs(clientX - lastPointerClientX) < 2 &&
+      Math.abs(clientY - lastPointerClientY) < 2
+    ) {
+      return
+    }
+    lastPointerClientX = clientX
+    lastPointerClientY = clientY
+  }
   const row = event.currentTarget
   const switchedRow = toolbarAnchorRowKey.value !== key
   if (activeMessageRow && activeMessageRow !== row) {
@@ -4023,10 +4050,6 @@ function onMessageRowEnter(event: Event, key: string) {
     cachedHoverToolbarWidth = 0
   }
   if (isToolbarLockedForRow(key)) return
-  const clientX =
-    event.type !== 'focusin' && 'clientX' in event && typeof (event as MouseEvent).clientX === 'number'
-      ? (event as MouseEvent).clientX
-      : Number.NaN
   if (Number.isFinite(clientX)) {
     updateToolbarAnchorFromClientX(row, key, clientX)
   } else if (switchedRow || activeHoverLeft === null) {
@@ -4088,6 +4111,19 @@ function flushPendingHoverMove() {
 }
 function onMessageRowMove(event: PointerEvent, key: string) {
   if (!(event.currentTarget instanceof HTMLElement)) return
+  if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+    if (
+      streamScrolling &&
+      Number.isFinite(lastPointerClientX) &&
+      Number.isFinite(lastPointerClientY) &&
+      Math.abs(event.clientX - lastPointerClientX) < 2 &&
+      Math.abs(event.clientY - lastPointerClientY) < 2
+    ) {
+      return
+    }
+    lastPointerClientX = event.clientX
+    lastPointerClientY = event.clientY
+  }
   const row = event.currentTarget
   if (hoveredRowKey.value !== key || toolbarAnchorRowKey.value !== key) {
     onMessageRowEnter(event, key)
@@ -4164,8 +4200,33 @@ function placeTools() {
     }
   }
 }
+function markStreamScrolling() {
+  streamScrolling = true
+  clearTimeout(streamScrollIdleTimer)
+  streamScrollIdleTimer = setTimeout(() => {
+    streamScrolling = false
+    streamScrollIdleTimer = undefined
+  }, 140)
+}
+function schedulePlaceTools() {
+  if (!activeMessageRow || !(hoveredRowKey.value || focusedRowKey.value)) return
+  if (typeof requestAnimationFrame !== 'function') {
+    placeTools()
+    return
+  }
+  if (placeToolsQueued) return
+  placeToolsQueued = true
+  const id = requestAnimationFrame(() => {
+    placeToolsQueued = false
+    placeToolsRaf = 0
+    if (!alive) return
+    placeTools()
+  })
+  if (placeToolsQueued) placeToolsRaf = id
+}
 function scrolled() {
-  placeTools()
+  markStreamScrolling()
+  schedulePlaceTools()
   const el = stream.value
   if (!el || !props.visible || document.hidden || !hasUsableStreamLayout(el)) return
   if (applyingViewportRestore || trimmingBottomRows || pendingAnchor || pendingBottomRestore) return
@@ -4218,7 +4279,7 @@ function scrolled() {
   // or with fractional Retina scrollTop rounding. Only an actual scroll movement away
   // from the pinned bottom position means the reader has moved away.
   const stillPinned =
-    pinnedTop !== undefined && Math.abs(el.scrollTop - pinnedTop) <= 1.5
+    !away.value && pinnedTop !== undefined && Math.abs(el.scrollTop - pinnedTop) <= 1.5
   const layoutShiftedWhilePinned =
     canFollowBottom() &&
     (stillPinned ||
@@ -6804,7 +6865,7 @@ onMounted(() => {
         } else if (hasUsableStreamLayout(el)) {
           recordStreamGeometry(el)
         }
-        placeTools()
+        schedulePlaceTools()
       }
       if (typeof requestAnimationFrame === 'function') {
         streamResizeQueued = true
@@ -6865,6 +6926,14 @@ onBeforeUnmount(() => {
   clearTouchScrollProtection()
   saveCurrentViewport(true)
   stream.value?.removeEventListener('load', onStreamMediaLoad, true)
+  clearTimeout(streamScrollIdleTimer)
+  streamScrollIdleTimer = undefined
+  streamScrolling = false
+  placeToolsQueued = false
+  if (placeToolsRaf) {
+    cancelAnimationFrame(placeToolsRaf)
+    placeToolsRaf = 0
+  }
   streamResize?.disconnect()
   streamResizeQueued = false
   if (streamResizeRaf) {

@@ -90,8 +90,9 @@ const PREFETCH_BATCH_LIMIT = 3
 const PREFETCH_CONCURRENCY = 2
 const AVATAR_CONCURRENCY = 4
 const IMAGE_WARM_CONCURRENCY = 3
-const ACTIVE_ROOM_WARM_LIMIT = 30
+const ACTIVE_ROOM_WARM_LIMIT = 20
 const PREFETCH_ROOM_WARM_LIMIT = 8
+const IMAGE_RECENT_USE_GRACE_MS = 5_000
 
 export function initialRoom(rooms: Room[], saved: string | null) {
   return rooms.find((r) => r.id === saved) ?? rooms.find((r) => r.direct) ?? rooms[0]
@@ -304,6 +305,8 @@ export const useConversations = defineStore('conversations', () => {
   const avatarUrls = shallowReactive(new Map<string, string>())
   const loadingAvatars = new Set<string>()
   const imageUrls = shallowReactive(new Map<string, string>())
+  const pinnedImageUrls = new Map<string, number>()
+  const imageUrlLastUsed = new Map<string, number>()
   const imageFallback = shallowReactive(new Set<string>())
   const imageInFlight = new Map<string, Promise<void>>()
   const warmedRooms = new Set<string>()
@@ -713,8 +716,40 @@ export const useConversations = defineStore('conversations', () => {
     }
   }
 
+  function pruneUnpinnedMemoryImages(respectGrace = true) {
+    if (imageUrls.size <= MAX_MEMORY_IMAGE_URLS) return
+    const now = Date.now()
+    for (const key of [...imageUrls.keys()]) {
+      if (imageUrls.size <= MAX_MEMORY_IMAGE_URLS) break
+      if ((pinnedImageUrls.get(key) ?? 0) > 0) continue
+      if (respectGrace && now - (imageUrlLastUsed.get(key) ?? 0) < IMAGE_RECENT_USE_GRACE_MS) continue
+      const oldestVal = imageUrls.get(key)
+      imageUrls.delete(key)
+      imageUrlLastUsed.delete(key)
+      revokeUrlSafe(oldestVal)
+    }
+  }
+
+  function pinChatImage(rawUrl: string) {
+    if (!rawUrl || !parseChatFileUrl(rawUrl)) return
+    pinnedImageUrls.set(rawUrl, (pinnedImageUrls.get(rawUrl) ?? 0) + 1)
+    imageUrlLastUsed.set(rawUrl, Date.now())
+  }
+
+  function unpinChatImage(rawUrl: string) {
+    if (!rawUrl) return
+    const count = pinnedImageUrls.get(rawUrl) ?? 0
+    if (count <= 1) {
+      pinnedImageUrls.delete(rawUrl)
+      pruneUnpinnedMemoryImages(false)
+    } else {
+      pinnedImageUrls.set(rawUrl, count - 1)
+    }
+  }
+
   function rememberMemoryImageUrl(url: string, blob: Blob): string | undefined {
     if (typeof URL?.createObjectURL !== 'function') return undefined
+    imageUrlLastUsed.set(url, Date.now())
     const existing = imageUrls.get(url)
     if (existing) {
       imageUrls.delete(url)
@@ -730,13 +765,7 @@ export const useConversations = defineStore('conversations', () => {
     }
     imageUrls.set(url, objectUrl)
     imageFallback.delete(url)
-    while (imageUrls.size > MAX_MEMORY_IMAGE_URLS) {
-      const oldestKey = imageUrls.keys().next().value
-      if (!oldestKey) break
-      const oldestVal = imageUrls.get(oldestKey)
-      imageUrls.delete(oldestKey)
-      revokeUrlSafe(oldestVal)
-    }
+    pruneUnpinnedMemoryImages(true)
     return objectUrl
   }
 
@@ -745,6 +774,7 @@ export const useConversations = defineStore('conversations', () => {
       revokeUrlSafe(objectUrl)
     }
     imageUrls.clear()
+    imageUrlLastUsed.clear()
     imageFallback.clear()
     imageInFlight.clear()
     warmedRooms.clear()
@@ -757,6 +787,7 @@ export const useConversations = defineStore('conversations', () => {
       if (!parsed || parsed.roomId !== roomId) continue
       if (maxJoinedSeq !== undefined && parsed.seq > maxJoinedSeq) continue
       imageUrls.delete(url)
+      imageUrlLastUsed.delete(url)
       imageFallback.delete(url)
       revokeUrlSafe(objectUrl)
     }
@@ -765,9 +796,11 @@ export const useConversations = defineStore('conversations', () => {
   function pruneChatImagesExcept(keepRoomId?: string) {
     if (imageUrls.size <= 12) return
     for (const [url, objectUrl] of [...imageUrls.entries()]) {
+      if ((pinnedImageUrls.get(url) ?? 0) > 0) continue
       const parsed = parseChatFileUrl(url)
       if (keepRoomId && parsed?.roomId === keepRoomId) continue
       imageUrls.delete(url)
+      imageUrlLastUsed.delete(url)
       imageFallback.delete(url)
       revokeUrlSafe(objectUrl)
     }
@@ -778,6 +811,7 @@ export const useConversations = defineStore('conversations', () => {
     const objectUrl = imageUrls.get(rawUrl)
     if (objectUrl !== undefined) {
       imageUrls.delete(rawUrl)
+      imageUrlLastUsed.delete(rawUrl)
       revokeUrlSafe(objectUrl)
     }
     imageFallback.delete(rawUrl)
@@ -790,6 +824,7 @@ export const useConversations = defineStore('conversations', () => {
       const parsed = parseChatFileUrl(url)
       if (parsed && parsed.roomId === roomId && parsed.seq === seq) {
         imageUrls.delete(url)
+        imageUrlLastUsed.delete(url)
         imageFallback.delete(url)
         revokeUrlSafe(objectUrl)
       }
@@ -879,7 +914,10 @@ export const useConversations = defineStore('conversations', () => {
     const parsed = parseChatFileUrl(rawUrl)
     if (!parsed || !chatImageCacheEnabled()) return rawUrl
     const cached = imageUrls.get(rawUrl)
-    if (cached) return cached
+    if (cached) {
+      imageUrlLastUsed.set(rawUrl, Date.now())
+      return cached
+    }
     if (imageFallback.has(rawUrl)) return rawUrl
     void ensureChatImage(rawUrl)
     return ''
@@ -912,7 +950,11 @@ export const useConversations = defineStore('conversations', () => {
       try {
         const items = await loadRoomChatImagesCache(scope, roomId)
         if (scope !== currentScope()) return
-        for (const item of items) {
+        const ordered = [...items]
+          .sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))
+          .slice(0, ACTIVE_ROOM_WARM_LIMIT)
+        for (const item of ordered) {
+          if (imageUrls.size >= MAX_MEMORY_IMAGE_URLS) break
           if (!imageUrls.has(item.url)) {
             rememberMemoryImageUrl(item.url, item.blob)
           }
@@ -1998,6 +2040,7 @@ export const useConversations = defineStore('conversations', () => {
         if (joinedSeq === undefined || parsed.seq <= joinedSeq) {
           const objectUrl = imageUrls.get(url)
           imageUrls.delete(url)
+          imageUrlLastUsed.delete(url)
           imageFallback.delete(url)
           revokeUrlSafe(objectUrl)
         }
@@ -2203,6 +2246,8 @@ export const useConversations = defineStore('conversations', () => {
     resolveAvatar,
     chatImageCacheEnabled,
     resolveChatImage,
+    pinChatImage,
+    unpinChatImage,
     readCachedChatImageBlob,
     seedChatImage,
     warmRoomImages,
