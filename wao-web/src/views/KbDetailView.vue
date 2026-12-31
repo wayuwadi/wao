@@ -329,9 +329,48 @@ const documentShortcuts = [
   ['Alt + Shift + F', '进入或退出专注'],
   ['Esc', '关闭当前浮层或退出专注'],
 ]
+function hasOpenDocumentModal() {
+  return Boolean(
+    kbSettingsOpen.value
+    || moveDocId.value
+    || (newDocFolderId.value && templatePickerOpen.value)
+    || saveTemplateOpen.value
+    || templateManagerOpen.value
+    || shortcutsOpen.value
+    || unsavedLeavePrompt.value
+    || confirmation.value
+    || chatSource.value
+    || shareNoteId.value,
+  )
+}
+function closeMiniOutline() {
+  clearTimeout(miniOutlineTimer)
+  miniOutlineHover.value = false
+}
 function onWorkspaceKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || navigationComposition.active(event)) return
-  if (event.key === 'Escape' && mobileDirectoryOpen.value) { event.preventDefault(); closeMobileDirectory(); return }
+  if (event.key === 'Escape') {
+    if (mobileDirectoryOpen.value) { event.preventDefault(); closeMobileDirectory(); return }
+    if (miniOutlineHover.value) { event.preventDefault(); closeMiniOutline(); return }
+    if (shareMenu.value) {
+      event.preventDefault()
+      shareMenu.value = false
+      nextTick(() => shareTrigger.value?.focus())
+      return
+    }
+    if (moreMenuOpen.value) {
+      event.preventDefault()
+      moreMenuOpen.value = false
+      nextTick(() => moreTrigger.value?.focus())
+      return
+    }
+    const inOverlay = event.target instanceof Element && Boolean(event.target.closest('[role="dialog"], [role="menu"], [role="listbox"], .find-panel'))
+    if (outlineVisible.value && !hasOpenDocumentModal() && !inOverlay) {
+      event.preventDefault()
+      closeOutline()
+      return
+    }
+  }
   if (event.altKey && event.shiftKey && event.key.toLowerCase() === 'f' && pageType.value === 'document' && doc.value) {
     event.preventDefault(); toggleFocus()
   } else if (event.key === 'Escape' && focused.value && !shareMenu.value && !moreMenuOpen.value && !shortcutsOpen.value
@@ -693,21 +732,55 @@ const backlinks = computed(() => {
 
 const BACKLINK_JUMP_HIGHLIGHT_MS = 1800
 const OUTLINE_JUMP_HIGHLIGHT_MS = 1500
+type JumpHighlightTimerKind = 'backlink' | 'outline' | 'backlinkRetry'
 const backlinkJumpActive = ref(false)
-let backlinkJumpTimer: ReturnType<typeof setTimeout> | null = null
+const jumpHighlightTimers: Partial<Record<JumpHighlightTimerKind, ReturnType<typeof setTimeout>>> = {}
 let backlinkJumpEl: HTMLElement | null = null
 let backlinkJumpSeq = 0
+let backlinkRetryResolve: (() => void) | null = null
 let lastBacklinkJumpKey = ''
-let outlineHighlightTimer: ReturnType<typeof setTimeout> | null = null
 let outlineHighlightEl: HTMLElement | null = null
 const outlineHighlightBand = ref<{ top: string; left: string; width: string; height: string } | null>(null)
+const backlinkHighlightBand = ref<{ top: string; left: string; width: string; height: string } | null>(null)
+
+function clearJumpHighlightTimer(kind?: JumpHighlightTimerKind) {
+  if (kind) {
+    const timer = jumpHighlightTimers[kind]
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      delete jumpHighlightTimers[kind]
+    }
+    return
+  }
+  for (const key of Object.keys(jumpHighlightTimers) as JumpHighlightTimerKind[]) {
+    const timer = jumpHighlightTimers[key]
+    if (timer !== undefined) clearTimeout(timer)
+    delete jumpHighlightTimers[key]
+  }
+}
+
+function scheduleJumpHighlightTimer(kind: JumpHighlightTimerKind, delayMs: number, callback: () => void) {
+  clearJumpHighlightTimer(kind)
+  jumpHighlightTimers[kind] = setTimeout(() => {
+    delete jumpHighlightTimers[kind]
+    callback()
+  }, delayMs)
+}
+
+function waitBacklinkJumpRetry(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    backlinkRetryResolve = resolve
+    scheduleJumpHighlightTimer('backlinkRetry', ms, () => {
+      backlinkRetryResolve = null
+      resolve()
+    })
+  })
+}
 
 function clearBacklinkJumpHighlight() {
-  if (backlinkJumpTimer !== null) {
-    clearTimeout(backlinkJumpTimer)
-    backlinkJumpTimer = null
-  }
+  clearJumpHighlightTimer('backlink')
   backlinkJumpActive.value = false
+  backlinkHighlightBand.value = null
   if (backlinkJumpEl) {
     backlinkJumpEl.classList.remove('kb-backlink-jump-highlight')
     backlinkJumpEl.removeAttribute('data-jump-highlighted')
@@ -716,16 +789,25 @@ function clearBacklinkJumpHighlight() {
 }
 
 function clearOutlineHeadingHighlight() {
-  if (outlineHighlightTimer !== null) {
-    clearTimeout(outlineHighlightTimer)
-    outlineHighlightTimer = null
-  }
+  clearJumpHighlightTimer('outline')
   outlineHighlightBand.value = null
   if (outlineHighlightEl) {
     outlineHighlightEl.classList.remove('kb-outline-jump-highlight')
     outlineHighlightEl.removeAttribute('data-outline-highlighted')
     outlineHighlightEl = null
   }
+}
+
+function clearAllJumpHighlights() {
+  backlinkJumpSeq++
+  if (backlinkRetryResolve) {
+    const resolve = backlinkRetryResolve
+    backlinkRetryResolve = null
+    resolve()
+  }
+  clearJumpHighlightTimer()
+  clearBacklinkJumpHighlight()
+  clearOutlineHeadingHighlight()
 }
 
 function resolveBacklinkFindTerm(currentTitle: string | null | undefined, item: WikiBacklinkItem): string {
@@ -758,6 +840,23 @@ function findDocJumpTargetBlock(container: HTMLElement, term: string): HTMLEleme
   return null
 }
 
+function scrollJumpTargetIntoSafeView(root: HTMLElement, target: HTMLElement) {
+  const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  const behavior: ScrollBehavior = reduced ? 'auto' : 'smooth'
+  const rootRect = root.getBoundingClientRect?.()
+  const targetRect = target.getBoundingClientRect?.()
+  if (rootRect && targetRect && rootRect.height > 0 && targetRect.height > 0 && root.scrollHeight > root.clientHeight) {
+    const targetTopInScroll = root.scrollTop + (targetRect.top - rootRect.top)
+    const desiredOffset = Math.max(56, Math.round(rootRect.height * 0.36))
+    const nextTop = Math.max(0, Math.min(root.scrollHeight - root.clientHeight, targetTopInScroll - desiredOffset))
+    if (typeof root.scrollTo === 'function') {
+      root.scrollTo({ top: nextTop, behavior })
+      return
+    }
+  }
+  target.scrollIntoView?.({ behavior, block: 'center' })
+}
+
 function applyBacklinkJumpClass(target: HTMLElement) {
   target.classList.add('kb-backlink-jump-highlight')
   target.setAttribute('data-jump-highlighted', 'true')
@@ -773,27 +872,41 @@ async function scheduleDocJumpHighlight(term: string) {
     if (seq !== backlinkJumpSeq) return
     const root = scrollEl.value
     if (root) {
-      const isLiveProseMirror = Boolean(root.querySelector('.doc-body .tiptap.ProseMirror'))
-      const hasSearchHit = Boolean(root.querySelector('.doc-body .tiptap .content-search-hit'))
       const target = findDocJumpTargetBlock(root, needle)
-      const ready = Boolean(target) && (!isLiveProseMirror || hasSearchHit || attempt >= 10)
-      if (ready && target) {
+      if (target) {
         clearBacklinkJumpHighlight()
         backlinkJumpActive.value = true
-        const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-        target.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
-        if (!isLiveProseMirror || !hasSearchHit) {
+        scrollJumpTargetIntoSafeView(root, target)
+        const col = root.querySelector<HTMLElement>('.doc-col')
+        if (col) {
+          const colRect = col.getBoundingClientRect()
+          const targetRect = target.getBoundingClientRect()
+          if (targetRect.height > 0 && targetRect.width > 0) {
+            backlinkHighlightBand.value = {
+              top: `${Math.round(targetRect.top - colRect.top - 4)}px`,
+              left: `${Math.round(targetRect.left - colRect.left - 8)}px`,
+              width: `${Math.round(targetRect.width + 16)}px`,
+              height: `${Math.round(targetRect.height + 8)}px`,
+            }
+          }
+        }
+        const isLiveProseMirror = Boolean(root.querySelector('.doc-body .tiptap.ProseMirror'))
+        if (!isLiveProseMirror || !backlinkHighlightBand.value) {
           applyBacklinkJumpClass(target)
         }
-        backlinkJumpTimer = setTimeout(() => {
-          clearBacklinkJumpHighlight()
-        }, BACKLINK_JUMP_HIGHLIGHT_MS)
+        scheduleJumpHighlightTimer('backlink', BACKLINK_JUMP_HIGHLIGHT_MS, clearBacklinkJumpHighlight)
         return
       }
     }
     if (attempt < 29) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 40))
+      await waitBacklinkJumpRetry(40)
+      if (seq !== backlinkJumpSeq) return
     }
+  }
+  if (seq !== backlinkJumpSeq) return
+  const root = scrollEl.value
+  if (root?.querySelector('.doc-body .tiptap')) {
+    toast('已定位到文档，未找到完全匹配的引用段落', 'ri-information-line')
   }
 }
 
@@ -822,9 +935,7 @@ function highlightOutlineHeading(index: number) {
     heading.setAttribute('data-outline-highlighted', 'true')
     outlineHighlightEl = heading
   }
-  outlineHighlightTimer = setTimeout(() => {
-    clearOutlineHeadingHighlight()
-  }, OUTLINE_JUMP_HIGHLIGHT_MS)
+  scheduleJumpHighlightTimer('outline', OUTLINE_JUMP_HIGHLIGHT_MS, clearOutlineHeadingHighlight)
 }
 
 watch(
@@ -840,9 +951,8 @@ watch(
 )
 
 watch(docId, () => {
-  backlinkJumpSeq++
-  clearBacklinkJumpHighlight()
-  clearOutlineHeadingHighlight()
+  lastBacklinkJumpKey = ''
+  clearAllJumpHighlights()
 })
 
 function openBacklink(item: WikiBacklinkItem) {
@@ -891,7 +1001,7 @@ function pinOutlineFromMini() {
   miniOutlineHover.value = false
   if (!outlineVisible.value) toggleOutline()
 }
-onBeforeUnmount(() => { clearTimeout(miniOutlineTimer); clearTimeout(locatedNodeTimer); backlinkJumpSeq++; clearBacklinkJumpHighlight(); clearOutlineHeadingHighlight() })
+onBeforeUnmount(() => { clearTimeout(miniOutlineTimer); clearTimeout(locatedNodeTimer); clearAllJumpHighlights() })
 const parentMap = computed(() => kb.value ? directoryParents(kb.value) : {})
 const locatedNodeKey = ref('')
 let locatedNodeTimer: ReturnType<typeof setTimeout> | undefined
@@ -2481,6 +2591,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
       <div class="doc-wrap">
         <div class="doc-col">
           <div v-if="outlineHighlightBand" class="kb-outline-jump-band" data-outline-highlighted="true" aria-hidden="true" :style="outlineHighlightBand" />
+          <div v-if="backlinkHighlightBand" class="kb-backlink-jump-band kb-backlink-jump-highlight" data-jump-highlighted="true" aria-hidden="true" :style="backlinkHighlightBand" />
           <section v-if="!docId" class="library-home" @contextmenu="openLibraryHomeMenu">
             <header>
               <button class="library-cover-icon" :style="{ color: kb.color }" :disabled="!canManageKb" :title="canManageKb ? '更换知识库图标' : kb.name" aria-label="更换知识库图标" @click="openKbIconSettings"><i :class="kb.icon" aria-hidden="true" /></button>
@@ -2578,8 +2689,6 @@ onBeforeUnmount(() => { workspaceGeneration++ })
             <MarkdownEditor v-bind="DOCUMENT_EDITOR_FEATURES" v-else
               ref="documentEditor"
               :key="docId ?? 'empty-doc'"
-              :search-request="String(route.query.findRequest ?? '')"
-              :search-term="route.query.match === 'title' ? '' : typeof route.query.find === 'string' ? route.query.find : ''"
               :model-value="body"
               :document="bodyContent?.document"
               :toolbar-target="toolbarHost"
@@ -2656,6 +2765,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
           @mouseleave="scheduleCloseMiniOutline"
           @focusin="openMiniOutline"
           @focusout="scheduleCloseMiniOutline"
+          @keydown.esc.stop.prevent="closeMiniOutline"
         >
           <div class="mini-outline-bars" aria-hidden="true">
             <span
@@ -3816,7 +3926,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 }
 
 /* 文档模板弹窗 */
-.modal-backdrop { position: fixed; inset: 0; z-index: 1100; display: grid; place-items: center; padding: 20px; background: rgba(13, 17, 35, .56); backdrop-filter: blur(3px); }
+.modal-backdrop { position: fixed; inset: 0; z-index: 1100; display: grid; place-items: center; padding: 20px; background: rgba(13, 17, 35, .56); }
 .template-modal { width: min(680px, 100%); max-height: calc(100vh - 40px); overflow: auto; border: 1px solid var(--wao-line); border-radius: 18px; background: var(--wao-bg-card); box-shadow: var(--wao-shadow-modal); padding: 22px; }
 .template-modal.compact { width: min(520px, 100%); }
 .template-modal.manager { width: min(780px, 100%); }
@@ -4125,7 +4235,8 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   position: relative;
   z-index: 1;
 }
-.kb-outline-jump-band {
+.kb-outline-jump-band,
+.kb-backlink-jump-band {
   position: absolute;
   z-index: 0;
   pointer-events: none;
@@ -4147,6 +4258,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 }
 @media (prefers-reduced-motion: reduce) {
   .kb-outline-jump-band,
+  .kb-backlink-jump-band,
   .doc-scroll.has-backlink-jump-highlight .doc-body :deep(:is(p, li, blockquote, h1, h2, h3, h4, td, th, pre):has(.content-search-hit)),
   .doc-body :deep(.kb-backlink-jump-highlight),
   .doc-body :deep(.kb-outline-jump-highlight) {
