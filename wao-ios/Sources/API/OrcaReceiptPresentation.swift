@@ -175,21 +175,37 @@ enum OrcaReceiptPresentation {
         return nil
     }
 
+    private static let formatterLock = NSLock()
+    private static let isoWithFractionFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlainFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let displayDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
     static func formattedTimestamp(for item: MessageConversionItem, timeZone: TimeZone = .current) -> String? {
         guard let raw = rawTimestamp(for: item) else { return nil }
         let range = NSRange(raw.startIndex..., in: raw)
         if timezoneSuffixRegex.firstMatch(in: raw, range: range) != nil {
-            let isoWithFraction = ISO8601DateFormatter()
-            isoWithFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let isoPlain = ISO8601DateFormatter()
-            isoPlain.formatOptions = [.withInternetDateTime]
-            if let date = isoWithFraction.date(from: raw) ?? isoPlain.date(from: raw) {
-                let formatter = DateFormatter()
-                formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.timeZone = timeZone
-                formatter.dateFormat = "yyyy-MM-dd HH:mm"
-                return formatter.string(from: date)
+            formatterLock.lock()
+            let parsed = isoWithFractionFormatter.date(from: raw) ?? isoPlainFormatter.date(from: raw)
+            if let date = parsed {
+                displayDateFormatter.timeZone = timeZone
+                let formatted = displayDateFormatter.string(from: date)
+                formatterLock.unlock()
+                return formatted
             }
+            formatterLock.unlock()
         }
         let normalized = raw.replacingOccurrences(of: "T", with: " ")
         if normalized.count >= 16 {

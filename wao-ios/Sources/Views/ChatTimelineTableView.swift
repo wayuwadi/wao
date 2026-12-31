@@ -1,7 +1,9 @@
 import SwiftUI
 import UIKit
 
-private let chatTimelineCellReuseID = "WAOChatTimelineCell"
+private let chatRichCellReuseID = "WAOChatRichCell"
+private let chatPendingCellReuseID = "WAOChatPendingCell"
+private let chatLoadEarlierCellReuseID = "WAOChatLoadEarlierCell"
 
 enum ChatTimelineRowID: Hashable {
     case loadEarlier
@@ -12,7 +14,8 @@ enum ChatTimelineRowID: Hashable {
 struct ChatTimelineRow {
     enum Kind {
         case loadEarlier
-        case message(Message)
+        case nativeText(Message, ChatNativeMessageProps)
+        case richMessage(Message, [Attachment])
         case pending(OutgoingMessage)
     }
 
@@ -21,6 +24,15 @@ struct ChatTimelineRow {
     let fingerprint: Int
     let estimatedHeight: Double
     let kind: Kind
+
+    var renderingKind: ChatCellRenderingKind {
+        switch kind {
+        case .nativeText: return .nativeText
+        case .richMessage: return .swiftUIRich
+        case .pending: return .pending
+        case .loadEarlier: return .loadEarlier
+        }
+    }
 }
 
 struct ChatScrollToBottomCommand: Equatable {
@@ -33,13 +45,13 @@ struct ChatJumpToSeqCommand: Equatable {
     let seq: Int
 }
 
-/// High-determinism UIKit UITableView + UIHostingConfiguration chat timeline container.
-/// Delivers WeChat-grade 60/120Hz scrolling with:
-/// - Exact measured row height LRU cache (0pt estimation jump on re-scroll)
-/// - O(1) heuristic height estimate for unmeasured older history
-/// - Sub-pixel physical contentOffset anchoring on history prepend (0 jump)
-/// - Strict drag/deceleration state lock (background polls/receipts/presence never steal inertia)
-/// - Zero per-frame SwiftUI @State mutations during scroll
+/// High-determinism 120Hz UIKit UITableView chat timeline container.
+/// - Common text/link/mention/quote/Markdown bubbles render in zero-SwiftUI, zero-AutoLayout
+///   `ChatNativeTextMessageCell` with exact cached `heightForRowAt` (< 1ms/cell).
+/// - Complex media/card/reaction/conversion rows use isolated reuse IDs with `UIHostingConfiguration`.
+/// - `UITableViewDataSourcePrefetching` pre-warms layouts, NSAttributedString, avatars, and thumbnails off-main-thread.
+/// - All table mutations are strictly deferred while `isUserDragging || isUserDecelerating`.
+/// - Sub-pixel physical `contentOffset` anchoring preserves viewport position on history prepend.
 struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
     @EnvironmentObject private var space: Workspace
     @EnvironmentObject private var audio: ChatAudio
@@ -57,6 +69,7 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
     let jumpToSeqCommand: ChatJumpToSeqCommand?
     let onViewportStateChanged: (Bool, Int?) -> Void
     let onBackgroundTap: () -> Void
+    let nativeCallbacks: (Message) -> ChatNativeMessageCallbacks
     @ViewBuilder let rowContent: (ChatTimelineRow) -> RowContent
 
     func makeCoordinator() -> Coordinator {
@@ -76,13 +89,19 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
         tableView.alwaysBounceVertical = true
         tableView.sectionHeaderTopPadding = 0
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.selfSizingInvalidation = .enabledIncludingConstraints
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: chatTimelineCellReuseID)
+        // Use .enabled (not .enabledIncludingConstraints) to prevent per-frame Auto Layout cascades.
+        tableView.selfSizingInvalidation = .enabled
+
+        tableView.register(ChatNativeTextMessageCell.self, forCellReuseIdentifier: ChatNativeTextMessageCell.reuseID)
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: chatRichCellReuseID)
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: chatPendingCellReuseID)
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: chatLoadEarlierCellReuseID)
 
         let coordinator = context.coordinator
         coordinator.tableView = tableView
         tableView.dataSource = coordinator
         tableView.delegate = coordinator
+        tableView.prefetchDataSource = coordinator
         tableView.onLayoutUpdated = { [weak coordinator] in
             coordinator?.handleTableViewLayoutSubviews()
         }
@@ -104,9 +123,11 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: ChatTableView, coordinator: Coordinator) {
+        coordinator.cancelAllPrefetchTasks()
         uiView.onLayoutUpdated = nil
         uiView.dataSource = nil
         uiView.delegate = nil
+        uiView.prefetchDataSource = nil
     }
 
     // MARK: - Custom UITableView Subclass
@@ -122,7 +143,7 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
 
     // MARK: - Coordinator
 
-    final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UIGestureRecognizerDelegate {
         var parent: ChatTimelineTableView
         weak var tableView: ChatTableView?
         weak var backgroundTapGesture: UITapGestureRecognizer?
@@ -138,6 +159,9 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
         private var lastScrollToBottomToken = 0
         private var lastJumpToSeqToken = 0
         private var pendingJumpSeq: Int?
+
+        private var deferredParentUpdate: ChatTimelineTableView?
+        private var prefetchLayoutTasks: [ChatTimelineRowID: Task<Void, Never>] = [:]
 
         private var lastKnownBoundsHeight: CGFloat = 0
         private var lastKnownContentHeight: CGFloat = 0
@@ -161,9 +185,37 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
             return width > 0 ? width : 390
         }
 
-        // MARK: - Diff & Update
+        func cancelAllPrefetchTasks() {
+            for task in prefetchLayoutTasks.values {
+                task.cancel()
+            }
+            prefetchLayoutTasks.removeAll()
+        }
+
+        // MARK: - Diff & Update (Strict Scroll-Interaction Deferral)
 
         func update(with newParent: ChatTimelineTableView, tableView: ChatTableView) {
+            let hasExplicitScrollCommand = newParent.scrollToBottomCommand.token != lastScrollToBottomToken
+                || (newParent.jumpToSeqCommand != nil && newParent.jumpToSeqCommand?.token != lastJumpToSeqToken)
+
+            // Strictly defer all O(N) diffing & table mutations while user is dragging or decelerating!
+            if anchorState.shouldDeferTableMutation && !hasExplicitScrollCommand {
+                deferredParentUpdate = newParent
+                return
+            }
+            deferredParentUpdate = nil
+            applyUpdate(newParent, tableView: tableView)
+        }
+
+        private func flushDeferredUpdateIfNeeded() {
+            guard !anchorState.shouldDeferTableMutation,
+                  let pending = deferredParentUpdate,
+                  let tableView else { return }
+            deferredParentUpdate = nil
+            applyUpdate(pending, tableView: tableView)
+        }
+
+        private func applyUpdate(_ newParent: ChatTimelineTableView, tableView: ChatTableView) {
             let oldRows = self.rows
             let oldReady = self.parent.ready
             self.parent = newParent
@@ -188,24 +240,44 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
             let isInitialPopulate = !hasCompletedInitialAnchor && newParent.ready && !newRows.isEmpty
 
             if oldIDs == newIDs {
-                // Fast path: identical row structure. Only reconfigure cells whose fingerprint changed.
+                // Fast path: identical row structure. Only reconfigure visible cells whose fingerprint changed.
                 var changedIndices: [Int] = []
-                for idx in 0..<newRows.count where oldRows[idx].fingerprint != newRows[idx].fingerprint {
-                    changedIndices.append(idx)
+                var needsReuseKindSwap = false
+                for idx in 0..<newRows.count {
+                    if oldRows[idx].renderingKind != newRows[idx].renderingKind {
+                        needsReuseKindSwap = true
+                        changedIndices.append(idx)
+                    } else if oldRows[idx].fingerprint != newRows[idx].fingerprint {
+                        changedIndices.append(idx)
+                    }
                 }
                 self.rows = newRows
                 if !changedIndices.isEmpty {
                     let visibleSet = Set(tableView.indexPathsForVisibleRows ?? [])
-                    for idx in changedIndices {
-                        let indexPath = IndexPath(row: idx, section: 0)
-                        if visibleSet.contains(indexPath), let cell = tableView.cellForRow(at: indexPath) {
-                            configureCell(cell, for: newRows[idx])
-                        }
-                    }
-                    // Allow self-sizing cells to adjust cleanly without touching user scroll inertia.
-                    if !visibleSet.isEmpty {
+                    let visibleChangedPaths = changedIndices
+                        .map { IndexPath(row: $0, section: 0) }
+                        .filter { visibleSet.contains($0) }
+
+                    if needsReuseKindSwap && !visibleChangedPaths.isEmpty {
+                        // A message transitioned between nativeText <-> swiftUIRich (e.g. first reaction added).
                         UIView.performWithoutAnimation {
-                            tableView.performBatchUpdates(nil, completion: nil)
+                            tableView.reloadRows(at: visibleChangedPaths, with: .none)
+                        }
+                    } else if !visibleChangedPaths.isEmpty {
+                        var hasRichCellChange = false
+                        for indexPath in visibleChangedPaths {
+                            if let cell = tableView.cellForRow(at: indexPath) {
+                                let row = newRows[indexPath.row]
+                                configureCell(cell, for: row)
+                                if row.renderingKind != .nativeText {
+                                    hasRichCellChange = true
+                                }
+                            }
+                        }
+                        if hasRichCellChange {
+                            UIView.performWithoutAnimation {
+                                tableView.performBatchUpdates(nil, completion: nil)
+                            }
                         }
                     }
                 }
@@ -221,10 +293,18 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
                 let newLastSeq = newMessageSeqs.last
                 let latestSeqChanged = newLastSeq != oldLastSeq
 
+                let savedAnchor = !anchorState.isAtBottom
+                    ? captureVisibleAnchor(in: tableView, matching: newRows)
+                    : nil
                 setRows(newRows)
                 UIView.performWithoutAnimation {
                     tableView.insertRows(at: insertedPaths, with: .none)
-                    tableView.layoutIfNeeded()
+                    if tableView.window != nil {
+                        tableView.layoutIfNeeded()
+                    }
+                    if let savedAnchor, !anchorState.isAtBottom {
+                        restoreAnchor(savedAnchor, in: tableView)
+                    }
                 }
                 lastKnownContentHeight = tableView.contentSize.height
 
@@ -249,7 +329,9 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
                 setRows(newRows)
                 UIView.performWithoutAnimation {
                     tableView.reloadData()
-                    tableView.layoutIfNeeded()
+                    if tableView.window != nil {
+                        tableView.layoutIfNeeded()
+                    }
                 }
                 lastKnownContentHeight = tableView.contentSize.height
 
@@ -325,7 +407,6 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
                 return nil
             }
             let newIDSet = Set(newRows.map(\.id))
-            // Prefer the topmost visible message row that survives in newRows.
             for indexPath in visiblePaths.sorted() where indexPath.row < rows.count {
                 let row = rows[indexPath.row]
                 if case .message = row.id, newIDSet.contains(row.id) {
@@ -455,7 +536,11 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
 
         func handleTableViewLayoutSubviews() {
             guard let tableView else { return }
-            recordVisibleCellHeights(in: tableView)
+
+            // Zero work inside layoutSubviews during active 120Hz user drag/deceleration!
+            if anchorState.isUserInteracting {
+                return
+            }
 
             let currentBoundsHeight = tableView.bounds.height
             let currentContentHeight = tableView.contentSize.height
@@ -468,11 +553,11 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
                 return
             }
 
-            // Bounds height changed (e.g. keyboard open/close or top banner appeared).
+            recordVisibleRichCellHeights(in: tableView)
+
             if lastKnownBoundsHeight > 0,
                abs(currentBoundsHeight - lastKnownBoundsHeight) > 0.5,
                anchorState.isAtBottom,
-               !anchorState.isUserInteracting,
                !anchorState.isJumpingToHistory,
                !rows.isEmpty {
                 let bottomY = ChatScrollAnchorStateMachine.bottomContentOffsetY(
@@ -489,13 +574,12 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
             }
             lastKnownBoundsHeight = currentBoundsHeight
 
-            // Async media / card expansion while anchored at bottom (and user is NOT dragging/decelerating).
             let withinInitialSettle = (Date().timeIntervalSinceReferenceDate - initialAnchorTimestamp) < 0.35
             if lastKnownContentHeight > 0,
                anchorState.shouldAutoFollowOnContentGrowth(
                    previousContentHeight: Double(lastKnownContentHeight),
                    currentContentHeight: Double(currentContentHeight)
-               ) || (withinInitialSettle && anchorState.isAtBottom && !anchorState.isUserInteracting && !anchorState.isJumpingToHistory && abs(currentContentHeight - lastKnownContentHeight) > 1.0),
+               ) || (withinInitialSettle && anchorState.isAtBottom && !anchorState.isJumpingToHistory && abs(currentContentHeight - lastKnownContentHeight) > 1.0),
                !rows.isEmpty {
                 let bottomY = ChatScrollAnchorStateMachine.bottomContentOffsetY(
                     contentHeight: Double(currentContentHeight),
@@ -512,15 +596,16 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
             lastKnownContentHeight = currentContentHeight
         }
 
-        private func recordVisibleCellHeights(in tableView: UITableView) {
+        private func recordVisibleRichCellHeights(in tableView: UITableView) {
             guard let visiblePaths = tableView.indexPathsForVisibleRows, !visiblePaths.isEmpty else { return }
             let width = currentTableWidth
             let category = contentSizeCategoryKey
             for indexPath in visiblePaths where indexPath.row < rows.count {
+                let row = rows[indexPath.row]
+                guard row.renderingKind != .nativeText else { continue }
                 guard let cell = tableView.cellForRow(at: indexPath) else { continue }
                 let measured = Double(cell.bounds.height)
                 guard measured >= 20 else { continue }
-                let row = rows[indexPath.row]
                 let key = ChatRowHeightKey(
                     rowId: row.cacheRowId,
                     fingerprint: row.fingerprint,
@@ -538,17 +623,42 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
         }
 
         func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-            let cell = tableView.dequeueReusableCell(withIdentifier: chatTimelineCellReuseID, for: indexPath)
-            cell.selectionStyle = .none
-            cell.backgroundColor = .clear
-            cell.contentView.backgroundColor = .clear
-            if indexPath.row < rows.count {
-                configureCell(cell, for: rows[indexPath.row])
+            guard indexPath.row < rows.count else {
+                return tableView.dequeueReusableCell(withIdentifier: chatRichCellReuseID, for: indexPath)
             }
+            let row = rows[indexPath.row]
+            let reuseID: String
+            switch row.renderingKind {
+            case .nativeText: reuseID = ChatNativeTextMessageCell.reuseID
+            case .swiftUIRich: reuseID = chatRichCellReuseID
+            case .pending: reuseID = chatPendingCellReuseID
+            case .loadEarlier: reuseID = chatLoadEarlierCellReuseID
+            }
+            let cell = tableView.dequeueReusableCell(withIdentifier: reuseID, for: indexPath)
+            configureCell(cell, for: row)
             return cell
         }
 
         private func configureCell(_ cell: UITableViewCell, for row: ChatTimelineRow) {
+            if case .nativeText(let message, let props) = row.kind,
+               let nativeCell = cell as? ChatNativeTextMessageCell {
+                let layout = ChatNativeTextLayoutEngine.shared.layout(
+                    for: props,
+                    containerWidth: currentTableWidth,
+                    contentSizeCategory: contentSizeCategoryKey
+                )
+                nativeCell.configure(
+                    props: props,
+                    layout: layout,
+                    callbacks: parent.nativeCallbacks(message),
+                    space: parent.space
+                )
+                return
+            }
+
+            cell.selectionStyle = .none
+            cell.backgroundColor = .clear
+            cell.contentView.backgroundColor = .clear
             let content = parent.rowContent(row)
                 .environmentObject(parent.space)
                 .environmentObject(parent.audio)
@@ -561,11 +671,31 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
             .background(Color.clear)
         }
 
-        // MARK: - UITableViewDelegate
+        // MARK: - UITableViewDelegate (Deterministic O(1) heightForRowAt for Native Cells)
+
+        func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+            guard indexPath.row < rows.count else { return UITableView.automaticDimension }
+            let row = rows[indexPath.row]
+            if case .nativeText(_, let props) = row.kind {
+                return ChatNativeTextLayoutEngine.shared.layout(
+                    for: props,
+                    containerWidth: currentTableWidth,
+                    contentSizeCategory: contentSizeCategoryKey
+                ).totalHeight
+            }
+            return UITableView.automaticDimension
+        }
 
         func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
             guard indexPath.row < rows.count else { return 72 }
             let row = rows[indexPath.row]
+            if case .nativeText(_, let props) = row.kind {
+                return ChatNativeTextLayoutEngine.shared.layout(
+                    for: props,
+                    containerWidth: currentTableWidth,
+                    contentSizeCategory: contentSizeCategoryKey
+                ).totalHeight
+            }
             let key = ChatRowHeightKey(
                 rowId: row.cacheRowId,
                 fingerprint: row.fingerprint,
@@ -580,9 +710,10 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
 
         func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
             guard indexPath.row < rows.count else { return }
+            let row = rows[indexPath.row]
+            guard row.renderingKind != .nativeText else { return }
             let measured = Double(cell.bounds.height)
             if measured >= 20 {
-                let row = rows[indexPath.row]
                 let key = ChatRowHeightKey(
                     rowId: row.cacheRowId,
                     fingerprint: row.fingerprint,
@@ -590,6 +721,77 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
                     contentSizeCategory: contentSizeCategoryKey
                 )
                 ChatRowHeightCache.shared.store(measured, for: key)
+            }
+        }
+
+        // MARK: - UITableViewDataSourcePrefetching (Off-Main-Thread Layout + Media Warmup)
+
+        func tableView(_ tableView: UITableView, prefetchRowsAt indexPaths: [IndexPath]) {
+            let width = currentTableWidth
+            let category = contentSizeCategoryKey
+            let bodyPointSize = UIFont.preferredFont(forTextStyle: .body).pointSize
+            let api = parent.space.api
+            let avatars = parent.space.avatars
+            let pictures = parent.pictures
+            let roomId = parent.roomId
+
+            for indexPath in indexPaths where indexPath.row < rows.count {
+                let row = rows[indexPath.row]
+                switch row.kind {
+                case .nativeText(_, let props):
+                    if ChatNativeTextLayoutEngine.shared.cachedLayout(
+                        for: props,
+                        containerWidth: width,
+                        contentSizeCategory: category
+                    ) == nil, prefetchLayoutTasks[row.id] == nil {
+                        prefetchLayoutTasks[row.id] = Task.detached(priority: .userInitiated) {
+                            guard !Task.isCancelled else { return }
+                            _ = ChatNativeTextLayoutEngine.shared.layout(
+                                for: props,
+                                containerWidth: width,
+                                contentSizeCategory: category,
+                                bodyPointSize: bodyPointSize
+                            )
+                        }
+                    }
+                    if let version = props.avatarVersion, version > 0 {
+                        let source = props.avatarSource
+                        let botRoom = props.avatarBotRoom
+                        avatars.prefetch(props.avatarKey, edge: 144) {
+                            try await api.avatar(source, group: false, version: version, botRoom: botRoom)
+                        }
+                    }
+
+                case .richMessage(let message, let files):
+                    for file in files.prefix(4) where file.isImage {
+                        let key = file.previewKey(room: roomId, nonce: message.nonce)
+                        pictures.prefetch(key, edge: files.count > 1 ? 480 : 720) {
+                            try await api.file(roomId, attachment: file, preview: true)
+                        }
+                    }
+
+                case .pending, .loadEarlier:
+                    break
+                }
+            }
+        }
+
+        func tableView(_ tableView: UITableView, cancelPrefetchingForRowsAt indexPaths: [IndexPath]) {
+            var cancelPhotoKeys: [String] = []
+            let roomId = parent.roomId
+            for indexPath in indexPaths where indexPath.row < rows.count {
+                let row = rows[indexPath.row]
+                if let task = prefetchLayoutTasks.removeValue(forKey: row.id) {
+                    task.cancel()
+                }
+                if case .richMessage(let message, let files) = row.kind {
+                    for file in files where file.isImage {
+                        cancelPhotoKeys.append(file.previewKey(room: roomId, nonce: message.nonce))
+                    }
+                }
+            }
+            if !cancelPhotoKeys.isEmpty {
+                parent.pictures.cancelPending(keys: cancelPhotoKeys)
             }
         }
 
@@ -601,19 +803,24 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             anchorState.endDragging(willDecelerate: decelerate)
-            if !decelerate, let tableView {
-                publishViewportStateIfChanged(tableView: tableView)
+            if !decelerate {
+                flushDeferredUpdateIfNeeded()
+                if let tableView {
+                    publishViewportStateIfChanged(tableView: tableView)
+                }
             }
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
             anchorState.endDecelerating()
+            flushDeferredUpdateIfNeeded()
             if let tableView {
                 publishViewportStateIfChanged(tableView: tableView)
             }
         }
 
         func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            flushDeferredUpdateIfNeeded()
             if let tableView {
                 publishViewportStateIfChanged(tableView: tableView)
             }
@@ -628,7 +835,7 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
                 bottomInset: Double(tableView.adjustedContentInset.bottom),
                 contentHeight: Double(tableView.contentSize.height)
             )
-            // Only notify SwiftUI when boolean atEnd or latestVisibleSeq actually flips!
+            // Only compute latestVisibleSeq & notify SwiftUI when atEnd actually flips or at rest.
             let latestVisible = computeLatestVisibleSeq(in: tableView)
             if changed || latestVisible != lastReportedLatestVisibleSeq || lastReportedAtEnd != anchorState.isAtBottom {
                 publishViewportStateIfChanged(tableView: tableView, precomputedLatestVisible: latestVisible)

@@ -59,6 +59,20 @@ final class ChatPictures: ObservableObject {
         return image
     }
 
+    func prefetch(_ key: String, edge: Int, fetch: @escaping () async throws -> Data) {
+        guard cached(key) == nil, pending[key] == nil else { return }
+        Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            _ = try? await self.load(key, edge: edge, fetch: fetch)
+        }
+    }
+
+    func cancelPending(keys: [String]) {
+        for key in keys {
+            pending[key]?.cancel()
+        }
+    }
+
     func cancelPending(prefix: String? = nil) {
         for (key, task) in pending where prefix == nil || key.hasPrefix(prefix!) {
             task.cancel()
@@ -73,9 +87,10 @@ final class ChatPictures: ObservableObject {
             kCGImageSourceShouldCacheImmediately: true
         ]
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { throw APIError.invalidResponse }
-        return UIImage(cgImage: image)
+        let image = UIImage(cgImage: cgImage)
+        return image.preparingForDisplay() ?? image
     }
 
     func prepareSent(_ media: [DraftMedia], nonce: String) async {

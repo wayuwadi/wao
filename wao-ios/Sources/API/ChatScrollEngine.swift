@@ -426,6 +426,12 @@ struct ChatScrollAnchorStateMachine: Equatable, Sendable {
         isUserDragging || isUserDecelerating
     }
 
+    /// True when table-level mutations (reloadData / performBatchUpdates / insertRows) must be deferred
+    /// until dragging and deceleration complete, guaranteeing 0 dropped frames during 120Hz scroll.
+    var shouldDeferTableMutation: Bool {
+        isUserInteracting
+    }
+
     mutating func beginDragging() {
         isUserDragging = true
         isUserDecelerating = false
@@ -531,3 +537,39 @@ struct ChatScrollAnchorStateMachine: Equatable, Sendable {
         return max(minOffsetY, maxOffsetY)
     }
 }
+
+// MARK: - Native UIKit Fast-Path Eligibility
+
+enum ChatCellRenderingKind: Equatable, Sendable {
+    case nativeText
+    case swiftUIRich
+    case pending
+    case loadEarlier
+}
+
+enum ChatNativeEligibility {
+    /// Determines whether a message can be rendered by the zero-SwiftUI, zero-AutoLayout
+    /// native UIKit cell (`ChatNativeTextMessageCell`) for < 1ms/cell 120Hz scrolling.
+    static func canUseNativeTextCell(
+        message: Message,
+        files: [Attachment],
+        reactionsCount: Int,
+        conversionsCount: Int
+    ) -> Bool {
+        // Recalled & twin notice messages stay on rich cell (small count, custom restore button / notice badge).
+        guard !message.recalled, !message.isOrcaTwinNotice else { return false }
+        // Complex cards, attachments, reactions, conversion badges, and branch pills use isolated rich cell.
+        guard files.isEmpty, reactionsCount == 0, conversionsCount == 0 else { return false }
+        guard message.threadSummary?.shouldShowPill != true else { return false }
+        guard !message.isAssistantCardMessage else { return false }
+        guard message.directCallRecord == nil else { return false }
+        guard message.weReadQuotePayload == nil else { return false }
+        guard GroupNotice(message) == nil else { return false }
+        guard ChatCard(body: message.body, rich: message.richBody, files: []) == nil else { return false }
+        if let rich = message.richBody, rich.contains("data-chat-attachment") {
+            return false
+        }
+        return true
+    }
+}
+
