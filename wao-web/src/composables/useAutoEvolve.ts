@@ -295,6 +295,31 @@ export function formatQuotaResetCountdown(resetAtSec: number | null | undefined,
   return `${whenLabel} 刷新 · 剩 ${remainLabel}`
 }
 
+export function formatQuotaResetClock(resetAtSec: number | null | undefined, nowMs: number): string {
+  if (resetAtSec === null || resetAtSec === undefined || !Number.isFinite(resetAtSec) || resetAtSec <= 0) {
+    return ''
+  }
+  const targetMs = resetAtSec * 1000
+  if (targetMs - nowMs <= 0) return '即将刷新'
+
+  const nowDate = new Date(nowMs)
+  const targetDate = new Date(targetMs)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const hhmm = `${pad(targetDate.getHours())}:${pad(targetDate.getMinutes())}`
+
+  const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime()
+  const startOfTarget = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate()).getTime()
+  const dayDiff = Math.round((startOfTarget - startOfToday) / 86_400_000)
+
+  if (dayDiff === 0) {
+    return targetDate.getHours() >= 18 ? `今晚 ${hhmm} 刷新` : `今日 ${hhmm} 刷新`
+  }
+  if (dayDiff === 1) {
+    return targetDate.getHours() < 12 ? `明早 ${hhmm} 刷新` : `明日 ${hhmm} 刷新`
+  }
+  return `${pad(targetDate.getMonth() + 1)}-${pad(targetDate.getDate())} ${hhmm} 刷新`
+}
+
 export function formatRunDuration(
   startedAt: string | null | undefined,
   endedAt: string | null | undefined,

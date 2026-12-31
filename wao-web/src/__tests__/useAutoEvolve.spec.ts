@@ -6,6 +6,7 @@ import {
   formatAutoEvolveLaneStatusLabel,
   formatAutoEvolveStatusLabel,
   formatAutoEvolveStopReason,
+  formatQuotaResetClock,
   formatQuotaResetCountdown,
   formatRemainingShort,
   formatRunArchiveMarkdown,
@@ -128,6 +129,9 @@ describe('useAutoEvolve', () => {
     const baseMs = Date.parse('2026-12-31T08:26:00+08:00')
     const tonightResetSec = Math.floor(Date.parse('2026-12-31T22:21:00+08:00') / 1000)
     expect(formatQuotaResetCountdown(tonightResetSec, baseMs)).toBe('今晚 22:21 刷新 · 剩 13h 55m')
+    expect(formatQuotaResetClock(tonightResetSec, baseMs)).toBe('今晚 22:21 刷新')
+    expect(formatQuotaResetClock(Math.floor((baseMs - 1000) / 1000), baseMs)).toBe('即将刷新')
+    expect(formatQuotaResetClock(null, baseMs)).toBe('')
     expect(formatQuotaResetCountdown(Math.floor((baseMs - 1000) / 1000), baseMs)).toBe('即将刷新')
     expect(formatQuotaResetCountdown(null, baseMs)).toBe('')
 

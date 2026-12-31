@@ -14,16 +14,12 @@ import type {
 } from '@/api/autoEvolve'
 import {
   AUTO_EVOLVE_CONCURRENCY_OPTIONS,
-  AUTO_EVOLVE_GUARDRAILS,
-  AUTO_EVOLVE_LANE_MODE_OPTIONS,
   AUTO_EVOLVE_LANE_OPTIONS,
-  AUTO_EVOLVE_SCOPE_OPTIONS,
   formatAutoEvolveConcurrencySummary,
   formatAutoEvolveEventStage,
   formatAutoEvolveLaneLabel,
   formatAutoEvolveLaneStatusLabel,
-  formatAutoEvolveScope,
-  formatQuotaResetCountdown,
+  formatQuotaResetClock,
   formatRemainingShort,
   normalizeAutoEvolveConcurrency,
   normalizeAutoEvolveLaneMode,
@@ -40,6 +36,7 @@ const autoEvolve = useAutoEvolve()
 
 type ActiveTab = 'control' | 'archive'
 type DurationPreset = '60' | '120' | '240' | 'midnight' | 'custom'
+
 const DURATION_OPTIONS: Array<{ value: DurationPreset; label: string }> = [
   { value: '60', label: '1h' },
   { value: '120', label: '2h' },
@@ -49,8 +46,23 @@ const DURATION_OPTIONS: Array<{ value: DurationPreset; label: string }> = [
 ]
 const QUOTA_FLOOR_OPTIONS = [10, 15, 20] as const
 const MAX_ROUND_OPTIONS = [3, 5, 8] as const
+const COMPACT_SCOPE_OPTIONS: Array<{ value: AutoEvolveScope; label: string }> = [
+  { value: 'all', label: '全端' },
+  { value: 'pc', label: '仅 Web' },
+  { value: 'ios', label: '仅 iOS' },
+  { value: 'polish', label: '体验抛光' },
+]
+const COMPACT_LANE_LABELS: Record<AutoEvolveLaneId, string> = {
+  web_ux: 'Web 体验',
+  perf_stability: '性能稳定',
+  ios_native: 'iOS 端',
+  mac_desktop: 'Mac 桌面',
+  server_sync: '服务端',
+  knowledge_tools: '知识库效率',
+}
 
 const activeTab = ref<ActiveTab>('control')
+const advancedOpen = ref(false)
 const durationPreset = ref<DurationPreset>('120')
 const customMinutes = ref(180)
 const minQuotaPct = ref<number>(15)
@@ -61,32 +73,7 @@ const laneMode = ref<AutoEvolveLaneMode>('auto')
 const selectedLanes = ref<AutoEvolveLaneId[]>(resolveAutoEvolveAutoLanes(2))
 const focusPrompt = ref('')
 const autoDecide = ref(true)
-
-const showLaneConvergenceHint = computed(
-  () =>
-    laneMode.value === 'custom' &&
-    selectedLanes.value.length > 0 &&
-    selectedLanes.value.length < maxConcurrency.value,
-)
-
-function selectLaneMode(mode: AutoEvolveLaneMode) {
-  laneMode.value = mode
-  if (mode === 'custom' && selectedLanes.value.length === 0) {
-    selectedLanes.value = resolveAutoEvolveAutoLanes(maxConcurrency.value)
-  }
-}
-
-function toggleLane(laneId: AutoEvolveLaneId) {
-  const exists = selectedLanes.value.includes(laneId)
-  if (exists) {
-    if (selectedLanes.value.length <= 1) return
-    selectedLanes.value = selectedLanes.value.filter((id) => id !== laneId)
-  } else {
-    const next = [...selectedLanes.value, laneId]
-    // 按 6 泳道标准顺序保序展示
-    selectedLanes.value = AUTO_EVOLVE_LANE_OPTIONS.map((opt) => opt.id).filter((id) => next.includes(id))
-  }
-}
+const userTouchedConfig = ref(false)
 
 const scrollBodyRef = ref<HTMLElement | null>(null)
 const scrollInnerRef = ref<HTMLElement | null>(null)
@@ -126,11 +113,41 @@ function bindScrollObserver() {
   }
 }
 
+function applyConfig(cfg: Omit<AutoEvolveLastConfig, 'source'>) {
+  scope.value = cfg.scope
+  if (cfg.durationMinutes === 60 || cfg.durationMinutes === 120 || cfg.durationMinutes === 240) {
+    durationPreset.value = String(cfg.durationMinutes) as DurationPreset
+  } else {
+    durationPreset.value = 'custom'
+    customMinutes.value = Math.max(15, Math.min(720, cfg.durationMinutes))
+  }
+  maxRounds.value = Math.max(1, Math.min(10, cfg.maxRounds))
+  minQuotaPct.value = Math.max(0, Math.min(80, cfg.minQuotaPct))
+  focusPrompt.value = cfg.focusPrompt
+  autoDecide.value = cfg.autoDecide
+  maxConcurrency.value = normalizeAutoEvolveConcurrency(cfg.maxConcurrency)
+  const normalizedLanes = normalizeAutoEvolveLanes(cfg.lanes)
+  laneMode.value =
+    normalizeAutoEvolveLaneMode(cfg.laneMode) === 'custom' && normalizedLanes.length > 0 ? 'custom' : 'auto'
+  selectedLanes.value =
+    laneMode.value === 'custom' ? normalizedLanes : resolveAutoEvolveAutoLanes(maxConcurrency.value)
+}
+
+function silentPrefillLastConfig() {
+  if (userTouchedConfig.value) return
+  const cfg = autoEvolve.lastReusableConfig.value
+  if (!cfg) return
+  applyConfig(cfg)
+}
+
 watch(
   () => autoEvolve.modalOpen.value,
   (open) => {
     if (open) {
       activeTab.value = 'control'
+      advancedOpen.value = false
+      userTouchedConfig.value = false
+      silentPrefillLastConfig()
       void nextTick(() => {
         if (scrollBodyRef.value) {
           scrollBodyRef.value.scrollTop = 0
@@ -141,6 +158,15 @@ watch(
       disconnectScrollObserver()
       hasTopFade.value = false
       hasBottomFade.value = false
+    }
+  },
+)
+
+watch(
+  () => autoEvolve.lastReusableConfig.value,
+  (cfg) => {
+    if (autoEvolve.modalOpen.value && cfg && !userTouchedConfig.value) {
+      applyConfig(cfg)
     }
   },
 )
@@ -159,6 +185,7 @@ watch(activeTab, (tab) => {
 
 onMounted(() => {
   if (autoEvolve.modalOpen.value) {
+    silentPrefillLastConfig()
     void nextTick(bindScrollObserver)
   }
 })
@@ -168,9 +195,7 @@ onBeforeUnmount(() => {
 })
 
 const activeRun = computed(() => autoEvolve.activeRun.value)
-const activeRunSummaryBlocks = computed(() =>
-  parseAutoEvolveSummaryMarkdown(activeRun.value?.summaryMarkdown),
-)
+const activeRunSummaryBlocks = computed(() => parseAutoEvolveSummaryMarkdown(activeRun.value?.summaryMarkdown))
 
 const activeLaneStates = computed<AutoEvolveLaneState[]>(() => {
   const run = activeRun.value
@@ -193,6 +218,145 @@ const activeLaneStates = computed<AutoEvolveLaneState[]>(() => {
   }
   return []
 })
+
+const archiveDisplayRuns = computed<AutoEvolveRun[]>(() => {
+  if (autoEvolve.archiveRuns.value.length) return autoEvolve.archiveRuns.value
+  return autoEvolve.recentRuns.value
+})
+
+const archiveCount = computed(() => archiveDisplayRuns.value.length)
+
+const showOfflineBadge = computed(() => autoEvolve.loaded.value && !autoEvolve.orcaOnline.value)
+
+const compactQuotaParts = computed(() => {
+  const hint = autoEvolve.quotaHint.value
+  const parts: Array<{ key: string; label: string; value: string; low: boolean }> = []
+  if (hint.agyWeeklyRemainPct !== null && hint.agyWeeklyRemainPct !== undefined) {
+    parts.push({
+      key: 'weekly',
+      label: 'Gemini 周余',
+      value: `${hint.agyWeeklyRemainPct}%`,
+      low: hint.agyWeeklyRemainPct <= minQuotaPct.value,
+    })
+  }
+  if (hint.agyFiveHourRemainPct !== null && hint.agyFiveHourRemainPct !== undefined) {
+    parts.push({
+      key: 'fiveHour',
+      label: '5h',
+      value: `${hint.agyFiveHourRemainPct}%`,
+      low: hint.agyFiveHourRemainPct <= minQuotaPct.value,
+    })
+  }
+  if (!parts.length && hint.codexRemainPct !== null && hint.codexRemainPct !== undefined) {
+    parts.push({
+      key: 'codex',
+      label: 'Codex 周余',
+      value: `${hint.codexRemainPct}%`,
+      low: hint.codexRemainPct <= minQuotaPct.value,
+    })
+  }
+  return parts
+})
+
+const compactQuotaResetLabel = computed(() => {
+  const hint = autoEvolve.quotaHint.value
+  const now = autoEvolve.nowMs.value
+  const primaryReset = hint.agyWeeklyResetAt ?? hint.agyFiveHourResetAt ?? hint.codexResetAt
+  return formatQuotaResetClock(primaryReset, now)
+})
+
+const recommendedMinQuotaPct = computed<number | null>(() => {
+  const raw = autoEvolve.quotaHint.value.recommendedMinQuotaPct
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null
+})
+
+const showLaneConvergenceHint = computed(
+  () =>
+    laneMode.value === 'custom' &&
+    selectedLanes.value.length > 0 &&
+    selectedLanes.value.length < maxConcurrency.value,
+)
+
+function formatCompactScopeLabel(val: AutoEvolveScope | string): string {
+  return COMPACT_SCOPE_OPTIONS.find((item) => item.value === val)?.label ?? '全端'
+}
+
+const advancedSummaryText = computed(() => {
+  const laneText = laneMode.value === 'auto' ? '智能分轨' : `自选 ${selectedLanes.value.length} 个方向`
+  return `高级设置 · ${laneText} · 留底 ${minQuotaPct.value}% · 最多 ${maxRounds.value} 轮 · ${formatCompactScopeLabel(scope.value)}`
+})
+
+function setDurationPreset(val: DurationPreset) {
+  userTouchedConfig.value = true
+  durationPreset.value = val
+}
+
+function setMaxConcurrency(val: AutoEvolveConcurrency) {
+  userTouchedConfig.value = true
+  maxConcurrency.value = val
+}
+
+function setMinQuotaPct(val: number) {
+  userTouchedConfig.value = true
+  minQuotaPct.value = val
+}
+
+function setMaxRounds(val: number) {
+  userTouchedConfig.value = true
+  maxRounds.value = val
+}
+
+function setScope(val: AutoEvolveScope) {
+  userTouchedConfig.value = true
+  scope.value = val
+}
+
+function selectLaneMode(mode: AutoEvolveLaneMode) {
+  userTouchedConfig.value = true
+  laneMode.value = mode
+  if (mode === 'custom' && selectedLanes.value.length === 0) {
+    selectedLanes.value = resolveAutoEvolveAutoLanes(maxConcurrency.value)
+  }
+}
+
+function toggleLane(laneId: AutoEvolveLaneId) {
+  userTouchedConfig.value = true
+  const exists = selectedLanes.value.includes(laneId)
+  if (exists) {
+    if (selectedLanes.value.length <= 1) return
+    selectedLanes.value = selectedLanes.value.filter((id) => id !== laneId)
+  } else {
+    const next = [...selectedLanes.value, laneId]
+    selectedLanes.value = AUTO_EVOLVE_LANE_OPTIONS.map((opt) => opt.id).filter((id) => next.includes(id))
+  }
+}
+
+function handleReuseArchiveRun(run: AutoEvolveRun) {
+  const startMs = parseAutoEvolveTime(run.startedAt)
+  const stopMs = parseAutoEvolveTime(run.stopAt)
+  const minutes =
+    Number.isFinite(startMs) && Number.isFinite(stopMs) && stopMs > startMs
+      ? Math.max(15, Math.min(720, Math.round((stopMs - startMs) / 60_000)))
+      : 120
+  const normalizedConcurrency = normalizeAutoEvolveConcurrency(run.maxConcurrency)
+  const normalizedLanes = normalizeAutoEvolveLanes(run.lanes)
+  const normalizedMode: AutoEvolveLaneMode =
+    normalizeAutoEvolveLaneMode(run.laneMode) === 'custom' && normalizedLanes.length > 0 ? 'custom' : 'auto'
+  userTouchedConfig.value = true
+  applyConfig({
+    scope: run.scope,
+    durationMinutes: minutes,
+    maxRounds: run.maxRounds,
+    minQuotaPct: run.minQuotaPct,
+    focusPrompt: (run.focusPrompt ?? '').trim(),
+    autoDecide: Boolean(run.autoDecide),
+    maxConcurrency: normalizedConcurrency,
+    laneMode: normalizedMode,
+    lanes: normalizedMode === 'custom' ? normalizedLanes : [],
+  })
+  activeTab.value = 'control'
+  toast('已回填该次战报配置', 'ri-history-line')
+}
 
 function laneStatusClass(status: AutoEvolveLaneStatus | string): string {
   switch (status) {
@@ -226,150 +390,9 @@ function laneTaskSummary(lane: AutoEvolveLaneState): string {
     case 'FAILED':
       return '泳道执行异常'
     case 'RUNNING':
-      return '执行中…'
+      return '进行中…'
     default:
       return '等待派单'
-  }
-}
-
-const archiveDisplayRuns = computed<AutoEvolveRun[]>(() => {
-  if (autoEvolve.archiveRuns.value.length) return autoEvolve.archiveRuns.value
-  return autoEvolve.recentRuns.value
-})
-
-const archiveCount = computed(() => archiveDisplayRuns.value.length)
-
-const quotaSummaryItems = computed(() => {
-  const hint = autoEvolve.quotaHint.value
-  const now = autoEvolve.nowMs.value
-  const items: Array<{ label: string; value: string; countdown: string; low: boolean }> = []
-  if (hint.agyWeeklyRemainPct !== null && hint.agyWeeklyRemainPct !== undefined) {
-    items.push({
-      label: 'AGY 周余量',
-      value: `${hint.agyWeeklyRemainPct}%`,
-      countdown: formatQuotaResetCountdown(hint.agyWeeklyResetAt, now),
-      low: hint.agyWeeklyRemainPct <= minQuotaPct.value,
-    })
-  }
-  if (hint.agyFiveHourRemainPct !== null && hint.agyFiveHourRemainPct !== undefined) {
-    items.push({
-      label: 'AGY 5h',
-      value: `${hint.agyFiveHourRemainPct}%`,
-      countdown: formatQuotaResetCountdown(hint.agyFiveHourResetAt, now),
-      low: hint.agyFiveHourRemainPct <= minQuotaPct.value,
-    })
-  }
-  if (hint.codexRemainPct !== null && hint.codexRemainPct !== undefined) {
-    items.push({
-      label: 'Codex 周余量',
-      value: `${hint.codexRemainPct}%`,
-      countdown: formatQuotaResetCountdown(hint.codexResetAt, now),
-      low: hint.codexRemainPct <= minQuotaPct.value,
-    })
-  }
-  return items
-})
-
-const recommendedMinQuotaPct = computed<number | null>(() => {
-  const raw = autoEvolve.quotaHint.value.recommendedMinQuotaPct
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null
-})
-
-const recommendReason = computed(() => (autoEvolve.quotaHint.value.recommendReason ?? '').trim())
-
-const lastConfig = computed(() => autoEvolve.lastReusableConfig.value)
-
-function formatDurationShortLabel(minutes: number): string {
-  if (minutes >= 60) {
-    const h = Math.floor(minutes / 60)
-    const m = minutes % 60
-    return m > 0 ? `${h}h ${m}m` : `${h}h`
-  }
-  return `${minutes}m`
-}
-
-function formatScopeShortLabel(val: AutoEvolveScope): string {
-  switch (val) {
-    case 'pc':
-      return '仅 PC'
-    case 'ios':
-      return '仅 iOS'
-    case 'polish':
-      return '体验抛光'
-    default:
-      return 'WAO 全端'
-  }
-}
-
-const lastConfigPreview = computed(() => {
-  const cfg = lastConfig.value
-  if (!cfg) return ''
-  const concurrencySummary = formatAutoEvolveConcurrencySummary(cfg.maxConcurrency, cfg.laneMode, cfg.lanes)
-  return `${concurrencySummary} · ${formatScopeShortLabel(cfg.scope)} · ${formatDurationShortLabel(cfg.durationMinutes)} · ${cfg.maxRounds} 轮 · ≤${cfg.minQuotaPct}%`
-})
-
-function applyConfig(cfg: Omit<AutoEvolveLastConfig, 'source'>) {
-  scope.value = cfg.scope
-  if (cfg.durationMinutes === 60 || cfg.durationMinutes === 120 || cfg.durationMinutes === 240) {
-    durationPreset.value = String(cfg.durationMinutes) as DurationPreset
-  } else {
-    durationPreset.value = 'custom'
-    customMinutes.value = Math.max(15, Math.min(720, cfg.durationMinutes))
-  }
-  maxRounds.value = Math.max(1, Math.min(10, cfg.maxRounds))
-  minQuotaPct.value = Math.max(0, Math.min(80, cfg.minQuotaPct))
-  focusPrompt.value = cfg.focusPrompt
-  autoDecide.value = cfg.autoDecide
-  maxConcurrency.value = normalizeAutoEvolveConcurrency(cfg.maxConcurrency)
-  const normalizedLanes = normalizeAutoEvolveLanes(cfg.lanes)
-  laneMode.value = normalizeAutoEvolveLaneMode(cfg.laneMode) === 'custom' && normalizedLanes.length > 0 ? 'custom' : 'auto'
-  selectedLanes.value =
-    laneMode.value === 'custom' ? normalizedLanes : resolveAutoEvolveAutoLanes(maxConcurrency.value)
-}
-
-function handleReuseLastConfig() {
-  if (!lastConfig.value) return
-  applyConfig(lastConfig.value)
-  toast('已一键回填上次自进化配置', 'ri-history-line')
-}
-
-function handleReuseArchiveRun(run: AutoEvolveRun) {
-  const startMs = parseAutoEvolveTime(run.startedAt)
-  const stopMs = parseAutoEvolveTime(run.stopAt)
-  const minutes =
-    Number.isFinite(startMs) && Number.isFinite(stopMs) && stopMs > startMs
-      ? Math.max(15, Math.min(720, Math.round((stopMs - startMs) / 60_000)))
-      : 120
-  const normalizedConcurrency = normalizeAutoEvolveConcurrency(run.maxConcurrency)
-  const normalizedLanes = normalizeAutoEvolveLanes(run.lanes)
-  const normalizedMode: AutoEvolveLaneMode =
-    normalizeAutoEvolveLaneMode(run.laneMode) === 'custom' && normalizedLanes.length > 0 ? 'custom' : 'auto'
-  applyConfig({
-    scope: run.scope,
-    durationMinutes: minutes,
-    maxRounds: run.maxRounds,
-    minQuotaPct: run.minQuotaPct,
-    focusPrompt: (run.focusPrompt ?? '').trim(),
-    autoDecide: Boolean(run.autoDecide),
-    maxConcurrency: normalizedConcurrency,
-    laneMode: normalizedMode,
-    lanes: normalizedMode === 'custom' ? normalizedLanes : [],
-  })
-  activeTab.value = 'control'
-  toast('已回填该次战报的配置参数', 'ri-history-line')
-}
-
-function handleAdoptRecommendation() {
-  if (recommendedMinQuotaPct.value === null) return
-  minQuotaPct.value = recommendedMinQuotaPct.value
-  toast(`已采纳智能推荐保护底线 ≤${recommendedMinQuotaPct.value}%`, 'ri-sparkling-2-line')
-}
-
-function handleToolbarRefresh() {
-  if (activeTab.value === 'archive') {
-    void autoEvolve.loadArchive(20)
-  } else {
-    void autoEvolve.refresh()
   }
 }
 
@@ -378,18 +401,21 @@ const reversedEvents = computed(() => {
   return [...list].reverse()
 })
 
+const livePrMetricLabel = computed(() => {
+  const count = activeRun.value?.deliveredPrs?.length ?? 0
+  return count > 0 ? `${count} PR` : '进行中'
+})
+
 function formatClock(raw: string | null | undefined): string {
   if (!raw) return '--'
-  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ? raw : `${raw}+08:00`
-  const ms = Date.parse(normalized)
+  const ms = parseAutoEvolveTime(raw)
   if (!Number.isFinite(ms)) return raw
   return new Date(ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
 function formatDateTimeShort(raw: string | null | undefined): string {
   if (!raw) return '--'
-  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ? raw : `${raw}+08:00`
-  const ms = Date.parse(normalized)
+  const ms = parseAutoEvolveTime(raw)
   if (!Number.isFinite(ms)) return raw
   return new Date(ms).toLocaleString('zh-CN', {
     month: '2-digit',
@@ -442,14 +468,14 @@ async function handleStart() {
 
   const created = await autoEvolve.start(payload)
   if (created) {
-    toast(created.orcaOnline ? '自进化已启动，已通过 Orca 中继下发' : '自进化会话已创建（待本机 Orca 上线承接）')
+    toast(created.orcaOnline ? '自进化已启动' : '自进化已创建，等待本机 Orca 上线')
   }
 }
 
 async function handleStop() {
   const stopped = await autoEvolve.stop()
   if (stopped) {
-    toast(stopped.status === 'STOPPED' ? '自进化已立即停止并生成收口战报' : '已触发一键急停，正在安全收口')
+    toast(stopped.status === 'STOPPED' ? '自进化已停止并生成战报' : '已触发急停，正在安全收口')
   }
 }
 </script>
@@ -457,16 +483,16 @@ async function handleStop() {
 <template>
   <SettingsDialogShell
     v-if="autoEvolve.modalOpen.value"
-    title="自进化（Auto-Evolve）"
-    description="在额度盈余窗口内，按安全护栏自动编排个人域 WAO 持续深化迭代"
-    icon="ri-sparkling-2-line"
-    width="720px"
-    height="min(820px, calc(100dvh - 36px))"
+    title="自进化"
+    appearance="compact"
+    :show-icon="false"
+    width="560px"
+    height="auto"
     data-testid="auto-evolve-modal"
     @close="autoEvolve.closeModal()"
   >
     <div class="ae-shell">
-      <!-- 顶部固定双段切换与 Orca 状态栏（不随正文滚出视口） -->
+      <!-- 顶部极简行：左侧中性分段切换，右侧仅离线轻提示 -->
       <div class="ae-toolbar" data-testid="ae-toolbar">
         <div class="ae-segment" role="tablist" aria-label="自进化视图切换">
           <button
@@ -478,7 +504,7 @@ async function handleStop() {
             data-testid="ae-tab-control"
             @click="activeTab = 'control'"
           >
-            当前控制
+            控制
           </button>
           <button
             type="button"
@@ -489,38 +515,21 @@ async function handleStop() {
             data-testid="ae-tab-archive"
             @click="activeTab = 'archive'"
           >
-            <span>战报档案</span>
+            <span>战报</span>
             <span v-if="archiveCount > 0" class="ae-seg-count wao-tabular">{{ archiveCount }}</span>
           </button>
         </div>
 
-        <div class="ae-toolbar-right">
-          <span
-            class="ae-node-pill"
-            :class="autoEvolve.orcaOnline.value ? 'is-online' : 'is-offline'"
-            data-testid="ae-orca-online-badge"
-          >
-            <span class="ae-dot" aria-hidden="true"></span>
-            <span>{{ autoEvolve.orcaOnline.value ? '本机 Orca 在线' : '本机 Orca 离线' }}</span>
-          </span>
-          <button
-            type="button"
-            class="ae-icon-btn"
-            :disabled="autoEvolve.loading.value || autoEvolve.archiveLoading.value"
-            aria-label="刷新自进化数据"
-            title="刷新自进化数据"
-            @click="handleToolbarRefresh"
-          >
-            <i
-              class="ri-refresh-line"
-              :class="{ 'is-spinning': autoEvolve.loading.value || autoEvolve.archiveLoading.value }"
-              aria-hidden="true"
-            ></i>
-          </button>
-        </div>
+        <span
+          v-if="showOfflineBadge"
+          class="ae-offline-pill"
+          data-testid="ae-orca-offline-badge"
+        >
+          本机 Orca 离线
+        </span>
       </div>
 
-      <!-- 可滚动主体（带顶部/底部渐隐遮罩，头/体/尾统一 26px 水平对齐） -->
+      <!-- 可滚动主体 -->
       <div
         class="ae-scroll-wrap"
         :class="{ 'has-top-fade': hasTopFade, 'has-bottom-fade': hasBottomFade }"
@@ -538,30 +547,30 @@ async function handleStop() {
               @reuse-config="handleReuseArchiveRun"
             />
 
-            <!-- 当前控制视图 -->
+            <!-- 控制视图 -->
             <template v-else>
-              <!-- 实时额度与精确刷新倒计时条 -->
-              <div class="ae-status-strip" data-testid="ae-quota-strip">
-                <div class="ae-quota-chips">
-                  <span v-if="!quotaSummaryItems.length" class="ae-quota-chip is-muted">
-                    <i class="ri-pie-chart-2-line" aria-hidden="true"></i>
-                    <span>AI 额度快照待同步</span>
-                  </span>
-                  <div
-                    v-for="item in quotaSummaryItems"
-                    :key="item.label"
-                    class="ae-quota-card"
-                    :class="{ 'is-low': item.low }"
-                  >
-                    <div class="ae-quota-card-top">
-                      <span class="ae-quota-label">{{ item.label }}</span>
-                      <strong class="ae-quota-val wao-tabular">{{ item.value }}</strong>
-                    </div>
-                    <span v-if="item.countdown" class="ae-quota-countdown wao-tabular" data-testid="ae-quota-countdown">
-                      {{ item.countdown }}
+              <!-- 1 行紧凑额度余量条（单层浅底、0 嵌套边框） -->
+              <div
+                v-if="compactQuotaParts.length"
+                class="ae-quota-line wao-tabular"
+                data-testid="ae-quota-strip"
+              >
+                <span class="ae-quota-values">
+                  <template v-for="(item, idx) in compactQuotaParts" :key="item.key">
+                    <span v-if="idx > 0" class="ae-quota-sep" aria-hidden="true">·</span>
+                    <span :class="{ 'is-low': item.low }">
+                      {{ item.label }}
+                      <strong>{{ item.value }}</strong>
                     </span>
-                  </div>
-                </div>
+                  </template>
+                </span>
+                <span
+                  v-if="compactQuotaResetLabel"
+                  class="ae-quota-reset"
+                  data-testid="ae-quota-countdown"
+                >
+                  {{ compactQuotaResetLabel }}
+                </span>
               </div>
 
               <p v-if="autoEvolve.error.value" class="ae-alert is-danger" role="alert" data-testid="ae-error-banner">
@@ -582,14 +591,13 @@ async function handleStop() {
                         class="ae-live-badge"
                         :class="activeRun.status === 'STOPPING' ? 'is-stopping' : 'is-running'"
                       >
-                        <span class="ae-pulse-dot" aria-hidden="true"></span>
-                        <span>{{ activeRun.status === 'STOPPING' ? '正在安全收口…' : '自进化运行中' }}</span>
+                        <span class="ae-status-dot" aria-hidden="true"></span>
+                        <span>{{ activeRun.status === 'STOPPING' ? '正在收口…' : '运行中' }}</span>
                       </span>
-                      <span class="ae-meta-chip">{{ formatAutoEvolveScope(activeRun.scope) }}</span>
-                      <span class="ae-meta-chip wao-tabular" data-testid="ae-live-concurrency-chip">
+                      <span class="ae-meta-text wao-tabular" data-testid="ae-live-concurrency-chip">
                         {{ formatAutoEvolveConcurrencySummary(activeRun.maxConcurrency, activeRun.laneMode, activeRun.lanes) }}
+                        · {{ formatCompactScopeLabel(activeRun.scope) }}
                       </span>
-                      <span v-if="activeRun.autoDecide" class="ae-meta-chip">首推自动拍板</span>
                     </div>
                     <button
                       type="button"
@@ -616,28 +624,25 @@ async function handleStop() {
                       <strong class="ae-kpi-val wao-tabular" data-testid="ae-round-progress">
                         {{ activeRun.currentRound }} / {{ activeRun.maxRounds }} 轮
                       </strong>
-                      <span class="ae-kpi-sub wao-tabular">额度底线 ≤{{ activeRun.minQuotaPct }}%</span>
+                      <span class="ae-kpi-sub wao-tabular">留底 {{ activeRun.minQuotaPct }}%</span>
                     </div>
                     <div class="ae-kpi-card">
-                      <span class="ae-kpi-label">已交付 PR</span>
+                      <span class="ae-kpi-label">产出进度</span>
                       <strong class="ae-kpi-val wao-tabular" data-testid="ae-pr-count">
-                        {{ activeRun.deliveredPrs.length }} 个
+                        {{ livePrMetricLabel }}
                       </strong>
-                      <span class="ae-kpi-sub">启动于 {{ formatClock(activeRun.startedAt) }}</span>
+                      <span class="ae-kpi-sub wao-tabular">始于 {{ formatClock(activeRun.startedAt) }}</span>
                     </div>
                   </div>
 
                   <p v-if="activeRun.focusPrompt" class="ae-focus-summary">
-                    <span class="ae-focus-tag">本次焦点</span>
+                    <span class="ae-focus-tag">焦点</span>
                     <span>{{ activeRun.focusPrompt }}</span>
                   </p>
 
-                  <!-- 并行泳道实时清单 -->
+                  <!-- 并行泳道紧凑清单（静态语义微点、0 阴影脉冲） -->
                   <div v-if="activeLaneStates.length" class="ae-section" data-testid="ae-lanes-section">
-                    <div class="ae-section-head">
-                      <h3 class="ae-section-title">并行泳道（{{ activeLaneStates.length }} 条）</h3>
-                      <span class="ae-field-hint">目录互斥 · 零冲突并行</span>
-                    </div>
+                    <h3 class="ae-section-title">并行泳道（{{ activeLaneStates.length }}）</h3>
                     <ul class="ae-lane-list" data-testid="ae-lane-list">
                       <li
                         v-for="lane in activeLaneStates"
@@ -661,17 +666,21 @@ async function handleStop() {
                         <span class="ae-lane-task" :title="laneTaskSummary(lane)">
                           {{ laneTaskSummary(lane) }}
                         </span>
-                        <span class="ae-lane-pr wao-tabular" :data-testid="`ae-lane-pr-${lane.lane}`">
+                        <span
+                          v-if="lane.mergedPrCount > 0"
+                          class="ae-lane-pr wao-tabular"
+                          :data-testid="`ae-lane-pr-${lane.lane}`"
+                        >
                           {{ lane.mergedPrCount }} PR
                         </span>
                       </li>
                     </ul>
                   </div>
 
-                  <!-- 已交付 PR 列表 -->
-                  <div class="ae-section">
+                  <!-- 已交付 PR 列表（有产出才展示） -->
+                  <div v-if="activeRun.deliveredPrs.length" class="ae-section">
                     <h3 class="ae-section-title">已交付 PR</h3>
-                    <ul v-if="activeRun.deliveredPrs.length" class="ae-pr-list" data-testid="ae-pr-list">
+                    <ul class="ae-pr-list" data-testid="ae-pr-list">
                       <li v-for="pr in activeRun.deliveredPrs" :key="pr.number" class="ae-pr-row">
                         <span class="ae-pr-num wao-tabular">#{{ pr.number }}</span>
                         <span class="ae-pr-title">{{ pr.title }}</span>
@@ -687,20 +696,18 @@ async function handleStop() {
                         </a>
                       </li>
                     </ul>
-                    <p v-else class="ae-empty-copy">暂未合入新 PR，Orca 正在编排执行中…</p>
                   </div>
 
                   <!-- 实时事件时间线 -->
-                  <div class="ae-section">
-                    <h3 class="ae-section-title">事件时间线</h3>
-                    <ul v-if="reversedEvents.length" class="ae-timeline" data-testid="ae-event-timeline">
+                  <div v-if="reversedEvents.length" class="ae-section">
+                    <h3 class="ae-section-title">最近动态</h3>
+                    <ul class="ae-timeline" data-testid="ae-event-timeline">
                       <li v-for="(ev, idx) in reversedEvents" :key="`${ev.at}-${idx}`" class="ae-timeline-item">
                         <span class="ae-timeline-time wao-tabular">{{ formatClock(ev.at) }}</span>
                         <span class="ae-timeline-stage">{{ formatAutoEvolveEventStage(ev.stage) }}</span>
                         <span class="ae-timeline-text">{{ ev.summary }}</span>
                       </li>
                     </ul>
-                    <p v-else class="ae-empty-copy">等待首条心跳事件…</p>
                   </div>
 
                   <div v-if="activeRunSummaryBlocks.length" class="ae-section">
@@ -737,129 +744,28 @@ async function handleStop() {
                 </section>
               </template>
 
-              <!-- 3 秒配置态 -->
+              <!-- 极简单焦点空闲配置态 -->
               <template v-else>
                 <div class="ae-form" data-testid="ae-config-panel">
-                  <!-- 一键沿用上次配置极轻胶囊 -->
-                  <div v-if="lastConfig" class="ae-reuse-row">
-                    <button
-                      type="button"
-                      class="ae-reuse-pill"
-                      data-testid="ae-reuse-last-config-btn"
-                      @click="handleReuseLastConfig"
-                    >
-                      <i class="ri-history-line" aria-hidden="true"></i>
-                      <strong>沿用上次配置</strong>
-                      <span class="ae-reuse-preview wao-tabular">{{ lastConfigPreview }}</span>
-                    </button>
-                  </div>
-
-                  <!-- 并发线程：1 行分段胶囊 -->
+                  <!-- 高频决策 1：时长 -->
                   <div class="ae-field">
-                    <div class="ae-field-head">
-                      <label class="ae-label">并发线程</label>
-                      <span class="ae-field-hint">正交分轨 · 物理互斥零冲突</span>
-                    </div>
-                    <div
-                      class="ae-concurrency-seg"
-                      role="radiogroup"
-                      aria-label="并发线程"
-                      data-testid="ae-concurrency-group"
-                    >
-                      <button
-                        v-for="opt in AUTO_EVOLVE_CONCURRENCY_OPTIONS"
-                        :key="opt.value"
-                        type="button"
-                        class="ae-concurrency-btn wao-tabular"
-                        :class="{ 'is-active': maxConcurrency === opt.value }"
-                        :aria-pressed="maxConcurrency === opt.value"
-                        :data-testid="`ae-concurrency-${opt.value}`"
-                        @click="maxConcurrency = opt.value"
-                      >
-                        {{ opt.label }}
-                      </button>
-                    </div>
-                  </div>
-
-                  <!-- 演进方向：1 行模式切换 + 原地展开 6 枚多选胶囊 -->
-                  <div class="ae-field">
-                    <div class="ae-lane-mode-row">
-                      <label class="ae-label">演进方向</label>
-                      <div
-                        class="ae-mode-seg"
-                        role="radiogroup"
-                        aria-label="演进方向模式"
-                        data-testid="ae-lane-mode-group"
-                      >
-                        <button
-                          v-for="opt in AUTO_EVOLVE_LANE_MODE_OPTIONS"
-                          :key="opt.value"
-                          type="button"
-                          class="ae-mode-btn"
-                          :class="{ 'is-active': laneMode === opt.value }"
-                          :aria-pressed="laneMode === opt.value"
-                          :data-testid="`ae-lane-mode-${opt.value}`"
-                          @click="selectLaneMode(opt.value)"
-                        >
-                          {{ opt.label }}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div
-                      v-if="laneMode === 'custom'"
-                      class="ae-lane-picker"
-                      role="group"
-                      aria-label="自选演进方向"
-                      data-testid="ae-lane-picker"
-                    >
-                      <button
-                        v-for="lane in AUTO_EVOLVE_LANE_OPTIONS"
-                        :key="lane.id"
-                        type="button"
-                        class="ae-lane-chip"
-                        :class="{ 'is-selected': selectedLanes.includes(lane.id) }"
-                        :aria-pressed="selectedLanes.includes(lane.id)"
-                        :data-testid="`ae-lane-chip-${lane.id}`"
-                        @click="toggleLane(lane.id)"
-                      >
-                        <i
-                          :class="selectedLanes.includes(lane.id) ? 'ri-check-line' : 'ri-add-line'"
-                          aria-hidden="true"
-                        ></i>
-                        <span>{{ lane.label }}</span>
-                      </button>
-                    </div>
-
-                    <p
-                      v-if="showLaneConvergenceHint"
-                      class="ae-lane-convergence-hint"
-                      data-testid="ae-lane-convergence-hint"
-                    >
-                      已按所选 {{ selectedLanes.length }} 个方向收敛并发，确保零冲突
-                    </p>
-                  </div>
-
-                  <div class="ae-field">
-                    <div class="ae-field-head">
-                      <label class="ae-label">时长 / 截止时刻</label>
-                      <span class="ae-field-hint">先触发先停 · 截止前自动收口</span>
-                    </div>
-                    <div class="ae-chip-group" role="radiogroup" aria-label="自进化时长">
+                    <label class="ae-label">运行时长</label>
+                    <div class="ae-pill-row" role="radiogroup" aria-label="运行时长" data-testid="ae-duration-group">
                       <button
                         v-for="opt in DURATION_OPTIONS"
                         :key="opt.value"
                         type="button"
-                        class="ae-choice-chip"
-                        :class="{ active: durationPreset === opt.value }"
+                        class="ae-choice-pill wao-tabular"
+                        :class="{ 'is-selected': durationPreset === opt.value }"
                         :aria-pressed="durationPreset === opt.value"
-                        @click="durationPreset = opt.value"
+                        :data-testid="`ae-duration-${opt.value}`"
+                        @click="setDurationPreset(opt.value)"
                       >
                         {{ opt.label }}
                       </button>
                     </div>
                     <div v-if="durationPreset === 'custom'" class="ae-custom-row">
-                      <label class="ae-custom-label" for="ae-custom-minutes">自定义时长（分钟，15–720）</label>
+                      <label class="ae-custom-label" for="ae-custom-minutes">时长（分钟）</label>
                       <input
                         id="ae-custom-minutes"
                         v-model.number="customMinutes"
@@ -868,125 +774,198 @@ async function handleStop() {
                         max="720"
                         step="15"
                         class="ae-number-input wao-tabular"
+                        @input="userTouchedConfig = true"
                       />
                     </div>
                   </div>
 
-                  <div class="ae-two-col">
-                    <div class="ae-field">
-                      <div class="ae-field-head">
-                        <label class="ae-label">剩余额度保护底线</label>
-                        <button
-                          v-if="recommendedMinQuotaPct !== null"
-                          type="button"
-                          class="ae-recommend-pill wao-tabular"
-                          :class="{ 'is-adopted': minQuotaPct === recommendedMinQuotaPct }"
-                          :title="recommendReason || `点击一键采纳推荐底线 ${recommendedMinQuotaPct}%`"
-                          data-testid="ae-recommend-quota-btn"
-                          @click="handleAdoptRecommendation"
-                        >
-                          <i class="ri-sparkling-2-line" aria-hidden="true"></i>
-                          <span>推荐 {{ recommendedMinQuotaPct }}%</span>
-                        </button>
-                        <span v-else class="ae-field-hint">留足白天保底额度</span>
-                      </div>
-                      <div class="ae-chip-group" role="radiogroup" aria-label="剩余额度保护底线">
-                        <button
-                          v-for="pct in QUOTA_FLOOR_OPTIONS"
-                          :key="pct"
-                          type="button"
-                          class="ae-choice-chip wao-tabular"
-                          :class="{ active: minQuotaPct === pct }"
-                          :aria-pressed="minQuotaPct === pct"
-                          @click="minQuotaPct = pct"
-                        >
-                          ≤{{ pct }}%
-                        </button>
-                      </div>
-                      <p v-if="recommendReason" class="ae-recommend-reason" data-testid="ae-recommend-reason">
-                        {{ recommendReason }}
-                      </p>
-                    </div>
-
-                    <div class="ae-field">
-                      <div class="ae-field-head">
-                        <label class="ae-label">最大演进轮次</label>
-                        <span class="ae-field-hint">服务端硬上限 10 轮</span>
-                      </div>
-                      <div class="ae-chip-group" role="radiogroup" aria-label="最大演进轮次">
-                        <button
-                          v-for="cnt in MAX_ROUND_OPTIONS"
-                          :key="cnt"
-                          type="button"
-                          class="ae-choice-chip wao-tabular"
-                          :class="{ active: maxRounds === cnt }"
-                          :aria-pressed="maxRounds === cnt"
-                          @click="maxRounds = cnt"
-                        >
-                          {{ cnt }} 轮
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
+                  <!-- 高频决策 2：并发线程 -->
                   <div class="ae-field">
-                    <div class="ae-field-head">
-                      <label class="ae-label">进化范围（硬锁仅限个人域 WAO）</label>
-                    </div>
-                    <div class="ae-scope-grid" role="radiogroup" aria-label="进化范围">
+                    <label class="ae-label">并发线程</label>
+                    <div
+                      class="ae-pill-row"
+                      role="radiogroup"
+                      aria-label="并发线程"
+                      data-testid="ae-concurrency-group"
+                    >
                       <button
-                        v-for="opt in AUTO_EVOLVE_SCOPE_OPTIONS"
+                        v-for="opt in AUTO_EVOLVE_CONCURRENCY_OPTIONS"
                         :key="opt.value"
                         type="button"
-                        class="ae-scope-card"
-                        :class="{ active: scope === opt.value }"
-                        :aria-pressed="scope === opt.value"
-                        @click="scope = opt.value"
+                        class="ae-choice-pill wao-tabular"
+                        :class="{ 'is-selected': maxConcurrency === opt.value }"
+                        :aria-pressed="maxConcurrency === opt.value"
+                        :data-testid="`ae-concurrency-${opt.value}`"
+                        @click="setMaxConcurrency(opt.value)"
                       >
-                        <span class="ae-scope-title">{{ opt.label }}</span>
-                        <span class="ae-scope-hint">{{ opt.hint }}</span>
+                        {{ opt.shortLabel }}
                       </button>
                     </div>
                   </div>
 
+                  <!-- 1 行轻盈可选备注 -->
                   <div class="ae-field">
-                    <div class="ae-field-head">
-                      <label class="ae-label" for="ae-focus-input">可选焦点（选填）</label>
-                      <span class="ae-field-hint">留空则由 Orca 自主挑选高优短板</span>
-                    </div>
                     <input
                       id="ae-focus-input"
                       v-model="focusPrompt"
                       type="text"
                       maxlength="500"
                       class="ae-text-input"
-                      placeholder="留空由 Orca 自主挑选未完 Batch 2、达芬奇留档 P1/P2、测试债与体验短板"
+                      aria-label="补充想优先优化的方向"
+                      placeholder="补充想优先优化的方向（可选）"
+                      @input="userTouchedConfig = true"
                     />
                   </div>
 
-                  <label class="ae-toggle-row">
-                    <input v-model="autoDecide" type="checkbox" class="ae-checkbox" />
-                    <span class="ae-toggle-copy">
-                      <strong>按首推方案自动拍板（跳过人工等待）</strong>
-                      <small>遇到常规设计与实现抉择时直接采用首推方案推进，保留高风险人工门禁</small>
-                    </span>
-                  </label>
+                  <!-- 默认严格收起的「高级设置」摘要行 -->
+                  <div class="ae-adv-wrap">
+                    <button
+                      type="button"
+                      class="ae-adv-toggle"
+                      :aria-expanded="advancedOpen"
+                      data-testid="ae-advanced-toggle"
+                      @click="advancedOpen = !advancedOpen"
+                    >
+                      <span class="ae-adv-summary wao-tabular">{{ advancedSummaryText }}</span>
+                      <span class="ae-adv-arrow" aria-hidden="true">{{ advancedOpen ? '▾' : '▸' }}</span>
+                    </button>
+
+                    <div v-if="advancedOpen" class="ae-adv-panel" data-testid="ae-advanced-panel">
+                      <!-- ① 演进方向 -->
+                      <div class="ae-adv-row">
+                        <span class="ae-adv-key">演进方向</span>
+                        <div class="ae-pill-row" role="radiogroup" aria-label="演进方向" data-testid="ae-lane-mode-group">
+                          <button
+                            type="button"
+                            class="ae-choice-pill is-compact"
+                            :class="{ 'is-selected': laneMode === 'auto' }"
+                            :aria-pressed="laneMode === 'auto'"
+                            data-testid="ae-lane-mode-auto"
+                            @click="selectLaneMode('auto')"
+                          >
+                            智能分轨
+                          </button>
+                          <button
+                            type="button"
+                            class="ae-choice-pill is-compact"
+                            :class="{ 'is-selected': laneMode === 'custom' }"
+                            :aria-pressed="laneMode === 'custom'"
+                            data-testid="ae-lane-mode-custom"
+                            @click="selectLaneMode('custom')"
+                          >
+                            自选方向
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        v-if="laneMode === 'custom'"
+                        class="ae-lane-picker"
+                        role="group"
+                        aria-label="自选演进方向"
+                        data-testid="ae-lane-picker"
+                      >
+                        <button
+                          v-for="lane in AUTO_EVOLVE_LANE_OPTIONS"
+                          :key="lane.id"
+                          type="button"
+                          class="ae-choice-pill is-compact"
+                          :class="{ 'is-selected': selectedLanes.includes(lane.id) }"
+                          :aria-pressed="selectedLanes.includes(lane.id)"
+                          :data-testid="`ae-lane-chip-${lane.id}`"
+                          @click="toggleLane(lane.id)"
+                        >
+                          {{ COMPACT_LANE_LABELS[lane.id] }}
+                        </button>
+                      </div>
+
+                      <p
+                        v-if="showLaneConvergenceHint"
+                        class="ae-soft-hint"
+                        data-testid="ae-lane-convergence-hint"
+                      >
+                        已按所选 {{ selectedLanes.length }} 个方向收敛并发，确保零冲突
+                      </p>
+
+                      <!-- ② 额度留底 -->
+                      <div class="ae-adv-row">
+                        <span class="ae-adv-key">额度留底</span>
+                        <div class="ae-pill-row" role="radiogroup" aria-label="额度留底">
+                          <button
+                            v-for="pct in QUOTA_FLOOR_OPTIONS"
+                            :key="pct"
+                            type="button"
+                            class="ae-choice-pill is-compact wao-tabular"
+                            :class="{ 'is-selected': minQuotaPct === pct }"
+                            :aria-pressed="minQuotaPct === pct"
+                            :data-testid="`ae-quota-floor-${pct}`"
+                            @click="setMinQuotaPct(pct)"
+                          >
+                            <span>{{ pct }}%</span>
+                            <span
+                              v-if="recommendedMinQuotaPct === pct"
+                              class="ae-suggest-tag"
+                              data-testid="ae-recommend-hint"
+                            >
+                              建议
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <!-- ③ 最大轮次 -->
+                      <div class="ae-adv-row">
+                        <span class="ae-adv-key">最大轮次</span>
+                        <div class="ae-pill-row" role="radiogroup" aria-label="最大轮次">
+                          <button
+                            v-for="cnt in MAX_ROUND_OPTIONS"
+                            :key="cnt"
+                            type="button"
+                            class="ae-choice-pill is-compact wao-tabular"
+                            :class="{ 'is-selected': maxRounds === cnt }"
+                            :aria-pressed="maxRounds === cnt"
+                            :data-testid="`ae-max-rounds-${cnt}`"
+                            @click="setMaxRounds(cnt)"
+                          >
+                            {{ cnt }} 轮
+                          </button>
+                        </div>
+                      </div>
+
+                      <!-- ④ 端侧范围 -->
+                      <div class="ae-adv-row">
+                        <span class="ae-adv-key">端侧范围</span>
+                        <div class="ae-pill-row" role="radiogroup" aria-label="端侧范围">
+                          <button
+                            v-for="opt in COMPACT_SCOPE_OPTIONS"
+                            :key="opt.value"
+                            type="button"
+                            class="ae-choice-pill is-compact"
+                            :class="{ 'is-selected': scope === opt.value }"
+                            :aria-pressed="scope === opt.value"
+                            :data-testid="`ae-scope-${opt.value}`"
+                            @click="setScope(opt.value)"
+                          >
+                            {{ opt.label }}
+                          </button>
+                        </div>
+                      </div>
+
+                      <!-- 自动决策轻开关 -->
+                      <label class="ae-auto-decide-row">
+                        <input
+                          v-model="autoDecide"
+                          type="checkbox"
+                          class="ae-checkbox"
+                          data-testid="ae-auto-decide-toggle"
+                          @change="userTouchedConfig = true"
+                        />
+                        <span>常规决策自动采用首推方案</span>
+                      </label>
+                    </div>
+                  </div>
                 </div>
               </template>
-
-              <!-- 底部固定 4 条不可关闭安全护栏徽章 -->
-              <section class="ae-guardrails" aria-label="不可关闭安全护栏" data-testid="ae-guardrails">
-                <span class="ae-guardrails-title">
-                  <i class="ri-shield-check-line" aria-hidden="true"></i>
-                  <span>内置不可关闭安全护栏</span>
-                </span>
-                <div class="ae-guardrail-badges">
-                  <span v-for="rule in AUTO_EVOLVE_GUARDRAILS" :key="rule" class="ae-guardrail-badge">
-                    <i class="ri-lock-2-line" aria-hidden="true"></i>
-                    <span>{{ rule }}</span>
-                  </span>
-                </div>
-              </section>
             </template>
           </div>
         </div>
@@ -996,32 +975,31 @@ async function handleStop() {
     <template #footer>
       <div class="ae-footer">
         <template v-if="activeTab === 'archive'">
-          <WaoButton variant="secondary" @click="activeTab = 'control'">返回当前控制</WaoButton>
-          <WaoButton variant="primary" @click="autoEvolve.closeModal()">关闭</WaoButton>
+          <button type="button" class="ae-text-btn" @click="activeTab = 'control'">返回控制</button>
+          <WaoButton variant="secondary" @click="autoEvolve.closeModal()">关闭</WaoButton>
         </template>
         <template v-else-if="activeRun">
-          <WaoButton variant="secondary" @click="autoEvolve.closeModal()">先收起面板</WaoButton>
-          <WaoButton
-            variant="danger"
-            :loading="autoEvolve.stopping.value"
-            :disabled="activeRun.status === 'STOPPING' && autoEvolve.stopping.value"
+          <button type="button" class="ae-text-btn" @click="autoEvolve.closeModal()">先收起</button>
+          <button
+            type="button"
+            class="ae-kill-btn"
+            :disabled="autoEvolve.stopping.value"
             data-testid="ae-kill-switch-btn"
             @click="handleStop"
           >
             <i class="ri-stop-circle-line" aria-hidden="true"></i>
-            <span>{{ activeRun.status === 'STOPPING' ? '再次确认急停' : '一键紧急停止' }}</span>
-          </WaoButton>
+            <span>{{ activeRun.status === 'STOPPING' ? '再次确认急停' : '一键急停' }}</span>
+          </button>
         </template>
         <template v-else>
-          <WaoButton variant="secondary" @click="autoEvolve.closeModal()">取消</WaoButton>
+          <button type="button" class="ae-text-btn" @click="autoEvolve.closeModal()">取消</button>
           <WaoButton
             variant="primary"
             :loading="autoEvolve.submitting.value"
             data-testid="ae-start-btn"
             @click="handleStart"
           >
-            <i class="ri-sparkling-2-line" aria-hidden="true"></i>
-            <span>立即启动自进化</span>
+            开始自进化
           </WaoButton>
         </template>
       </div>
@@ -1044,112 +1022,65 @@ async function handleStop() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 10px;
-  padding: 12px 26px;
+  padding: 10px 20px 8px;
   background: var(--wao-bg-card);
-  border-bottom: 1px solid var(--wao-divider);
-  z-index: 3;
 }
 
+/* 中性分段 Tab（0 品牌蓝） */
 .ae-segment {
   display: inline-flex;
   align-items: center;
   padding: 3px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
-  border: 1px solid var(--wao-divider);
   gap: 2px;
 }
 
 .ae-seg-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 4px 14px;
-  border: 0;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
   background: transparent;
-  color: var(--wao-text-2);
+  color: var(--wao-text-3);
   font: inherit;
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .ae-seg-btn:hover:not(.is-active) {
   color: var(--wao-text);
-  background: var(--wao-bg-hover);
 }
 
 .ae-seg-btn.is-active {
-  background: var(--wao-primary);
-  color: var(--wao-on-primary);
-  font-weight: 600;
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  border-color: var(--wao-divider);
+  font-weight: var(--wao-weight-heading);
 }
 
 .ae-seg-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
-  line-height: 1;
+  font-weight: 500;
 }
 
-.ae-seg-btn.is-active .ae-seg-count {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-}
-
-.ae-toolbar-right {
+.ae-offline-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.ae-icon-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
-  font-size: var(--wao-font-section);
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-.ae-icon-btn:hover:not(:disabled) {
-  background: var(--wao-bg-hover);
-  color: var(--wao-primary-text);
-  border-color: var(--wao-primary-line);
-}
-
-.ae-icon-btn:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-
-.ae-icon-btn .is-spinning {
-  animation: aeSpin 0.9s linear infinite;
-}
-
-@keyframes aeSpin {
-  to {
-    transform: rotate(360deg);
-  }
+  padding: 3px 9px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
 }
 
 .ae-scroll-wrap {
@@ -1167,11 +1098,11 @@ async function handleStop() {
   position: absolute;
   left: 0;
   right: 0;
-  height: 20px;
+  height: 16px;
   pointer-events: none;
   z-index: 2;
   opacity: 0;
-  transition: opacity 0.16s ease;
+  transition: opacity 0.14s ease;
 }
 
 .ae-scroll-wrap::before {
@@ -1195,125 +1126,55 @@ async function handleStop() {
   min-width: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 14px 26px 24px;
+  padding: 6px 20px 18px;
 }
 
 .ae-body-inner {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
 }
 
-.ae-status-strip {
+/* 1 行紧凑额度余量条（单层极浅底、0 嵌套边框） */
+.ae-quota-line {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--wao-divider);
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 9px 12px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
 }
 
-.ae-quota-chips {
-  display: flex;
-  align-items: stretch;
+.ae-quota-values {
+  display: inline-flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-}
-
-.ae-quota-chip {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
-  font-size: var(--wao-font-caption);
 }
 
-.ae-quota-chip.is-muted {
-  color: var(--wao-text-3);
-}
-
-.ae-quota-card {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1 1 180px;
-  min-width: 0;
-  padding: 7px 10px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
-}
-
-.ae-quota-card.is-low {
-  border-color: var(--wao-warning-line);
-  background: var(--wao-warning-bg);
-}
-
-.ae-quota-card-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ae-quota-label {
-  color: var(--wao-text-2);
-  font-size: var(--wao-font-caption);
-}
-
-.ae-quota-val {
+.ae-quota-values strong {
   color: var(--wao-text);
-  font-size: var(--wao-font-help);
   font-weight: var(--wao-weight-heading);
 }
 
-.ae-quota-card.is-low .ae-quota-label,
-.ae-quota-card.is-low .ae-quota-val {
+.ae-quota-values .is-low,
+.ae-quota-values .is-low strong {
   color: var(--wao-warning-strong);
 }
 
-.ae-quota-countdown {
+.ae-quota-sep {
+  color: var(--wao-text-weak);
+}
+
+.ae-quota-reset {
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
-  line-height: 1.35;
-}
-
-.ae-quota-card.is-low .ae-quota-countdown {
-  color: var(--wao-warning-strong);
-}
-
-.ae-node-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--wao-radius-pill);
-  font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
-  white-space: nowrap;
-}
-
-.ae-node-pill.is-online {
-  background: var(--wao-success-bg);
-  color: var(--wao-success-strong);
-}
-
-.ae-node-pill.is-offline {
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
-}
-
-.ae-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
 }
 
 .ae-alert {
@@ -1321,9 +1182,9 @@ async function handleStop() {
   display: flex;
   align-items: flex-start;
   gap: var(--wao-space-1);
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-radius: var(--wao-radius-control);
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
   line-height: 1.5;
 }
 
@@ -1342,75 +1203,13 @@ async function handleStop() {
 .ae-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-
-.ae-reuse-row {
-  display: flex;
-  align-items: center;
-}
-
-.ae-reuse-pill {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-width: 100%;
-  min-height: 30px;
-  padding: 4px 12px;
-  border: 1px solid var(--wao-primary-line);
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary-tint);
-  color: var(--wao-primary-text);
-  font: inherit;
-  font-size: var(--wao-font-caption);
-  cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
-}
-
-.ae-reuse-pill:hover {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-soft);
-}
-
-.ae-reuse-pill:focus-visible,
-.ae-recommend-pill:focus-visible,
-.ae-seg-btn:focus-visible,
-.ae-icon-btn:focus-visible {
-  outline: 2px solid var(--wao-primary);
-  outline-offset: 2px;
-}
-
-.ae-reuse-preview {
-  color: var(--wao-text-2);
-  font-weight: 400;
-}
-
-.ae-two-col {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 15px;
 }
 
 .ae-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.ae-field-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px var(--wao-space-1);
-}
-
-.ae-two-col .ae-field-head {
-  min-height: 26px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  gap: 7px;
 }
 
 .ae-label {
@@ -1419,212 +1218,70 @@ async function handleStop() {
   font-weight: var(--wao-weight-heading);
 }
 
-.ae-field-hint {
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-
-.ae-recommend-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  padding: 2px 9px;
-  border: 1px solid var(--wao-primary-line);
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  font: inherit;
-  font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
-  cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-
-.ae-recommend-pill:hover {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-soft-2);
-}
-
-.ae-recommend-pill.is-adopted {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary);
-  color: var(--wao-on-primary);
-}
-
-.ae-recommend-reason {
-  margin: 0;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-  line-height: 1.4;
-}
-
-.ae-chip-group {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--wao-space-1);
-}
-
-.ae-concurrency-seg {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-}
-
-.ae-concurrency-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 30px;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: var(--wao-radius-control);
-  background: transparent;
-  color: var(--wao-text-2);
-  font: inherit;
-  font-size: var(--wao-font-caption);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.ae-concurrency-btn:hover:not(.is-active) {
-  background: var(--wao-bg-hover);
-  color: var(--wao-text);
-}
-
-.ae-concurrency-btn.is-active {
-  background: var(--wao-primary);
-  color: var(--wao-on-primary);
-  font-weight: 600;
-}
-
-.ae-concurrency-btn:focus-visible,
-.ae-mode-btn:focus-visible,
-.ae-lane-chip:focus-visible {
-  outline: 2px solid var(--wao-primary);
-  outline-offset: 2px;
-}
-
-.ae-lane-mode-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--wao-space-1);
-}
-
-.ae-mode-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-sub);
-}
-
-.ae-mode-btn {
-  min-height: 26px;
-  padding: 2px 12px;
-  border: 0;
-  border-radius: var(--wao-radius-pill);
-  background: transparent;
-  color: var(--wao-text-2);
-  font: inherit;
-  font-size: var(--wao-font-caption);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.ae-mode-btn:hover:not(.is-active) {
-  background: var(--wao-bg-hover);
-  color: var(--wao-text);
-}
-
-.ae-mode-btn.is-active {
-  background: var(--wao-primary);
-  color: var(--wao-on-primary);
-  font-weight: 600;
-}
-
-.ae-lane-picker {
+.ae-pill-row {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.ae-lane-chip {
+/* 克制中性选中胶囊（绝不使用高饱和品牌蓝） */
+.ae-choice-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  min-height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
-  font: inherit;
-  font-size: var(--wao-font-caption);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-
-.ae-lane-chip:hover:not(.is-selected) {
-  background: var(--wao-bg-hover);
-  color: var(--wao-text);
-}
-
-.ae-lane-chip.is-selected {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  font-weight: var(--wao-weight-heading);
-}
-
-.ae-lane-convergence-hint {
-  margin: 0;
-  color: var(--wao-warning-strong);
-  font-size: var(--wao-font-caption);
-  line-height: 1.4;
-}
-
-.ae-choice-chip {
   min-height: 32px;
-  padding: 0 11px;
+  padding: 0 12px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
+  font: inherit;
   font-size: var(--wao-font-help);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.ae-choice-chip:hover {
-  background: var(--wao-bg-hover);
+.ae-choice-pill.is-compact {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: var(--wao-font-caption);
+}
+
+.ae-choice-pill:hover:not(.is-selected) {
+  border-color: var(--wao-text-3);
   color: var(--wao-text);
 }
 
-.ae-choice-chip.active {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+.ae-choice-pill.is-selected {
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-text);
+  color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
+}
+
+.ae-choice-pill:focus-visible,
+.ae-seg-btn:focus-visible,
+.ae-adv-toggle:focus-visible,
+.ae-text-btn:focus-visible,
+.ae-kill-btn:focus-visible,
+.ae-refresh-btn:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
+.ae-suggest-tag {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-weight: 400;
 }
 
 .ae-custom-row {
   display: flex;
   align-items: center;
-  gap: var(--wao-space-1);
+  gap: 8px;
 }
 
 .ae-custom-label {
@@ -1635,18 +1292,19 @@ async function handleStop() {
 .ae-number-input,
 .ae-text-input {
   width: 100%;
-  min-height: 38px;
+  min-height: 36px;
   padding: 6px 12px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text);
-  font-size: var(--wao-font-body);
+  font: inherit;
+  font-size: var(--wao-font-help);
   box-sizing: border-box;
 }
 
 .ae-number-input {
-  width: 112px;
+  width: 104px;
 }
 
 .ae-number-input:focus-visible,
@@ -1655,131 +1313,104 @@ async function handleStop() {
   outline-offset: 1px;
 }
 
-.ae-scope-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--wao-space-1);
+/* 折叠高级设置区 */
+.ae-adv-wrap {
+  border-top: 1px solid var(--wao-divider);
+  padding-top: 11px;
 }
 
-.ae-scope-card {
+.ae-adv-toggle {
+  width: 100%;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 8px 10px;
-  border: 1px solid var(--wao-line-control);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 2px;
+  border: 0;
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
+  background: transparent;
+  color: var(--wao-text-3);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: color 0.14s ease;
 }
 
-.ae-scope-card:hover {
-  background: var(--wao-bg-hover);
-}
-
-.ae-scope-card.active {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-soft);
-}
-
-.ae-scope-title {
+.ae-adv-toggle:hover {
   color: var(--wao-text);
-  font-size: var(--wao-font-help);
-  font-weight: var(--wao-weight-heading);
 }
 
-.ae-scope-card.active .ae-scope-title {
-  color: var(--wao-primary-text);
+.ae-adv-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.ae-scope-hint {
+.ae-adv-arrow {
+  flex: none;
   color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
 }
 
-.ae-toggle-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 12px;
-  border: 1px solid var(--wao-divider);
+.ae-adv-panel {
+  margin-top: 10px;
+  padding: 12px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
-  cursor: pointer;
-}
-
-.ae-checkbox {
-  margin-top: 3px;
-  accent-color: var(--wao-primary);
-}
-
-.ae-toggle-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 11px;
 }
 
-.ae-toggle-copy strong {
-  color: var(--wao-text);
-  font-size: var(--wao-font-help);
-  font-weight: var(--wao-weight-heading);
-}
-
-.ae-toggle-copy small {
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-
-.ae-guardrails {
+.ae-adv-row {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px;
-  border: 1px solid var(--wao-primary-line);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-primary-tint);
-}
-
-.ae-guardrails-title {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  color: var(--wao-primary-text);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ae-adv-key {
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
 }
 
-.ae-guardrail-badges {
+.ae-lane-picker {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.ae-guardrail-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  padding: 3px 9px;
-  border: 1px solid var(--wao-primary-line);
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
+.ae-soft-hint {
+  margin: 0;
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   line-height: 1.4;
 }
 
-.ae-guardrail-badge span {
-  min-width: 0;
-  overflow-wrap: anywhere;
+.ae-auto-decide-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-top: 2px;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
 }
 
+.ae-checkbox {
+  margin: 0;
+  accent-color: var(--wao-text);
+}
+
+/* 运行态 */
 .ae-live-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .ae-live-head {
@@ -1787,29 +1418,29 @@ async function handleStop() {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--wao-space-1);
+  gap: 8px;
 }
 
 .ae-live-title-group {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .ae-live-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 3px 9px;
   border-radius: var(--wao-radius-pill);
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
 }
 
 .ae-live-badge.is-running {
-  background: var(--wao-orca-working-bg);
-  color: var(--wao-orca-working-fg);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
 }
 
 .ae-live-badge.is-stopping {
@@ -1817,22 +1448,18 @@ async function handleStop() {
   color: var(--wao-warning-strong);
 }
 
-.ae-pulse-dot {
+.ae-status-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--wao-orca-working-dot);
+  background: var(--wao-success);
 }
 
-.ae-live-badge.is-stopping .ae-pulse-dot {
+.ae-live-badge.is-stopping .ae-status-dot {
   background: var(--wao-warning-strong);
 }
 
-.ae-meta-chip {
-  padding: 3px 9px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-sub);
+.ae-meta-text {
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
@@ -1841,12 +1468,13 @@ async function handleStop() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 28px;
-  padding: 0 10px;
+  min-height: 26px;
+  padding: 0 9px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
+  font: inherit;
   font-size: var(--wao-font-caption);
   cursor: pointer;
 }
@@ -1859,16 +1487,15 @@ async function handleStop() {
 .ae-kpi-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--wao-space-1);
+  gap: 8px;
 }
 
 .ae-kpi-card {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 10px 12px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-card);
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
 }
 
@@ -1893,57 +1520,50 @@ async function handleStop() {
   margin: 0;
   display: flex;
   align-items: baseline;
-  gap: var(--wao-space-1);
-  padding: 8px 12px;
-  border: 1px solid var(--wao-divider);
+  gap: 8px;
+  padding: 8px 11px;
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
+  background: var(--wao-bg-sub);
   color: var(--wao-text-2);
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
 }
 
 .ae-focus-tag {
   flex: none;
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
+  color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
 }
 
 .ae-section {
   display: flex;
   flex-direction: column;
-  gap: var(--wao-space-1);
-}
-
-.ae-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--wao-space-1);
+  gap: 6px;
 }
 
 .ae-section-title {
   margin: 0;
-  color: var(--wao-text);
-  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
 }
 
-.ae-lane-list {
+.ae-lane-list,
+.ae-pr-list,
+.ae-timeline {
   margin: 0;
   padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .ae-lane-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 36px;
-  padding: 6px 10px;
+  min-height: 34px;
+  padding: 5px 10px;
   border: 1px solid var(--wao-divider);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
@@ -1959,11 +1579,11 @@ async function handleStop() {
 }
 
 .ae-lane-dot.is-running {
-  background: var(--wao-orca-working-dot);
+  background: var(--wao-success);
 }
 
 .ae-lane-dot.is-queued {
-  background: var(--wao-text-3);
+  background: var(--wao-text-weak);
 }
 
 .ae-lane-dot.is-stopping,
@@ -1994,13 +1614,8 @@ async function handleStop() {
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-sub);
   color: var(--wao-text-2);
-  font-weight: var(--wao-weight-heading);
+  font-weight: 500;
   white-space: nowrap;
-}
-
-.ae-lane-status.is-running {
-  background: var(--wao-orca-working-bg);
-  color: var(--wao-orca-working-fg);
 }
 
 .ae-lane-status.is-stopping,
@@ -2022,7 +1637,7 @@ async function handleStop() {
 .ae-lane-task {
   flex: 1;
   min-width: 0;
-  color: var(--wao-text-2);
+  color: var(--wao-text-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2030,42 +1645,32 @@ async function handleStop() {
 
 .ae-lane-pr {
   flex: none;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   font-weight: var(--wao-weight-heading);
   white-space: nowrap;
-}
-
-.ae-pr-list,
-.ae-timeline {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 
 .ae-pr-row {
   display: flex;
   align-items: center;
-  gap: var(--wao-space-1);
-  padding: 8px 10px;
+  gap: 8px;
+  padding: 6px 10px;
   border: 1px solid var(--wao-divider);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
 }
 
 .ae-pr-num {
   flex: none;
-  color: var(--wao-primary-text);
+  color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
 }
 
 .ae-pr-title {
   flex: 1;
   min-width: 0;
-  color: var(--wao-text);
+  color: var(--wao-text-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2082,23 +1687,23 @@ async function handleStop() {
 
 .ae-pr-link {
   flex: none;
-  color: var(--wao-link);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   text-decoration: none;
 }
 
 .ae-pr-link:hover {
+  color: var(--wao-text);
   text-decoration: underline;
 }
 
 .ae-timeline-item {
   display: flex;
   align-items: baseline;
-  gap: var(--wao-space-1);
-  padding: 6px 10px;
-  border-left: 2px solid var(--wao-primary-line);
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
-  border-radius: var(--wao-radius-checkbox);
   font-size: var(--wao-font-caption);
 }
 
@@ -2109,12 +1714,7 @@ async function handleStop() {
 
 .ae-timeline-stage {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
 }
 
@@ -2123,10 +1723,17 @@ async function handleStop() {
   overflow-wrap: anywhere;
 }
 
-.ae-empty-copy {
+.ae-summary-box {
   margin: 0;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-help);
+  padding: 10px 12px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--wao-font-caption);
+  word-break: break-word;
 }
 
 .ae-summary-heading,
@@ -2151,64 +1758,86 @@ async function handleStop() {
 
 .ae-summary-dot {
   flex: none;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-3);
 }
 
 .ae-summary-code {
   padding: 0 4px;
   border-radius: var(--wao-radius-checkbox);
-  background: var(--wao-bg-sub);
+  background: var(--wao-bg-card);
   color: var(--wao-text);
   font-family: var(--wao-font-mono);
   font-size: var(--wao-font-caption);
 }
 
-.ae-summary-box {
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-2);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: var(--wao-font-caption);
-  word-break: break-word;
-}
-
+/* 底栏：左纯文字取消，右唯一实心焦点按钮 */
 .ae-footer {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--wao-space-1);
+  gap: 10px;
   width: 100%;
 }
 
-@media (max-width: 650px) {
-  .ae-toolbar {
-    padding: 10px var(--wao-space-2);
-  }
-  .ae-body {
-    padding: 12px var(--wao-space-2) 22px;
-  }
-  .ae-two-col,
-  .ae-scope-grid,
-  .ae-kpi-grid {
-    grid-template-columns: 1fr;
-  }
-  .ae-concurrency-seg {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .ae-footer {
-    flex-wrap: wrap;
-  }
+.ae-text-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--wao-control-height);
+  padding: 8px 14px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .ae-pulse-dot,
-  .ae-icon-btn .is-spinning {
-    animation: none;
+.ae-text-btn:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.ae-kill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--wao-control-height);
+  padding: 8px 16px;
+  border: 1px solid var(--wao-cal-today-bg);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-cal-today-bg);
+  color: var(--wao-cal-today-fg);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: opacity 0.14s ease;
+}
+
+.ae-kill-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.ae-kill-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+@media (max-width: 600px) {
+  .ae-toolbar {
+    padding: 8px var(--wao-space-2);
+  }
+  .ae-body {
+    padding: 6px var(--wao-space-2) 16px;
+  }
+  .ae-kpi-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>
