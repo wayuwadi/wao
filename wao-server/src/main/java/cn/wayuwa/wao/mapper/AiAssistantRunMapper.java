@@ -13,6 +13,12 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface AiAssistantRunMapper extends BaseMapper<AiAssistantRunEntity> {
 
+    record RunPollState(String id, String memberId, String status) { }
+
+    /** 等待轮询阶段仅读取轻量状态列，避免每轮反复加载 prompt_text / web_context / response_text 大文本。 */
+    @Select("SELECT id, member_id, status FROM ai_assistant_run WHERE id = #{id}")
+    RunPollState selectPollStateById(@Param("id") String id);
+
     /** 内部只读任务的起始时间由数据库统一签发，不信任节点本地时钟。 */
     @Insert("""
             INSERT INTO ai_assistant_run

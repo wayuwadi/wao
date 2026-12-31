@@ -69,6 +69,19 @@ public class ProjectService {
         return visible.stream().map(e -> toDto(e, acts.get(e.getId()))).toList();
     }
 
+    /** 区分真实服务实例与仅 stub list() 的历史单测 mock。 */
+    boolean supportsLightweightQueries() {
+        return true;
+    }
+
+    /** 列出可见项目的轻量信息（跳过 ProjectActivityService 任务 detail_json 全扫），供 MacSync.fingerprints() 使用。 */
+    public List<ProjectDto> listLightweight(String memberId) {
+        return projectMapper.selectList(null).stream()
+                .filter(e -> visibleTo(e, memberId))
+                .map(e -> toDto(e, List.of()))
+                .toList();
+    }
+
     /**
      * 计算项目列表轻量强 ETag（跳过任务 {@code detail_json} LOB 读取与动态组装）。
      *

@@ -49,27 +49,28 @@ public class TodoDayService {
 
     /** Reads one Shanghai business day, with current project permission applied to every task. */
     public Day day(LocalDate date, String memberId) {
-        return day(date, memberId, visibleTasks(memberId), recordingStart(), true);
+        return dayInternal(date, memberId, null, true);
     }
 
     /** 工作区日读取叠加连接项目范围及小记知识库范围，事件和统计使用相同过滤。 */
     public Day day(LocalDate date, String memberId, java.util.function.Predicate<TaskDto> allowed, boolean includeNotes) {
-        Map<String, TaskDto> visible = visibleTasks(memberId);
-        visible.values().removeIf(t -> !allowed.test(t));
-        return day(date, memberId, visible, recordingStart(), includeNotes);
+        return dayInternal(date, memberId, allowed, includeNotes);
     }
 
     /** Reads at most 31 days without expanding an unbounded historical range. */
     public Month month(LocalDate from, LocalDate to, String memberId) {
-        return month(from, to, memberId, t -> true, true);
+        return monthInternal(from, to, memberId, null, true);
     }
 
     /** 工作区月摘要使用连接范围计算，不泄漏未授权项目的数量或小记。 */
     public Month month(LocalDate from, LocalDate to, String memberId, java.util.function.Predicate<TaskDto> allowed, boolean includeNotes) {
+        return monthInternal(from, to, memberId, allowed, includeNotes);
+    }
+
+    private Month monthInternal(LocalDate from, LocalDate to, String memberId,
+            java.util.function.Predicate<TaskDto> allowed, boolean includeNotes) {
         if (from == null || to == null || to.isBefore(from) || to.toEpochDay() - from.toEpochDay() >= 31)
             throw new BadRequestException("日期范围最多 31 天");
-        Map<String, TaskDto> visible = visibleTasks(memberId);
-        visible.values().removeIf(t -> !allowed.test(t));
         LocalDateTime started = recordingStart();
         Map<LocalDate, Map<String, JsonNode>> dailySnapshots = new LinkedHashMap<>();
         Map<LocalDate, Set<String>> stepDone = new HashMap<>();
@@ -99,11 +100,6 @@ public class TodoDayService {
                 (rs, row) -> new VersionRow(rs.getDate(1).toLocalDate(), rs.getString(2),
                 parse(rs.getString(3))), versionArgs.toArray());
         if (versions.size() > 62000) throw new BadRequestException("月度任务记录超过安全读取上限");
-        for (VersionRow version : versions) {
-            if (visible.containsKey(version.taskId()) && belongs(version.snapshot(), memberId)
-                    && planned(version.snapshot(), version.date()))
-                dailySnapshots.get(version.date()).put(version.taskId(), version.snapshot());
-        }
         List<MonthEventRow> events = jdbc.query("""
                 SELECT business_date, task_id, event_type, before_snapshot, after_snapshot
                   FROM wao_todo_task_day_event
@@ -112,8 +108,35 @@ public class TodoDayService {
                 """, (rs, row) -> new MonthEventRow(rs.getDate(1).toLocalDate(), rs.getString(2),
                 rs.getString(3), parse(rs.getString(4)), parse(rs.getString(5))), memberId, from, to);
         if (events.size() > 15500) throw new BadRequestException("月度事件超过安全读取上限");
+
+        // 优先走轻量标量 visibleTaskIds / 按候选集按需加载，彻底避免误调全量 tasks.list()。
+        Set<String> visibleIds;
+        if (tasks.supportsLightweightQueries()) {
+            if (allowed == null) {
+                visibleIds = tasks.visibleTaskIds(memberId);
+            } else {
+                Set<String> candidateIds = new HashSet<>();
+                for (VersionRow version : versions) candidateIds.add(version.taskId());
+                for (MonthEventRow event : events) candidateIds.add(event.taskId());
+                Map<String, TaskDto> loaded = tasks.visibleTasksByIds(memberId, candidateIds);
+                visibleIds = new HashSet<>();
+                for (TaskDto dto : loaded.values()) {
+                    if (allowed.test(dto)) visibleIds.add(dto.id());
+                }
+            }
+        } else {
+            Map<String, TaskDto> visible = visibleTasks(memberId);
+            if (allowed != null) visible.values().removeIf(t -> !allowed.test(t));
+            visibleIds = visible.keySet();
+        }
+
+        for (VersionRow version : versions) {
+            if (visibleIds.contains(version.taskId()) && belongs(version.snapshot(), memberId)
+                    && planned(version.snapshot(), version.date()))
+                dailySnapshots.get(version.date()).put(version.taskId(), version.snapshot());
+        }
         for (MonthEventRow event : events) {
-            if (!visible.containsKey(event.taskId())) continue;
+            if (!visibleIds.contains(event.taskId())) continue;
             Map<String, JsonNode> dayTasks = dailySnapshots.get(event.date());
             if (dayTasks == null) continue;
             JsonNode snapshot = event.after() == null ? event.before() : event.after();
@@ -162,12 +185,14 @@ public class TodoDayService {
     private record VersionRow(LocalDate date, String taskId, JsonNode snapshot) {}
     private record MonthEventRow(LocalDate date, String taskId, String type, JsonNode before, JsonNode after) {}
 
-    private Day day(LocalDate date, String memberId, Map<String, TaskDto> visible, LocalDateTime started, boolean includeNotes) {
+    private Day dayInternal(LocalDate date, String memberId,
+            java.util.function.Predicate<TaskDto> allowed, boolean includeNotes) {
         if (date == null) throw new BadRequestException("日期无效");
+        LocalDateTime started = recordingStart();
         boolean beforeBaseline = date.isBefore(started.toLocalDate());
-        Map<String, JsonNode> snapshots = new LinkedHashMap<>();
+        List<Map.Entry<String, JsonNode>> versions = List.of();
         if (!beforeBaseline) {
-            List<Map.Entry<String, JsonNode>> versions = jdbc.query("""
+            versions = jdbc.query("""
                     SELECT task_id, after_snapshot AS snapshot FROM (
                       SELECT task_id, after_snapshot,
                              ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY occurred_at DESC, id DESC) AS rn
@@ -177,10 +202,6 @@ public class TodoDayService {
                     """, (rs, row) -> Map.entry(rs.getString(1), parse(rs.getString(2))),
                     memberId, date.plusDays(1).atStartOfDay());
             if (versions.size() > 2000) throw new BadRequestException("日任务记录超过安全读取上限");
-            for (Map.Entry<String, JsonNode> version : versions) {
-                if (visible.containsKey(version.getKey()) && planned(version.getValue(), date)
-                        && belongs(version.getValue(), memberId)) snapshots.put(version.getKey(), version.getValue());
-            }
         }
         List<EventRow> events = jdbc.query("""
                 SELECT id, task_id, event_type, occurred_at, business_date,
@@ -192,6 +213,34 @@ public class TodoDayService {
                 rs.getTimestamp(4).toLocalDateTime(), rs.getDate(5).toLocalDate(),
                 parse(rs.getString(6)), parse(rs.getString(7))), memberId, date);
         if (events.size() > 500) throw new BadRequestException("当日事件超过安全读取上限");
+        List<NoteRow> noteRows = includeNotes ? loadNoteRows(date, memberId) : List.of();
+
+        // 仅按当日命中的候选 taskId 定向加载 TaskDto，不再全表扫描所有任务。
+        Map<String, TaskDto> visible;
+        if (tasks.supportsLightweightQueries()) {
+            Set<String> candidateIds = new HashSet<>();
+            for (Map.Entry<String, JsonNode> version : versions) {
+                if (planned(version.getValue(), date) && belongs(version.getValue(), memberId)) {
+                    candidateIds.add(version.getKey());
+                }
+            }
+            for (EventRow event : events) candidateIds.add(event.taskId());
+            for (NoteRow row : noteRows) {
+                if (row.taskId() != null) candidateIds.add(row.taskId());
+            }
+            visible = new HashMap<>(tasks.visibleTasksByIds(memberId, candidateIds));
+        } else {
+            visible = visibleTasks(memberId);
+        }
+        if (allowed != null) visible.values().removeIf(t -> !allowed.test(t));
+
+        Map<String, JsonNode> snapshots = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> version : versions) {
+            if (visible.containsKey(version.getKey()) && planned(version.getValue(), date)
+                    && belongs(version.getValue(), memberId)) {
+                snapshots.put(version.getKey(), version.getValue());
+            }
+        }
         Map<String, List<DayEvent>> byTask = new HashMap<>();
         Set<String> plannedKeys = new HashSet<>(snapshots.keySet());
         Set<String> stepDone = new HashSet<>();
@@ -223,7 +272,7 @@ public class TodoDayService {
             taskList.add(new DayTask(task, snapshot, date.isBefore(LocalDate.now(SHANGHAI)) ? "RECORDED" : "CURRENT",
                     byTask.getOrDefault(entry.getKey(), List.of()), isPlanned, finished));
         }
-        List<DayNote> notes = includeNotes ? notes(date, memberId, visible) : List.of();
+        List<DayNote> notes = includeNotes ? toDayNotes(noteRows, visible) : List.of();
         return new Day(date, timestamp(started), beforeBaseline ? "BEFORE_BASELINE" : "RECORDED",
                 taskList, notes, new Summary(plannedCount,
                         date.isAfter(LocalDate.now(SHANGHAI)) ? 0 : finishedFacts.size(),
@@ -241,7 +290,7 @@ public class TodoDayService {
                 LocalDateTime.class);
     }
 
-    private List<DayNote> notes(LocalDate date, String memberId, Map<String, TaskDto> visible) {
+    private List<NoteRow> loadNoteRows(LocalDate date, String memberId) {
         List<NoteRow> rows = new ArrayList<>();
         rows.addAll(jdbc.query("""
                 SELECT d.id, d.title, d.created_at, d.updated_at, c.business_date, c.late, c.task_id
@@ -260,6 +309,10 @@ public class TodoDayService {
                  ORDER BY d.created_at, d.id LIMIT 201
                 """, this::noteRow, memberId, date.atStartOfDay(), date.plusDays(1).atStartOfDay()));
         if (rows.size() > 200) throw new BadRequestException("当日小记超过安全读取上限");
+        return rows;
+    }
+
+    private List<DayNote> toDayNotes(List<NoteRow> rows, Map<String, TaskDto> visible) {
         List<DayNote> out = new ArrayList<>();
         for (NoteRow row : rows) {
             String taskId = row.taskId();

@@ -146,17 +146,24 @@ public class MacSync {
         }
         if (projects != null) {
             Map<String, String> projectVersions = new TreeMap<>();
-            for (ProjectDto p : projects.list(member)) {
+            List<ProjectDto> visibleProjects = projects.supportsLightweightQueries()
+                    ? projects.listLightweight(member) : projects.list(member);
+            for (ProjectDto p : visibleProjects) {
                 projectVersions.put(p.id(), project(p, member).version());
             }
             result.put("project", digest(projectVersions));
         }
         if (tasks != null) {
-            Map<String, String> taskVersions = new TreeMap<>();
-            for (TaskDto t : tasks.list(member)) {
-                taskVersions.put(t.id(), task(t, member).version());
+            String lightweightWatermark = tasks.syncWatermark(member);
+            if (lightweightWatermark != null) {
+                result.put("task", lightweightWatermark);
+            } else {
+                Map<String, String> taskVersions = new TreeMap<>();
+                for (TaskDto t : tasks.list(member)) {
+                    taskVersions.put(t.id(), task(t, member).version());
+                }
+                result.put("task", digest(taskVersions));
             }
-            result.put("task", digest(taskVersions));
         }
         if (drawings != null) {
             Map<String, String> drawingVersions = new TreeMap<>();

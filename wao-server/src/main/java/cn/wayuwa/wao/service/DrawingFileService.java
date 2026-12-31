@@ -77,9 +77,44 @@ public class DrawingFileService {
 
     /** 列出当前成员的草图元数据，不读取大体积场景。 */
     public List<DrawingFileSummaryDto> list(String memberId) {
+        return list(memberId, null, null);
+    }
+
+    /** 列出当前成员的草图元数据，支持向后兼容可选 limit/offset 分页。 */
+    public List<DrawingFileSummaryDto> list(String memberId, Integer limit, Integer offset) {
+        ListPageSupport.validate(limit, offset);
+        List<DrawingFileEntity> visible = visibleOwned(memberId);
+        return ListPageSupport.slice(visible, limit, offset).stream().map(this::summary).toList();
+    }
+
+    /** 计算草图列表轻量强 ETag（绝不读取 scene_json，纳入成员、分页参数与可见草图标量元数据）。 */
+    public String listEtag(String memberId, Integer limit, Integer offset) {
+        ListPageSupport.validate(limit, offset);
+        List<DrawingFileEntity> visible = visibleOwned(memberId);
+        List<DrawingFileEntity> page = ListPageSupport.slice(visible, limit, offset);
+        var md = ListPageSupport.sha256();
+        ListPageSupport.feed(md, "drawings-v1");
+        ListPageSupport.feed(md, memberId);
+        ListPageSupport.feed(md, limit);
+        ListPageSupport.feed(md, offset);
+        ListPageSupport.feed(md, visible.size());
+        for (DrawingFileEntity e : page) {
+            ListPageSupport.feed(md, e.getId());
+            ListPageSupport.feed(md, e.getTitle());
+            ListPageSupport.feed(md, normalizeEngine(e.getEngine()));
+            ListPageSupport.feed(md, e.getRevision());
+            ListPageSupport.feed(md, e.getCreatedAt());
+            ListPageSupport.feed(md, e.getUpdatedAt());
+            ListPageSupport.feed(md, e.getKbId());
+            ListPageSupport.feed(md, e.getDocId());
+        }
+        return ListPageSupport.finishEtag(md);
+    }
+
+    private List<DrawingFileEntity> visibleOwned(String memberId) {
         return mapper.listOwned(memberId).stream()
                 .filter(file -> file.getKbId() == null || knowledgeAccess == null || knowledgeAccess.visible(file.getKbId(), memberId))
-                .map(this::summary).toList();
+                .toList();
     }
 
     /** 原子新建当前成员的草图，支持用同一次请求标识安全重试。 */

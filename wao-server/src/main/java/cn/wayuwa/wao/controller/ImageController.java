@@ -42,11 +42,29 @@ public class ImageController {
     }
 
     @GetMapping
-    public ApiResponse<List<ImageItemDto>> list(@RequestParam(required = false) String projectId,
+    public ResponseEntity<ApiResponse<List<ImageItemDto>>> list(
+            @RequestParam(required = false) String projectId,
+            @RequestParam(required = false) Integer limit,
+            @RequestParam(required = false) Integer offset,
             HttpServletRequest request) {
         String memberId = currentMember.id(request);
         if (projectId != null) projects.requireAccess(projectId, memberId);
-        return ApiResponse.ok(images.list(projects.visibleProjectIds(memberId), projectId));
+        var visibleProjectIds = projects.visibleProjectIds(memberId);
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = images.listEtag(memberId, visibleProjectIds, projectId, limit, offset);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        List<ImageItemDto> body = (limit == null && offset == null)
+                ? images.list(visibleProjectIds, projectId)
+                : images.list(visibleProjectIds, projectId, limit, offset);
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(body));
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

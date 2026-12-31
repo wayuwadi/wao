@@ -86,8 +86,42 @@ public class FileService {
 
     /** 列出当前成员可见的全局/项目文件；指定项目时只返回该项目。 */
     public List<FileItemDto> list(Set<String> visibleProjectIds, String projectId) {
-        return visibleMetadata(mapper.listVisibleMeta(visibleProjectIds, projectId)).stream()
-                .map(this::toDto).toList();
+        return list(visibleProjectIds, projectId, null, null);
+    }
+
+    /** 列出当前成员可见的全局/项目文件，支持向后兼容可选 limit/offset 分页。 */
+    public List<FileItemDto> list(Set<String> visibleProjectIds, String projectId, Integer limit, Integer offset) {
+        List<FileBlobEntity> visible = visibleMetadata(mapper.listVisibleMeta(visibleProjectIds, projectId));
+        return ListPageSupport.slice(visible, limit, offset).stream().map(this::toDto).toList();
+    }
+
+    /** 计算文件列表轻量强 ETag（绝不读取二进制正文，纳入成员、可见项目、隐藏资产、过滤/分页参数与标量元数据）。 */
+    public String listEtag(String memberId, Set<String> visibleProjectIds, String projectId, Integer limit, Integer offset) {
+        ListPageSupport.validate(limit, offset);
+        List<FileBlobEntity> visible = visibleMetadata(mapper.listVisibleStampMeta(visibleProjectIds, projectId));
+        List<FileBlobEntity> page = ListPageSupport.slice(visible, limit, offset);
+        var md = ListPageSupport.sha256();
+        ListPageSupport.feed(md, "files-v1");
+        ListPageSupport.feed(md, memberId);
+        ListPageSupport.feed(md, projectId);
+        ListPageSupport.feed(md, limit);
+        ListPageSupport.feed(md, offset);
+        if (visibleProjectIds != null) {
+            for (String pid : visibleProjectIds.stream().sorted().toList()) ListPageSupport.feed(md, "p:" + pid);
+        }
+        ListPageSupport.feed(md, visible.size());
+        for (FileBlobEntity e : page) {
+            ListPageSupport.feed(md, e.getId());
+            ListPageSupport.feed(md, e.getName());
+            ListPageSupport.feed(md, e.getDisplayName());
+            ListPageSupport.feed(md, e.getContentType());
+            ListPageSupport.feed(md, e.getByteSize());
+            ListPageSupport.feed(md, e.getCreatedBy());
+            ListPageSupport.feed(md, e.getProjectId());
+            ListPageSupport.feed(md, e.getContentHash());
+            ListPageSupport.feed(md, e.getCreatedAt());
+        }
+        return ListPageSupport.finishEtag(md);
     }
 
     /** 上传一个不超过当前系统设置上限的文件并持久化。 */

@@ -1313,29 +1313,66 @@ public class AiAssistantService {
         return run;
     }
 
+    @FunctionalInterface
+    interface PollSleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
+
+    /** 渐进退避轮询间隔：前 3s 250ms → 3~15s 500ms → 15s 后 1000ms。 */
+    static long pollIntervalMillis(long elapsedMillis) {
+        if (elapsedMillis < 3_000L) return 250L;
+        if (elapsedMillis < 15_000L) return 500L;
+        return 1_000L;
+    }
+
     private AiAssistantRunEntity waitForResult(String runId, String memberId) {
         return waitForResult(runId, memberId, null);
     }
 
     private AiAssistantRunEntity waitForResult(String runId, String memberId, SseEmitter emitter) {
-        long started = System.nanoTime();
+        return waitForResult(runId, memberId, emitter, System::nanoTime, Thread::sleep);
+    }
+
+    AiAssistantRunEntity waitForResult(String runId, String memberId, SseEmitter emitter,
+            java.util.function.LongSupplier nanoClock, PollSleeper sleeper) {
+        long started = nanoClock.getAsLong();
         long timeout = positiveTimeout(streamWaitTimeout, "wao.ai.stream.wait-timeout").toNanos();
-        long nextHeartbeat = 0;
-        while (System.nanoTime() - started < timeout) {
+        long nextHeartbeat = started;
+        while (nanoClock.getAsLong() - started < timeout) {
             if (Thread.currentThread().isInterrupted())
                 throw new BadRequestException("连接等待已结束，后台任务仍可在历史记录中查看");
-            AiAssistantRunEntity run = mapper.selectById(runId);
-            if (run == null || !memberId.equals(run.getMemberId())) throw new NotFoundException("AI 助手运行不存在");
-            if (!ACTIVE.contains(run.getStatus())) return run;
-            if (emitter != null && System.nanoTime() >= nextHeartbeat) {
+            AiAssistantRunMapper.RunPollState state = mapper.selectPollStateById(runId);
+            if (state != null) {
+                if (!memberId.equals(state.memberId())) throw new NotFoundException("AI 助手运行不存在");
+                if (!ACTIVE.contains(state.status())) {
+                    AiAssistantRunEntity full = mapper.selectById(runId);
+                    if (full == null || !memberId.equals(full.getMemberId())) {
+                        throw new NotFoundException("AI 助手运行不存在");
+                    }
+                    return full;
+                }
+            } else {
+                AiAssistantRunEntity run = mapper.selectById(runId);
+                if (run == null || !memberId.equals(run.getMemberId())) throw new NotFoundException("AI 助手运行不存在");
+                if (!ACTIVE.contains(run.getStatus())) return run;
+            }
+            long now = nanoClock.getAsLong();
+            if (emitter != null && now >= nextHeartbeat) {
                 try { emitter.send(SseEmitter.event().comment("keepalive")); }
                 catch (java.io.IOException disconnected) {
                     throw new BadRequestException("连接已断开，后台任务仍可在历史记录中查看");
                 }
-                nextHeartbeat = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
+                nextHeartbeat = now + java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
             }
+            long elapsedNanos = Math.max(0L, now - started);
+            long remainingNanos = timeout - elapsedNanos;
+            if (remainingNanos <= 0L) break;
+            long remainingMs = Math.max(1L, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(remainingNanos));
+            long sleepMs = Math.min(
+                    pollIntervalMillis(java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(elapsedNanos)),
+                    remainingMs);
             try {
-                Thread.sleep(250L);
+                sleeper.sleep(sleepMs);
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 throw new BadRequestException("连接等待已结束，后台任务仍可在历史记录中查看");

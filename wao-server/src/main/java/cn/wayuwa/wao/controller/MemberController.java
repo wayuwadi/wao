@@ -13,6 +13,10 @@ import cn.wayuwa.wao.service.AccountAuthService;
 import cn.wayuwa.wao.service.MemberService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -41,13 +45,37 @@ public class MemberController {
     }
 
     @GetMapping("/members")
-    public ApiResponse<List<MemberDto>> members() {
-        return ApiResponse.ok(memberService.list());
+    public ResponseEntity<ApiResponse<List<MemberDto>>> members(HttpServletRequest http) {
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = http == null ? null : http.getHeader(HttpHeaders.IF_NONE_MATCH);
+        List<MemberDto> body = memberService.list();
+        String etag = memberService.listEtag(body);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(body));
     }
 
     @GetMapping("/org")
-    public ApiResponse<OrgDto> org() {
-        return ApiResponse.ok(memberService.org());
+    public ResponseEntity<ApiResponse<OrgDto>> org(HttpServletRequest http) {
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = http == null ? null : http.getHeader(HttpHeaders.IF_NONE_MATCH);
+        OrgDto body = memberService.org();
+        String etag = memberService.orgEtag(body);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(body));
     }
 
     @PostMapping("/members/accounts")

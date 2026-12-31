@@ -35,6 +35,9 @@ mybatis-plus:
     map-underscore-to-camel-case: true
 
 wao:
+  sse:
+    # 集成测试中关闭异步派发，避免同步断言产生竞态或 flaky；异步派发由 WaveS2PerfGuardTest 显式验证。
+    async-dispatch: false
   # Integration tests use partial H2 schemas; background jobs would retry
   # missing tables throughout the suite and flood Jenkins logs.
   scheduling:

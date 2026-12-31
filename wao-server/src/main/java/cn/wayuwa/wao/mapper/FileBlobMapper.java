@@ -22,6 +22,16 @@ public interface FileBlobMapper extends BaseMapper<FileBlobEntity> {
     List<FileBlobEntity> listVisibleMeta(@Param("projectIds") java.util.Set<String> projectIds,
             @Param("projectId") String projectId);
 
+    /** 文件列表 ETag 专用轻量查询：额外包含 content_hash 以感知原地替换文件内容，绝不读取 content BLOB。 */
+    @Select({"<script>",
+            "SELECT id, name, display_name, content_type, byte_size, created_by, project_id, content_hash, created_at FROM file_blob WHERE",
+            "<choose><when test='projectId != null'>project_id = #{projectId}</when><otherwise>",
+            "project_id IS NULL <if test='projectIds != null and !projectIds.isEmpty()'>OR project_id IN",
+            "<foreach collection='projectIds' item='project' open='(' separator=',' close=')'>#{project}</foreach></if>",
+            "</otherwise></choose> ORDER BY created_at DESC, id DESC", "</script>"})
+    List<FileBlobEntity> listVisibleStampMeta(@Param("projectIds") java.util.Set<String> projectIds,
+            @Param("projectId") String projectId);
+
     @Select("SELECT id, name, display_name, content_type, byte_size, created_by, project_id, "
             + "object_key, content_hash, created_at "
             + "FROM file_blob WHERE id = #{id}")

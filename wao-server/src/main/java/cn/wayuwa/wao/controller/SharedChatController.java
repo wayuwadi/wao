@@ -10,6 +10,10 @@ import cn.wayuwa.wao.dto.SharedChatMessageDto;
 import cn.wayuwa.wao.service.SharedChatService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,9 +35,22 @@ public class SharedChatController {
     }
 
     @GetMapping("/messages")
-    public ApiResponse<List<SharedChatMessageDto>> list(
+    public ResponseEntity<ApiResponse<List<SharedChatMessageDto>>> list(
             @RequestParam(value = "after", required = false) String after, HttpServletRequest request) {
-        return ApiResponse.ok(service.list(requireMember(request), after));
+        String memberId = requireMember(request);
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = service.listEtag(memberId, after);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        List<SharedChatMessageDto> body = service.list(memberId, after);
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(body));
     }
 
     @PostMapping("/messages")
