@@ -229,21 +229,20 @@ defineExpose({
 
 <template>
   <section class="memory-panel">
-    <header>
+    <header class="memory-header">
       <h1>Agent 记忆</h1>
-      <p>让 Codex 和 Agy 在新的对话和设备上沿用你确认过的偏好与经验。</p>
+      <p class="memory-subtitle">供 Codex 与 Agy 跨对话复用。</p>
     </header>
 
     <WaoCard variant="soft">
-      <details>
+      <details class="memory-guide">
         <summary>连接 Agent 与恢复到新 Mac</summary>
         <ol>
-          <li>在 WAO 源码的 <code>wao-cli</code> 目录运行 <code>npm link</code>，安装 <code>wao</code> 命令。</li>
+          <li>在 <code>wao-cli</code> 目录运行 <code>npm link</code> 安装 <code>wao</code> 命令。</li>
           <li>在<RouterLink to="/capabilities?area=connections">能力中心</RouterLink>新建 CLI 连接，选择「仅 Agent 记忆」。</li>
-          <li>执行 <code>wao memories authorize --url {{ workspaceUrl }}</code>，按提示输入设备令牌。</li>
-          <li>用 <code>wao memories restore --url {{ workspaceUrl }}</code> 预览，确认后加 <code>--apply</code>。撤销用 <code>wao memories restore --undo</code>。</li>
+          <li>执行 <code>wao memories authorize --url {{ workspaceUrl }}</code> 并输入设备令牌。</li>
+          <li>运行 <code>wao memories restore --url {{ workspaceUrl }}</code> 预览，确认后加 <code>--apply</code>（撤销加 <code>--undo</code>）。</li>
         </ol>
-        <p>导入旧手记可运行 <code>wao memories import --help</code>，预览和选择后再提交。</p>
       </details>
     </WaoCard>
 
@@ -258,43 +257,43 @@ defineExpose({
         <option v-for="(label, value) in sources" :key="value" :value="value">{{ label }}</option>
       </select></WaoField>
       <WaoButton type="submit" :loading="loading">搜索</WaoButton>
-      <WaoButton variant="ghost" :disabled="saving" @click="edit()">添加候选</WaoButton>
+      <WaoButton class="memory-neutral-btn" variant="ghost" :disabled="saving" @click="edit()">添加候选</WaoButton>
     </form>
 
-    <p v-if="notice" role="status">{{ notice }}</p>
-    <p v-if="listError" role="alert" class="memory-error">{{ listError }} <WaoButton @click="load()">重试</WaoButton></p>
+    <p v-if="notice" role="status" class="memory-notice">{{ notice }}</p>
+    <p v-if="listError" role="alert" class="memory-error">{{ listError }} <WaoButton size="small" @click="load()">重试</WaoButton></p>
     <p v-else-if="loading" aria-busy="true"></p>
-    <p v-else-if="!rows.length && !draft">当前筛选没有记忆。</p>
+    <p v-else-if="!rows.length && !draft" class="memory-empty">当前筛选没有记忆。</p>
 
     <WaoCard v-if="draft" padding="roomy">
       <div ref="editor" tabindex="-1" class="memory-editor">
-        <div class="memory-actions">
+        <div class="memory-actions memory-editor-head">
           <h2>{{ base ? base.title : '添加记忆候选' }}</h2>
-          <WaoButton variant="ghost" :disabled="saving" @click="closeEditor">关闭</WaoButton>
+          <WaoButton class="memory-neutral-btn" variant="ghost" size="small" :disabled="saving" @click="closeEditor">关闭</WaoButton>
         </div>
         <p v-if="base" class="memory-meta">{{ states[base.state] }} · {{ sources[base.source] }} · {{ base.project || '通用' }} · 版本 {{ base.version }} · {{ dateLabel(base.createdAt) }}</p>
-        <p v-if="base?.sourceSummary">{{ base.sourceSummary }}</p>
+        <p v-if="base?.sourceSummary" class="memory-meta">{{ base.sourceSummary }}</p>
         <p v-if="draftStorageError" role="alert" class="memory-error">浏览器无法暂存草稿，请先保存或复制内容。</p>
         <p v-if="saveError" role="alert" class="memory-error">{{ saveError }}</p>
         <div v-if="conflict" class="memory-comparison">
           <WaoButton :loading="saving" @click="loadConflict">查看账号上的最新版本</WaoButton>
           <template v-if="latest">
-            <p>{{ states[latest.state] }} · 版本 {{ latest.version }} · {{ latest.title }}</p>
+            <p class="memory-meta">{{ states[latest.state] }} · 版本 {{ latest.version }} · {{ latest.title }}</p>
             <pre>{{ latest.content }}</pre>
-            <template v-if="latestTarget"><p>合并目标 · 版本 {{ latestTarget.version }} · {{ latestTarget.title }}</p><pre>{{ latestTarget.content }}</pre></template>
+            <template v-if="latestTarget"><p class="memory-meta">合并目标 · 版本 {{ latestTarget.version }} · {{ latestTarget.title }}</p><pre>{{ latestTarget.content }}</pre></template>
             <WaoButton
               v-if="latest.state === base?.state && (!target || latestTarget?.state === 'active')"
               @click="useLatestVersion"
             >继续使用我的草稿</WaoButton>
-            <p v-else>操作状态已变化。可复制草稿，关闭后重新选择记忆。</p>
+            <p v-else class="memory-meta">操作状态已变化，可复制草稿后重新选择。</p>
           </template>
         </div>
         <template v-if="target">
           <div class="memory-comparison">
             <h3>合并目标 · {{ target.title }}</h3>
             <pre>{{ target.content }}</pre>
-            <p>下方填写合并后的完整内容。提交后更新目标记忆，本条候选进入归档。</p>
-            <WaoButton variant="ghost" :disabled="saving" @click="draft.target = undefined">取消合并</WaoButton>
+            <p class="memory-meta">提交后更新目标记忆，当前候选自动归档。</p>
+            <WaoButton class="memory-neutral-btn" variant="ghost" size="small" :disabled="saving" @click="draft.target = undefined">取消合并</WaoButton>
           </div>
         </template>
         <form v-if="editable" class="memory-form" @submit.prevent="save()">
@@ -308,17 +307,17 @@ defineExpose({
             <WaoField v-slot="{ id }" label="来源摘要"><input :id="id" v-model="draft.input.sourceSummary" maxlength="480" /></WaoField>
           </template>
           <WaoField v-slot="{ id }" label="标题" required><input :id="id" v-model="draft.input.title" required maxlength="200" /></WaoField>
-          <WaoField v-slot="{ id, describedBy }" label="项目标识" hint="填写仓库名或组织/仓库名。留空表示通用。">
+          <WaoField v-slot="{ id, describedBy }" label="项目标识" hint="仓库名，留空表示通用">
             <input :id="id" v-model="draft.input.project" :aria-describedby="describedBy" maxlength="120" :disabled="!!target" />
           </WaoField>
-          <WaoField v-slot="{ id, describedBy }" label="记忆正文" hint="只保存可复用的做法，可使用 Markdown。项目状态在使用前重新核实。" required>
+          <WaoField v-slot="{ id, describedBy }" label="记忆正文" hint="支持 Markdown，仅写可复用做法" required>
             <textarea :id="id" v-model="draft.input.content" :aria-describedby="describedBy" required maxlength="4000" rows="6" />
           </WaoField>
-          <label v-if="startupAvailable" class="memory-checkbox"><input v-model="draft.startup" type="checkbox" />在恢复时写入两端的全局偏好（正文最多 500 字）</label>
+          <label v-if="startupAvailable" class="memory-checkbox"><input v-model="draft.startup" type="checkbox" />恢复时写入全局偏好（正文最多 500 字）</label>
           <div class="memory-actions">
             <WaoButton type="submit" variant="primary" :loading="saving" :disabled="conflict">{{ !base ? '提交候选' : target ? '确认合并' : base.state === 'draft' ? '确认并生效' : '保存修订' }}</WaoButton>
-            <WaoButton v-if="base?.state === 'draft'" variant="ghost" :disabled="saving || conflict" @click="save('reject')">驳回</WaoButton>
-            <WaoButton v-if="base?.state === 'active'" variant="ghost" :disabled="saving || conflict" @click="save('archive')">归档</WaoButton>
+            <WaoButton v-if="base?.state === 'draft'" class="memory-neutral-btn" variant="ghost" :disabled="saving || conflict" @click="save('reject')">驳回</WaoButton>
+            <WaoButton v-if="base?.state === 'active'" class="memory-neutral-btn" variant="ghost" :disabled="saving || conflict" @click="save('archive')">归档</WaoButton>
           </div>
         </form>
         <pre v-else>{{ draft.input.content }}</pre>
@@ -364,21 +363,28 @@ defineExpose({
 <style scoped>
 .memory-panel, .memory-editor, .memory-form { display: grid; gap: var(--wao-space-3); min-width: 0; }
 .memory-panel :is(h1, h2, h3, p) { margin: 0; overflow-wrap: anywhere; }
-.memory-panel h1 { font-size: var(--wao-font-title); }
-.memory-panel h2 { font-size: var(--wao-font-subtitle); }
+.memory-header { display: grid; gap: var(--wao-space-1); }
+.memory-panel h1 { font-size: var(--wao-font-title); color: var(--wao-text); }
+.memory-panel h2 { font-size: var(--wao-font-subtitle); color: var(--wao-text); }
+.memory-subtitle, .memory-empty { color: var(--wao-text-3); font-size: var(--wao-font-help); }
+.memory-guide { color: var(--wao-text-2); font-size: var(--wao-font-help); }
 .memory-panel :is(summary, code, pre) { overflow-wrap: anywhere; }
-.memory-panel summary { cursor: pointer; padding-block: var(--wao-space-1); }
+.memory-panel summary { cursor: pointer; padding-block: var(--wao-space-1); color: var(--wao-text-2); font-weight: 500; }
 .memory-panel pre { white-space: pre-wrap; font: inherit; padding: var(--wao-space-2); background: var(--wao-bg-sub); border-radius: var(--wao-radius-card); }
 .memory-panel li { margin-block: var(--wao-space-1); }
 .memory-filters, .memory-actions { display: flex; flex-wrap: wrap; align-items: end; gap: var(--wao-space-2); }
+.memory-editor-head { justify-content: space-between; align-items: center; }
 .memory-filters :deep(.wao-field) { flex: 1 1 130px; }
 .memory-form :is(input:not([type='checkbox']), select, textarea), .memory-actions input, .memory-filters :is(input, select) {
+  box-sizing: border-box;
   background: var(--wao-bg-card); color: var(--wao-text); font: inherit; width: 100%; min-width: 0; min-height: var(--wao-control-height);
   border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); padding: var(--wao-space-1) var(--wao-space-2);
 }
 .memory-form textarea { resize: vertical; }
-.memory-checkbox { display: flex; align-items: center; gap: var(--wao-space-2); }
-.memory-list { padding: 0; margin: 0; list-style: none; }
+.memory-checkbox { display: flex; align-items: center; gap: var(--wao-space-2); color: var(--wao-text-2); font-size: var(--wao-font-help); }
+.memory-neutral-btn { color: var(--wao-text-2); }
+.memory-comparison { display: grid; gap: var(--wao-space-2); padding-top: var(--wao-space-2); border-top: 1px solid var(--wao-divider); }
+.memory-list { display: grid; gap: var(--wao-space-1); padding: 0; margin: 0; list-style: none; }
 .memory-list-item {
   display: grid; gap: var(--wao-space-1); text-align: start; width: 100%; min-height: 44px; overflow-wrap: anywhere;
   border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); background: var(--wao-bg-card);
@@ -386,5 +392,11 @@ defineExpose({
 }
 .memory-list-item:hover { background: var(--wao-bg-hover); }
 .memory-meta { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
-.memory-error { color: var(--wao-danger); }
+.memory-notice { color: var(--wao-success-strong); font-size: var(--wao-font-help); }
+.memory-error {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--wao-space-2);
+  padding: var(--wao-space-2) var(--wao-space-3); border-radius: var(--wao-radius-control);
+  background: var(--wao-danger-bg); border: 1px solid var(--wao-danger-line); color: var(--wao-danger-strong);
+  font-size: var(--wao-font-help);
+}
 </style>

@@ -100,9 +100,7 @@ function goStudy() {
               {{ weread.bound ? `已连接 · ${weread.keyHint}` : '未连接' }}
             </span>
           </div>
-          <p class="weread-desc">
-            连接微信读书官方 Agent API（v1.0.7），在首页感知本周阅读节奏，在知识库书房沉淀划线想法，并把长文与录音纪要一键送到微信读书。
-          </p>
+          <p class="weread-desc">同步本周阅读、书架与划线笔记。</p>
         </div>
       </div>
       <div v-if="weread.bound" class="weread-head-actions">
@@ -110,21 +108,6 @@ function goStudy() {
           进入阅读书房 →
         </WaoButton>
       </div>
-    </div>
-
-    <div class="weread-guide">
-      <p class="weread-guide-line">
-        <i class="ri-shield-keyhole-line" aria-hidden="true" />
-        <span>
-          API Key 经服务端 AES-256-GCM 静态加密存库，绝不回传前端、绝不记录日志；解绑后立即物理清除密文与缓存。
-        </span>
-      </p>
-      <p class="weread-guide-line">
-        <i class="ri-qr-code-line" aria-hidden="true" />
-        <span>
-          获取方式：在微信读书官方开放平台 / Agent Skill 页面微信扫码登录，生成以 <code>wrk-</code> 开头的个人 API Key 后粘贴到下方。
-        </span>
-      </p>
     </div>
 
     <div v-if="localError || weread.bindingError" class="weread-error" role="alert">
@@ -143,7 +126,7 @@ function goStudy() {
           type="password"
           autocomplete="off"
           spellcheck="false"
-          placeholder="粘贴官方生成的 API Key（如 wrk-xxxxxxxx）"
+          placeholder="粘贴 wrk- 开头的 API Key"
           :disabled="savingKey"
         />
         <WaoButton type="submit" variant="primary" size="small" :loading="savingKey" :disabled="!apiKeyInput.trim()">
@@ -151,6 +134,7 @@ function goStudy() {
         </WaoButton>
         <WaoButton
           v-if="weread.bound"
+          class="weread-neutral-btn"
           type="button"
           variant="ghost"
           size="small"
@@ -160,15 +144,16 @@ function goStudy() {
           取消
         </WaoButton>
       </div>
+      <p class="weread-hint">
+        在微信读书开放平台扫码生成 <code>wrk-</code> 开头的 API Key，服务端加密存储。
+      </p>
     </form>
 
     <div v-if="weread.bound" class="weread-bound-controls">
       <div class="weread-toggle-row" data-testid="weread-share-toggle-row">
         <div class="weread-toggle-info">
-          <div class="weread-toggle-name">私聊共享最近在读（默认开）</div>
-          <div class="weread-toggle-desc">
-            开启后，有共同私聊的伙伴可看到你 7 天内最新 1 本公开在读书；服务端强制过滤全部私密书（secret=1），绝不外泄。
-          </div>
+          <div class="weread-toggle-name">私聊共享最近在读</div>
+          <div class="weread-toggle-desc">向私聊伙伴展示 7 天内最新公开在读书，自动过滤私密书。</div>
         </div>
         <button
           type="button"
@@ -245,9 +230,9 @@ function goStudy() {
   width: 34px;
   height: 34px;
   border-radius: var(--wao-radius-control);
-  background: var(--wao-weread-accent-soft);
-  border: 1px solid var(--wao-weread-accent-line);
-  color: var(--wao-weread-accent);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-divider);
+  color: var(--wao-text-2);
   display: grid;
   place-items: center;
   font-size: var(--wao-font-section);
@@ -279,9 +264,9 @@ function goStudy() {
 }
 
 .weread-badge.is-bound {
-  background: var(--wao-weread-accent-soft);
-  border: 1px solid var(--wao-weread-accent-line);
-  color: var(--wao-weread-accent);
+  background: var(--wao-success-bg);
+  border: 1px solid var(--wao-success-line);
+  color: var(--wao-success-strong);
 }
 
 .weread-badge.is-unbound {
@@ -297,37 +282,22 @@ function goStudy() {
   line-height: 1.55;
 }
 
-.weread-guide {
-  display: grid;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-  border: 1px solid var(--wao-divider);
-}
-
-.weread-guide-line {
+.weread-hint {
   margin: 0;
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
-  line-height: 1.55;
+  line-height: 1.5;
 }
 
-.weread-guide-line i {
-  color: var(--wao-weread-accent);
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-.weread-guide-line code {
+.weread-hint code {
   font-family: var(--wao-font-mono);
   padding: 1px 4px;
   border-radius: var(--wao-radius-checkbox);
-  background: var(--wao-bg-card);
-  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+}
+
+.weread-neutral-btn {
   color: var(--wao-text-2);
 }
 
@@ -371,10 +341,10 @@ function goStudy() {
   font-size: var(--wao-font-help);
 }
 
-.weread-input:focus {
-  outline: none;
-  border-color: var(--wao-weread-accent);
-  box-shadow: var(--wao-weread-accent-ring);
+.weread-input:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+  border-color: var(--wao-line-strong);
 }
 
 .weread-bound-controls {
@@ -423,8 +393,8 @@ function goStudy() {
 }
 
 .weread-switch.is-on {
-  background: var(--wao-weread-accent);
-  border-color: var(--wao-weread-accent);
+  background: var(--wao-text-2);
+  border-color: var(--wao-text-2);
 }
 
 .weread-switch-thumb {
@@ -432,7 +402,7 @@ function goStudy() {
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background: var(--wao-on-primary);
+  background: var(--wao-bg-card);
   transform: translateX(0);
   transition: transform 0.18s ease;
 }
