@@ -74,6 +74,7 @@ import { useDataStore } from '@/stores/data'
 import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
 import { useSessionStore } from '@/stores/session'
 import { resolvedRichContent } from '@/utils/richDoc'
+import { collectWikiBacklinks, type WikiBacklinkItem } from '@/utils/wikiBacklinks'
 import { notePreviewImages, notePreviewSource, type NotePreviewImage } from '@/utils/notePreviewImages'
 import type { Doc, RichDocContent } from '@/types'
 import ImageCopyMenu from '@/components/ui/ImageCopyMenu.vue'
@@ -817,6 +818,30 @@ let readerRestorePending = false
 const readerNotes = computed(() => readerIds.value.map(id => notes.value.find(note => note.id === id)).filter((note): note is Doc => !!note))
 const readingIndex = computed(() => readerNotes.value.findIndex(note => note.id === readingId.value))
 const readingNote = computed(() => readerNotes.value.find(note => note.id === readingId.value) ?? null)
+const noteKbIds = computed(() => new Set(data.kbs.filter(kb => kb.notes).map(kb => kb.id)))
+const allLoadedDocs = computed(() => Object.values(data.docs))
+const readerBacklinksOpen = ref(true)
+function backlinksForNote(note: Doc): WikiBacklinkItem[] {
+  return collectWikiBacklinks('note', note.id, allLoadedDocs.value, note.backlinks ?? [], {
+    noteKbIds: noteKbIds.value,
+  })
+}
+const readingBacklinks = computed(() => readingNote.value ? backlinksForNote(readingNote.value) : [])
+function openNoteBacklink(item: WikiBacklinkItem) {
+  if (item.sourceType === 'note') {
+    if (reading.value) {
+      void selectReadingNote(item.sourceId)
+    } else {
+      void router.push({ path: '/notes', query: { note: item.sourceId } })
+    }
+    return
+  }
+  const kb = (item.sourceKbId ? data.kbs.find(k => k.id === item.sourceKbId) : undefined)
+    ?? data.kbs.find(k => k.folders.some(f => f.docs.includes(item.sourceId)))
+  if (reading.value) void stopReading()
+  if (kb) void router.push({ path: `/kb/${kb.id}`, query: { doc: item.sourceId } })
+  else void router.push('/knowledge')
+}
 useSpeechBlockHighlight({
   containerRef: readerPage,
   sourceType: 'note',
@@ -1748,6 +1773,21 @@ onMounted(() => { void loadPins(); void loadTagColors() })
           </div>
           <div class="note-card-footer">
             <button v-if="focusSummaries.get(note.id) && !expandedIds.includes(note.id) && !editingIds.includes(note.id)" type="button" class="note-card-text-action" @click.stop="expandedIds.push(note.id)">查看完整记录</button><p v-if="!editingIds.includes(note.id) && (noteDrafts[note.id] || progressVisible(note.id))" :title="workflowMessage(note.id)" class="workflow-status compact-workflow" role="status"><template v-if="noteDrafts[note.id]">草稿已保护 · 有修改待保存</template><button v-else type="button" @click.stop="selectCompanion(note.id)">{{ workflowMessage(note.id) || (serverFailed(note.id) ? '整理未完成 · 查看并重试' : '整理中 · 查看进度') }}</button></p><div v-if="displayedTags(note).length" class="card-tags"><button v-for="tag in displayedTags(note)" :key="tag" :aria-pressed="selectedTag === tag" @click.stop="toggleTagFilter(tag)"><TaskLabelChip :tag="tag" /></button></div><div v-if="isNotePreviewExpandable(note.id)" class="note-read-guide"><button class="note-read-action" type="button" :aria-expanded="isNotePreviewExpanded(note.id)" @click.stop="toggleNotePreview(note.id)"><i :class="isNotePreviewExpanded(note.id) ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true"></i>{{ isNotePreviewExpanded(note.id) ? '收起全文' : '展开全文' }}</button></div></div>
+          <section v-if="backlinksForNote(note).length" class="note-card-backlinks" aria-label="反向链接">
+            <div class="note-bl-heading"><i class="ri-arrow-go-back-line" aria-hidden="true" /><span>反向链接 · 被 {{ backlinksForNote(note).length }} 处引用</span></div>
+            <button
+              v-for="bl in backlinksForNote(note)"
+              :key="bl.sourceId"
+              type="button"
+              class="note-bl-item"
+              @click.stop="openNoteBacklink(bl)"
+            >
+              <i :class="bl.sourceType === 'note' ? 'ri-sticky-note-line' : 'ri-file-text-line'" aria-hidden="true" />
+              <span class="note-bl-title">{{ bl.title }}</span>
+              <span v-if="bl.snippet" class="note-bl-snippet">{{ bl.snippet }}</span>
+              <i class="ri-arrow-right-s-line note-bl-arrow" aria-hidden="true" />
+            </button>
+          </section>
           </template>
           <Teleport to="body"><div v-if="confirmingDeleteId === note.id && !reading" :ref="setDeleteConfirmation" :id="`note-delete-confirm-${note.id}`" class="card-delete-confirm" :data-delete-note-id="note.id" :style="deleteConfirmationStyle" role="dialog" :aria-label="`确认删除小记：${note.title}`">
             <span>将此小记移入回收站？7 天内可恢复。{{ editingIds.includes(note.id) ? '当前未保存的编辑会丢失。' : '' }}</span>
@@ -1815,7 +1855,32 @@ onMounted(() => { void loadPins(); void loadTagColors() })
             <article :key="readingNote.id" ref="readerPage" class="reader-page" :class="{ 'has-speech-bar': speech.active }" @scroll="readerRestorePending = false">
               <div class="reader-columns"><div class="reader-article"><NoteComposer sketch-enabled v-if="readerEditing" ref="readingComposer" :key="`${session.currentUser.id}:${readingNote.id}:reading`" :note="readingNote" inline contained expanded autofocus :initial-position="readingEditAnchor?.position" :initial-viewport-top="readingEditAnchor?.viewportTop" :tag-options="availableTags" :tag-counts="tagCounts" @draft-change="onDraftChange(readingNote.id, $event)" @tag-created="tagNames = [...new Set([...tagNames, $event])]" @saved="finishReadingEdit($event)" @image-reference="locateReadingImage" @close="finishReadingEdit()" @exit-cancelled="afterReadingEdit = undefined" /><NoteOriginalReader v-else-if="originalsOpen" ref="readerOriginal" :doc-id="readingNote.id" :member-id="session.currentUser.id" :current-rev="readingNote.rev" image-references :active-image-reference="readerActiveImage" @reading-content="readerOriginalContent = $event" @image-reference="locateReadingImage" @source-change="changeOriginalSource" @ready="restoreReaderPosition" /><template v-else><div class="reader-meta"><span v-if="readingNote.systemGenerated">系统</span><time>{{ timeLabel(readingNote.updated || readingNote.created) }}</time><span v-if="noteCounts[readingNote.id] !== undefined">{{ noteCounts[readingNote.id]?.toLocaleString('zh-CN') ?? '' }} 字</span></div>
               <div v-if="displayedTags(readingNote).length" class="reader-tags"><TaskLabelChip v-for="tag in displayedTags(readingNote)" :key="tag" :tag="tag" /></div>
-              <div class="reader-content" @dblclick="editReadingNote"><div class="reader-body"><MarkdownEditor ref="readerEditor" :model-value="displayedMarkdown(readingNote)" :document="displayedContent(readingNote).document" :readonly="true" preview-images image-references note-media-copy :active-image-reference="readerActiveImage" bare advanced allow-h1 :min-height="0" @image-reference="locateReadingImage" @character-count="onNoteCharacterCount(readingNote.id, $event); restoreReaderPosition()" /></div></div></template></div>
+              <div class="reader-content" @dblclick="editReadingNote"><div class="reader-body"><MarkdownEditor ref="readerEditor" :model-value="displayedMarkdown(readingNote)" :document="displayedContent(readingNote).document" :readonly="true" preview-images image-references note-media-copy :active-image-reference="readerActiveImage" bare advanced allow-h1 :min-height="0" @image-reference="locateReadingImage" @character-count="onNoteCharacterCount(readingNote.id, $event); restoreReaderPosition()" /></div></div>
+              <section v-if="readingBacklinks.length" class="reader-backlinks" aria-label="反向链接">
+                <button
+                  type="button"
+                  class="reader-bl-toggle"
+                  :aria-expanded="readerBacklinksOpen"
+                  @click="readerBacklinksOpen = !readerBacklinksOpen"
+                >
+                  <span class="note-bl-heading"><i class="ri-arrow-go-back-line" aria-hidden="true" /><span>反向链接 · 被 {{ readingBacklinks.length }} 处引用</span></span>
+                  <i :class="readerBacklinksOpen ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" />
+                </button>
+                <div v-if="readerBacklinksOpen" class="reader-bl-list">
+                  <button
+                    v-for="bl in readingBacklinks"
+                    :key="bl.sourceId"
+                    type="button"
+                    class="note-bl-item"
+                    @click="openNoteBacklink(bl)"
+                  >
+                    <i :class="bl.sourceType === 'note' ? 'ri-sticky-note-line' : 'ri-file-text-line'" aria-hidden="true" />
+                    <span class="note-bl-title">{{ bl.title }}</span>
+                    <span v-if="bl.snippet" class="note-bl-snippet">{{ bl.snippet }}</span>
+                    <i class="ri-arrow-right-s-line note-bl-arrow" aria-hidden="true" />
+                  </button>
+                </div>
+              </section></template></div>
               <div class="reader-resizer reader-images-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="图片清单宽度" :aria-valuemin="readerWidths.minimum.images" :aria-valuemax="readerWidths.limit('images')" :aria-valuenow="readerWidths.widths.value.images" title="拖拽调整宽度，双击恢复默认；方向键微调" @pointerdown="readerWidths.start('images', $event)" @keydown="readerWidths.keydown('images', $event)" @dblclick="readerWidths.reset('images')"><span></span></div>
               <NoteReadingImages :key="`${readingNote.id}:${originalsOpen ? originalPositionKey : 'current'}`" ref="readerImagesPanel" :images="readerImages" :active="readerActiveImage" :unavailable="originalsOpen && !readerOriginalContent" @question="continueThinking" @return="returnToImageReference" @fullscreen="(image, event, index) => openImage(image, event, readerImages, index)" /></div>
             </article>
@@ -2395,5 +2460,85 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
   padding-inline: var(--wao-space-1);
   margin-inline: calc(var(--wao-space-1) * -1);
   transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+.note-card-backlinks,
+.reader-backlinks {
+  margin-top: var(--wao-space-2);
+  padding: var(--wao-space-1) var(--wao-space-2);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.reader-bl-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text-2);
+  cursor: pointer;
+}
+.note-bl-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  color: var(--wao-text-2);
+}
+.note-bl-heading i {
+  color: var(--wao-primary-text);
+}
+.reader-bl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.note-bl-item {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  width: 100%;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text);
+  font-size: var(--wao-font-caption);
+  text-align: left;
+  cursor: pointer;
+}
+.note-bl-item:hover {
+  background: var(--wao-bg-hover);
+}
+.note-bl-item > i:first-child {
+  flex: none;
+  color: var(--wao-primary-text);
+}
+.note-bl-title {
+  flex: none;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--wao-primary-text);
+}
+.note-bl-snippet {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wao-text-3);
+}
+.note-bl-arrow {
+  flex: none;
+  color: var(--wao-text-3);
 }
 </style>

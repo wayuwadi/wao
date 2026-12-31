@@ -311,3 +311,137 @@ export function timelineEventBoxStyle(layout: TimelineEventLayout): { left: stri
     width: `calc(${track} / ${layout.colCount} - ${indent} - 2px)`,
   }
 }
+
+export interface TimeboxBusyInterval {
+  start: string
+  end: string
+  taskId?: string
+}
+
+export interface FreeTimeboxOptions {
+  /** 当前本地墙钟 ISO（YYYY-MM-DDTHH:mm），当日已过此刻则从下一个半点开始扫描 */
+  nowIso?: string
+  /** 首选时长（分钟），默认 60；若空隙在 minDurationMin..preferredDurationMin 之间则自适应收缩 */
+  preferredDurationMin?: number
+  /** 最小可用槽位时长（分钟），默认 30 */
+  minDurationMin?: number
+  /** 扫描起始分钟（默认 09:00 = 540） */
+  windowStartMin?: number
+  /** 扫描截止分钟（默认 21:00 = 1260） */
+  windowEndMin?: number
+  /** 排除正在重新排期的同一任务 */
+  excludeTaskId?: string
+}
+
+function formatClockMinutes(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(24 * 60, Math.round(totalMinutes)))
+  const hours = Math.floor(clamped / 60)
+  const minutes = clamped % 60
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
+}
+
+function parseDayMinutes(isoValue: string, day: string, isEnd: boolean): number | null {
+  if (!isoValue || isoValue.length < 10) return null
+  const valueDay = isoValue.slice(0, 10)
+  if (valueDay < day) return isEnd ? null : 0
+  if (valueDay > day) return isEnd ? 1440 : null
+  if (isoValue.length < 16 || isoValue[10] !== 'T') return null
+  const hh = Number(isoValue.slice(11, 13))
+  const mm = Number(isoValue.slice(14, 16))
+  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null
+  return Math.max(0, Math.min(1440, hh * 60 + mm))
+}
+
+/**
+ * 扫描指定日期 09:00–21:00（可配置）内的现有日程与已排时间块，
+ * 寻找最近 1 个不冲突的 30–60 分钟空闲时间槽；若当日已过当前时刻，从下一个半点开始。
+ */
+export function findNextFreeTimeboxSlot(
+  day: string,
+  occupied: ReadonlyArray<TimeboxBusyInterval>,
+  options: FreeTimeboxOptions = {},
+): TaskSchedule | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
+  const windowStartMin = options.windowStartMin ?? 9 * 60
+  const windowEndMin = options.windowEndMin ?? 21 * 60
+  const preferredDurationMin = options.preferredDurationMin ?? 60
+  const minDurationMin = options.minDurationMin ?? 30
+  if (windowEndMin - windowStartMin < minDurationMin) return null
+
+  let searchStartMin = windowStartMin
+  if (options.nowIso && options.nowIso.slice(0, 10) === day && options.nowIso.length >= 16) {
+    const nowHh = Number(options.nowIso.slice(11, 13))
+    const nowMm = Number(options.nowIso.slice(14, 16))
+    if (Number.isFinite(nowHh) && Number.isFinite(nowMm)) {
+      const nowMin = nowHh * 60 + nowMm
+      if (nowMin >= windowStartMin) {
+        const nextHalfHour = Math.ceil((nowMin + 1) / 30) * 30
+        searchStartMin = Math.max(windowStartMin, nextHalfHour)
+      }
+    }
+  }
+  if (searchStartMin + minDurationMin > windowEndMin) return null
+
+  const busyIntervals: Array<{ start: number; end: number }> = []
+  for (const slot of occupied) {
+    if (options.excludeTaskId && slot.taskId === options.excludeTaskId) continue
+    const startMin = parseDayMinutes(slot.start, day, false)
+    const endMin = parseDayMinutes(slot.end, day, true)
+    if (startMin === null || endMin === null || endMin <= startMin) continue
+    const clippedStart = Math.max(searchStartMin, startMin)
+    const clippedEnd = Math.min(windowEndMin, endMin)
+    if (clippedEnd > clippedStart) busyIntervals.push({ start: clippedStart, end: clippedEnd })
+  }
+
+  busyIntervals.sort((a, b) => a.start - b.start || a.end - b.end)
+  const merged: Array<{ start: number; end: number }> = []
+  for (const interval of busyIntervals) {
+    const last = merged[merged.length - 1]
+    if (last && interval.start <= last.end) {
+      last.end = Math.max(last.end, interval.end)
+    } else {
+      merged.push({ ...interval })
+    }
+  }
+
+  let cursor = searchStartMin
+  for (const busy of merged) {
+    if (busy.end <= cursor) continue
+    if (busy.start > cursor) {
+      const gap = Math.min(busy.start, windowEndMin) - cursor
+      if (gap >= minDurationMin) {
+        const duration = Math.min(preferredDurationMin, gap)
+        return {
+          start: day,
+          startAt: `${day}T${formatClockMinutes(cursor)}`,
+          endAt: `${day}T${formatClockMinutes(cursor + duration)}`,
+          schedulePeriod: null,
+        }
+      }
+    }
+    cursor = Math.max(cursor, busy.end)
+    if (cursor + minDurationMin > windowEndMin) return null
+  }
+
+  if (windowEndMin - cursor >= minDurationMin) {
+    const duration = Math.min(preferredDurationMin, windowEndMin - cursor)
+    return {
+      start: day,
+      startAt: `${day}T${formatClockMinutes(cursor)}`,
+      endAt: `${day}T${formatClockMinutes(cursor + duration)}`,
+      schedulePeriod: null,
+    }
+  }
+
+  return null
+}
+
+/** 格式化待办详情回显胶囊文案：MM-DD HH:mm–HH:mm */
+export function formatTimeboxRange(value: Pick<TaskSchedule, 'startAt' | 'endAt'>): string {
+  if (!value.startAt || !value.endAt) return ''
+  const startDay = value.startAt.slice(5, 10)
+  const startTime = value.startAt.slice(11, 16)
+  const endDay = value.endAt.slice(5, 10)
+  const endTime = value.endAt.slice(11, 16)
+  return startDay === endDay ? `${startDay} ${startTime}–${endTime}` : `${startDay} ${startTime}–${endDay} ${endTime}`
+}

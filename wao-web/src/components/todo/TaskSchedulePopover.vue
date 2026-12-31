@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { PERIOD_LABELS, sameSchedule } from '@/utils/taskSchedule'
+import { formatTimeboxRange } from '@/utils/calendarPlanning'
 import { PreviousTodoWriteRecovered, saveTodoWithReceipt, writeSchedule, type DailySchedule, type ScheduleWrite } from '@/api/dayWorkspace'
 import type { Task } from '@/types'
 
@@ -32,6 +33,12 @@ watch([day, starts, ends], () => {
 const label = computed(() => props.task.startAt ? `${props.task.startAt.slice(5, 10)} ${props.task.startAt.slice(11, 16)}${props.task.endAt ? '–' + (props.task.endAt.slice(0, 10) !== props.task.startAt.slice(0, 10) ? props.task.endAt.slice(5, 10) + ' ' : '') + props.task.endAt.slice(11, 16) : ''}`
   : props.task.start ? `${props.task.start === props.day ? '' : props.task.start.slice(5) + ' · '}${props.task.schedulePeriod ? PERIOD_LABELS[props.task.schedulePeriod] : '当天做，暂不定时'}` : '安排时间')
 const canUndo = computed(() => receipt.value && props.task.editVersion === receipt.value.task.editVersion && sameSchedule(props.task, receipt.value.task))
+const timeboxRange = computed(() => formatTimeboxRange(props.task))
+const router = getCurrentInstance()?.appContext.config.globalProperties.$router as { push: (to: unknown) => Promise<unknown> | void } | undefined
+function openInCalendar() {
+  if (!props.task.startAt || !router) return
+  void router.push({ path: '/calendar', query: { date: props.task.startAt.slice(0, 10), focusTask: props.task.id } })
+}
 function close() { open.value = false; void nextTick(() => anchor.value?.focus()) }
 async function show() {
   if (open.value) { close(); return }
@@ -97,6 +104,13 @@ function saveExact() {
 <template>
   <span class="schedule-control">
     <button ref="anchor" type="button" class="time-chip" :disabled="saving" :aria-label="compactLabel ? `修改 ${task.title} 的执行日期` : undefined" :aria-expanded="open" aria-haspopup="dialog" @click.stop="show" @pointerdown.stop @dragstart.prevent.stop><i v-if="!compactLabel" class="ri-time-line"></i>{{ saving ? '正在保存…' : compactLabel || label }}</button>
+    <button
+      v-if="timeboxRange && !compactLabel"
+      type="button"
+      class="timebox-calendar-pill"
+      :aria-label="`在日历中查看已排时间块 ${timeboxRange}`"
+      @click.stop="openInCalendar"
+    ><i class="ri-calendar-schedule-line" aria-hidden="true" /><span>已排时间块：{{ timeboxRange }} · 看日历</span><i class="ri-arrow-right-s-line" aria-hidden="true" /></button>
     <span v-if="receipt && !open" class="schedule-feedback" role="status">已保存 <button type="button" :disabled="!canUndo || saving" :title="canUndo ? '恢复原安排' : '已有后续修改，无法撤销'" @click="save(receipt.previousSchedule, true)">撤销</button></span>
     <span v-if="error && !open" class="schedule-error" role="alert">{{ error }} <button type="button" @click="show">重试</button></span>
   </span>
@@ -115,4 +129,7 @@ function saveExact() {
 <style scoped>
 .schedule-control{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}.time-chip{border:0;border-radius:7px;padding:5px 8px;background:var(--wao-bg-hover);color:var(--wao-primary);font-size:var(--wao-font-caption);white-space:normal;text-align:left;overflow-wrap:anywhere}.time-chip i{margin-right:5px}.schedule-feedback{font-size:var(--wao-font-help);color:var(--wao-text-3)}.schedule-feedback button,.schedule-error button{color:var(--wao-primary);border:0;background:none}.schedule-error{font-size:var(--wao-font-help);color:var(--wao-danger,#ce4c65)}.schedule-popover{position:fixed;z-index:1300;box-sizing:border-box;overflow:auto;border:1px solid var(--wao-line-control);border-radius:14px;background:var(--wao-bg-card);box-shadow:0 12px 40px #18234222;padding:14px;color:var(--wao-text-1)}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}button{cursor:pointer}header button{border:0;background:none;font-size:22px}.schedule-popover label{display:grid;gap:5px;font-size:var(--wao-font-help);color:var(--wao-text-2);margin-bottom:10px}input{width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--wao-line-control);border-radius:7px;padding:8px;background:var(--wao-bg-card);color:var(--wao-text-1)}.period-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-bottom:8px}.period-options button,.exact-fields button{min-height:38px;border:1px solid var(--wao-line-control);border-radius:7px;background:var(--wao-bg-hover);color:var(--wao-primary);padding:5px}.secondary{display:block;border:0;background:none;color:var(--wao-text-2);padding:10px 0}.schedule-popover small{font-size:var(--wao-font-help);color:var(--wao-text-3)}.schedule-popover p{font-size:var(--wao-font-caption);color:var(--wao-danger,#ce4c65)}@media(max-width:600px){.time-chip,.period-options button,.secondary,header button{min-height:44px}}
 @media (max-width: 600px) { .schedule-popover input, .exact-fields button { min-height: 44px; font-size: var(--wao-font-card-title); } header button { min-width: 44px; } }
+.timebox-calendar-pill { display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border:1px solid var(--wao-primary-line); border-radius:var(--wao-radius-pill); background:var(--wao-primary-soft); color:var(--wao-primary-text); font:500 var(--wao-font-caption)/1.4 var(--wao-font); white-space:nowrap; }
+.timebox-calendar-pill:hover { background:var(--wao-primary-soft-2); }
+.timebox-calendar-pill:focus-visible { outline:2px solid var(--wao-primary); outline-offset:2px; }
 </style>

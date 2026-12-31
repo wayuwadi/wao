@@ -43,6 +43,7 @@ import TaskRelationPicker from '@/components/task/TaskRelationPicker.vue'
 import { engineLabel } from '@/composables/aiEngines'
 import { useNow } from '@/composables/now'
 import { absoluteTime, nowIso, relativeTime } from '@/utils/time'
+import { formatTimeboxRange } from '@/utils/calendarPlanning'
 import { activitySentence } from '@/utils/activity'
 import { fileDisplayName } from '@/utils/files'
 import { useFavoritesStore } from '@/stores/favorites'
@@ -997,6 +998,13 @@ function openDoc(id: string) {
 function openLinkTask(id: string) {
   ui.openTask(id)
 }
+const taskTimeboxRange = computed(() => task.value ? formatTimeboxRange(task.value) : '')
+function openTimeboxInCalendar() {
+  const t = task.value
+  if (!t?.startAt) return
+  close()
+  void router.push({ path: '/calendar', query: { date: t.startAt.slice(0, 10), focusTask: t.id } })
+}
 function openLinkedFile(id: string | null | undefined) {
   if (!id) return
   close()
@@ -1610,6 +1618,18 @@ async function uploadAttachment(event: Event) {
             </div>
           </div>
 
+          <div v-if="taskTimeboxRange" class="prop-row timebox-row">
+            <button
+              type="button"
+              class="timebox-calendar-pill"
+              :aria-label="`在日历中查看已排时间块 ${taskTimeboxRange}`"
+              @click="openTimeboxInCalendar"
+            >
+              <i class="ri-time-line" aria-hidden="true" />
+              <span>已排时间块：{{ taskTimeboxRange }} · 看日历</span>
+              <i class="ri-arrow-right-s-line" aria-hidden="true" />
+            </button>
+          </div>
           <div class="prop-row">
             <span class="prop-key">执行日期</span>
             <input
@@ -2544,6 +2564,29 @@ async function uploadAttachment(event: Event) {
 }
 .pill i {
   font-size: 13px;
+}
+.timebox-row {
+  padding-block: 4px;
+}
+.timebox-calendar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 1px solid var(--wao-primary-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font: 500 var(--wao-font-caption)/1.4 var(--wao-font);
+  cursor: pointer;
+}
+.timebox-calendar-pill:hover {
+  background: var(--wao-primary-soft-2);
+}
+.timebox-calendar-pill:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
 }
 .owner-btn {
   display: inline-flex;

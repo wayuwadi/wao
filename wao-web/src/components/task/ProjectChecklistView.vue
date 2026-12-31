@@ -16,7 +16,7 @@ import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { usePageVisibility } from '@/composables/pageVisibility'
 import { useIsMobile } from '@/composables/viewport'
 import type { TodoPalette } from '@/utils/todoAppearance'
-import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, getCurrentInstance, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useMemberPreference } from '@/composables/memberPreference'
 import { useSessionStore } from '@/stores/session'
 import { isTaskFinished } from '@/utils/projectCompletion'
@@ -48,9 +48,15 @@ import TaskSchedulePopover from '@/components/todo/TaskSchedulePopover.vue'
 import TodoSourceMessagePill from '@/components/todo/TodoSourceMessagePill.vue'
 import { deadlineInfo, shiftDay } from '@/utils/taskDeadline'
 import { taskExecutionLabel } from '@/utils/taskSchedule'
+import { formatTimeboxRange } from '@/utils/calendarPlanning'
 import { sortTodoTasks, todoDateLabel, todoTaskDate, todoTaskGroups, todoTimelinePlacement, timelineScheduleRange, TODO_TIMELINE_DAYS, type TodoViewSettings, type TodoDisplaySettings } from '@/utils/todoViewSettings'
 
 const descriptionHost = ref<HTMLElement | null>(null)
+const checklistRouter = getCurrentInstance()?.appContext.config.globalProperties.$router as { push: (to: unknown) => Promise<unknown> | void } | undefined
+function openTaskTimeboxInCalendar(task: Task) {
+  if (!task.startAt || !checklistRouter) return
+  void checklistRouter.push({ path: '/calendar', query: { date: task.startAt.slice(0, 10), focusTask: props.itemRefs[task.id]?.taskId ?? task.id } })
+}
 const outline = ref<{ text: string; level: number }[]>([])
 const outlineOpen = ref(false)
 const outlineAnchor = ref<HTMLElement>()
@@ -1051,6 +1057,18 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           v-if="!props.itemRefs[selected.id]?.subId"
           :task-id="props.itemRefs[selected.id]?.taskId ?? selected.id"
         />
+        <div v-if="formatTimeboxRange(selected)" class="detail-timebox-bar">
+          <button
+            type="button"
+            class="timebox-calendar-pill"
+            :aria-label="`在日历中查看已排时间块 ${formatTimeboxRange(selected)}`"
+            @click="openTaskTimeboxInCalendar(selected)"
+          >
+            <i class="ri-time-line" aria-hidden="true" />
+            <span>已排时间块：{{ formatTimeboxRange(selected) }} · 看日历</span>
+            <i class="ri-arrow-right-s-line" aria-hidden="true" />
+          </button>
+        </div>
         <h2 class="detail-title" :data-title="titleDraft">
           <textarea ref="titleField" rows="1" class="detail-title-input" aria-label="任务标题" :value="titleDraft" placeholder="任务标题"
             @input="editTitle" @blur="finishTitle" @compositionstart="titleComposition.start" @compositionend="titleComposition.end" @keydown="titleKey" />
@@ -1238,6 +1256,10 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 .property-anchor { display:inline-flex; align-items:center; }
 .status-pill { display:inline-flex; align-items:center; height:20px; padding:0 var(--wao-space-1); color:var(--wao-text-2); border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-pill); background:transparent; font:inherit; font-size:var(--wao-font-caption); line-height:1; white-space:nowrap; cursor:pointer; }
 .detail-due { display:inline-flex; align-items:center; gap:var(--wao-space-1); white-space:nowrap; }
+.detail-timebox-bar { margin-bottom:var(--wao-space-1); }
+.timebox-calendar-pill { display:inline-flex; align-items:center; gap:5px; max-width:100%; padding:4px 10px; border:1px solid var(--wao-primary-line); border-radius:var(--wao-radius-pill); background:var(--wao-primary-soft); color:var(--wao-primary-text); font:500 var(--wao-font-caption)/1.4 var(--wao-font); cursor:pointer; }
+.timebox-calendar-pill:hover { background:var(--wao-primary-soft-2); }
+.timebox-calendar-pill:focus-visible { outline:2px solid var(--wao-primary); outline-offset:2px; }
 .detail-completion { display:flex; align-items:center; gap:var(--wao-space-1); cursor:pointer; }
 .priority-anchor { margin-left:auto; display:inline-flex; }
 .priority-flag { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border:0; background:transparent; border-radius:var(--wao-radius-control); font-size:var(--wao-font-section); cursor:pointer; }
