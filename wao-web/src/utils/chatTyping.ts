@@ -130,20 +130,50 @@ export interface NativeTypingPoller {
   isRunning(): boolean
 }
 
+function isDocumentHidden(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.hidden === true || document.visibilityState === 'hidden'
+}
+
 export function createNativeTypingPoller(options: NativeTypingPollerOptions): NativeTypingPoller {
   const intervalMs = options.intervalMs ?? TYPING_NATIVE_POLL_MS
   let timer: ReturnType<typeof setInterval> | undefined
   let inFlight = false
   let generation = 0
+  let desired = false
+  let visibilityBound = false
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearInterval(timer)
+      timer = undefined
+    }
+  }
+
+  const unbindVisibility = () => {
+    if (!visibilityBound || typeof document === 'undefined') return
+    visibilityBound = false
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }
+
+  const bindVisibility = () => {
+    if (visibilityBound || typeof document === 'undefined') return
+    visibilityBound = true
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
 
   const pollOnce = () => {
-    if (!options.enabled() || inFlight) return
+    if (isDocumentHidden() || !options.enabled()) {
+      clearTimer()
+      return
+    }
+    if (inFlight) return
     const token = generation
     inFlight = true
     Promise.resolve()
       .then(() => options.fetch())
       .then((typers) => {
-        if (token !== generation || !options.enabled()) return
+        if (token !== generation || !options.enabled() || isDocumentHidden()) return
         options.onResult(Array.isArray(typers) ? typers : [])
       })
       .catch(() => {
@@ -154,12 +184,36 @@ export function createNativeTypingPoller(options: NativeTypingPollerOptions): Na
       })
   }
 
-  const stop = () => {
+  const startTimer = () => {
+    if (timer !== undefined || isDocumentHidden() || !options.enabled()) return
     generation += 1
-    if (timer !== undefined) {
-      clearInterval(timer)
-      timer = undefined
+    pollOnce()
+    timer = setInterval(pollOnce, intervalMs)
+  }
+
+  const handleVisibilityChange = () => {
+    if (!desired) {
+      clearTimer()
+      unbindVisibility()
+      return
     }
+    if (isDocumentHidden()) {
+      generation += 1
+      clearTimer()
+      return
+    }
+    if (!options.enabled()) {
+      clearTimer()
+      return
+    }
+    startTimer()
+  }
+
+  const stop = () => {
+    desired = false
+    generation += 1
+    clearTimer()
+    unbindVisibility()
   }
 
   const sync = () => {
@@ -167,10 +221,14 @@ export function createNativeTypingPoller(options: NativeTypingPollerOptions): Na
       stop()
       return
     }
+    desired = true
+    bindVisibility()
+    if (isDocumentHidden()) {
+      clearTimer()
+      return
+    }
     if (timer !== undefined) return
-    generation += 1
-    pollOnce()
-    timer = setInterval(pollOnce, intervalMs)
+    startTimer()
   }
 
   return {
