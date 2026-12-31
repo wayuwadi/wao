@@ -169,6 +169,28 @@ char *wao_lookup_selection(void) {
     return readSelection(YES, 0, CGPointZero);
 }
 
+char *wao_lookup_clipboard_text(void) {
+    @autoreleasepool {
+        __block NSString *text = nil;
+        dispatch_block_t read = ^{
+            NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
+            if (!pasteboard) return;
+            NSString *raw = [pasteboard stringForType:NSPasteboardTypeString];
+            if ([raw isKindOfClass:NSString.class] && raw.length > 0 && raw.length <= 4096) {
+                text = [raw copy];
+            }
+        };
+        if (NSThread.isMainThread) {
+            read();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), read);
+        }
+        if (!text.length) return NULL;
+        const char *utf8 = text.UTF8String;
+        return utf8 ? strdup(utf8) : NULL;
+    }
+}
+
 // AppKit owns the non-activating panel. No selected text crosses the bridge until a click.
 typedef void (*WaoAction)(uint64_t, const char *, const char *);
 @interface WaoLookupButton : NSButton
