@@ -45,6 +45,10 @@ public class AiAssistantConversationService {
     /** 返回当前成员最近更新的 50 条会话。 */
     public List<AssistantConversationDto> list(String memberId) {
         return conversationMapper.selectList(new LambdaQueryWrapper<AiAssistantConversationEntity>()
+                .select(AiAssistantConversationEntity::getId,
+                        AiAssistantConversationEntity::getTitle,
+                        AiAssistantConversationEntity::getLastMessagePreview,
+                        AiAssistantConversationEntity::getUpdatedAt)
                 .eq(AiAssistantConversationEntity::getMemberId, memberId)
                 .orderByDesc(AiAssistantConversationEntity::getUpdatedAt)
                 .last("LIMIT 50")).stream().map(this::toDto).toList();
@@ -66,11 +70,15 @@ public class AiAssistantConversationService {
     /** 返回一条属于当前成员的会话及最近 200 条消息。 */
     public AssistantConversationDetailDto detail(String conversationId, String memberId) {
         AiAssistantConversationEntity conversation = owned(conversationId, memberId);
-        List<AiAssistantMessageEntity> rows = messageMapper.selectList(
+        List<AiAssistantMessageEntity> rows = new ArrayList<>(messageMapper.selectList(
                 new LambdaQueryWrapper<AiAssistantMessageEntity>()
+                        .select(AiAssistantMessageEntity::getId,
+                                AiAssistantMessageEntity::getRole,
+                                AiAssistantMessageEntity::getContent,
+                                AiAssistantMessageEntity::getCreatedAt)
                         .eq(AiAssistantMessageEntity::getConversationId, conversationId)
                         .orderByDesc(AiAssistantMessageEntity::getCreatedAt)
-                        .last("LIMIT 200"));
+                        .last("LIMIT 200")));
         Collections.reverse(rows);
         List<AssistantMessageDto> messages = rows.stream()
                 .map(row -> new AssistantMessageDto(row.getId(), row.getRole(), row.getContent(), row.getCreatedAt()))
@@ -91,12 +99,14 @@ public class AiAssistantConversationService {
         if (!StringUtils.hasText(conversationId) || !StringUtils.hasText(memberId)) return null;
         AiAssistantConversationEntity conversation = conversationMapper.selectOne(
                 new LambdaQueryWrapper<AiAssistantConversationEntity>()
+                        .select(AiAssistantConversationEntity::getId)
                         .eq(AiAssistantConversationEntity::getId, conversationId)
                         .eq(AiAssistantConversationEntity::getMemberId, memberId)
                         .last("LIMIT 1"));
         if (conversation == null) return null;
         AiAssistantMessageEntity reply = messageMapper.selectOne(
                 new LambdaQueryWrapper<AiAssistantMessageEntity>()
+                        .select(AiAssistantMessageEntity::getContent)
                         .eq(AiAssistantMessageEntity::getConversationId, conversationId)
                         .eq(AiAssistantMessageEntity::getRole, "assistant")
                         .orderByDesc(AiAssistantMessageEntity::getCreatedAt)
@@ -110,6 +120,7 @@ public class AiAssistantConversationService {
         owned(conversationId, memberId);
         List<AiAssistantMessageEntity> rows = new ArrayList<>(messageMapper.selectList(
                 new LambdaQueryWrapper<AiAssistantMessageEntity>()
+                        .select(AiAssistantMessageEntity::getRole, AiAssistantMessageEntity::getContent)
                         .eq(AiAssistantMessageEntity::getConversationId, conversationId)
                         .orderByDesc(AiAssistantMessageEntity::getCreatedAt)
                         .last("LIMIT 10")));

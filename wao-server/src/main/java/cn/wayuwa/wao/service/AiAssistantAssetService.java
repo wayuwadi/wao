@@ -51,6 +51,7 @@ public class AiAssistantAssetService {
     private static final int CANDIDATE_CONTENT_LIMIT = 20_000;
     private static final int TASK_MINING_SOURCE_LIMIT = 8;
     private static final int TASK_MINING_CONTEXT_LIMIT = 16_000;
+    static final int CHUNK_SIZE = 500;
 
     private final SettingService settings;
     private final DocMapper docMapper;
@@ -202,6 +203,7 @@ public class AiAssistantAssetService {
         context.append("</wao_task_mining_sources>\n");
 
         List<String> openTaskTitles = taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
+                        .select(TaskEntity::getTitle)
                         .isNull(TaskEntity::getCompletedAt)
                         .orderByDesc(TaskEntity::getId)
                         .last("LIMIT 100"))
@@ -233,17 +235,15 @@ public class AiAssistantAssetService {
         boolean scoped = knowledgeAccess != null && !knowledgeAccess.systemCall();
         String member = scoped ? knowledgeAccess.actor() : null;
         List<DocEntity> docs = docMapper.selectList(new LambdaQueryWrapper<DocEntity>()
+                .select(DocEntity::getId, DocEntity::getKbId, DocEntity::getTitle,
+                        DocEntity::getAuthorId, DocEntity::getBlocksJson, DocEntity::getUpdatedAt)
                 .and(scoped, q -> q.ne(DocEntity::getKbId, KnowledgeService.NOTES_KB_ID).or().eq(DocEntity::getAuthorId, member))
                 .ne(StringUtils.hasText(chatKbId), DocEntity::getKbId, chatKbId)
                 .isNull(DocEntity::getDeletedAt)
                 .isNull(DocEntity::getArchivedAt)
                 .orderByDesc(DocEntity::getUpdatedAt)
                 .last("LIMIT 300"));
-        Set<String> linkedDocs = filter.projectIds().isEmpty() ? Set.of() : taskMapper.selectList(
-                new QueryWrapper<TaskEntity>().select("detail_json")
-                        .in("project_id", filter.projectIds())).stream()
-                .flatMap(task -> TaskDocumentLinks.ids(task.getDetailJson(), json).stream())
-                .collect(java.util.stream.Collectors.toSet());
+        Set<String> linkedDocs = linkedDocIds(filter.projectIds());
         for (DocEntity doc : docs) {
             KbEntity kb = knowledgeBases.get(doc.getKbId());
             if (kb == null || (scoped && !knowledgeAccess.documentVisible(kb, doc.getAuthorId(), member))
@@ -258,9 +258,28 @@ public class AiAssistantAssetService {
         }
     }
 
+    private Set<String> linkedDocIds(Set<String> projectIds) {
+        if (projectIds == null || projectIds.isEmpty()) return Set.of();
+        List<String> ids = List.copyOf(projectIds);
+        Set<String> linkedDocs = new LinkedHashSet<>();
+        for (int start = 0; start < ids.size(); start += CHUNK_SIZE) {
+            List<String> chunk = ids.subList(start, Math.min(start + CHUNK_SIZE, ids.size()));
+            for (TaskEntity task : taskMapper.selectList(
+                    new QueryWrapper<TaskEntity>().select("detail_json").in("project_id", chunk))) {
+                linkedDocs.addAll(TaskDocumentLinks.ids(task.getDetailJson(), json));
+            }
+        }
+        return linkedDocs;
+    }
+
     private void addProjectSources(List<Source> out, Filter filter) {
         for (ProjectEntity project : projectMapper.selectList(
-                new LambdaQueryWrapper<ProjectEntity>().orderByAsc(ProjectEntity::getName).last("LIMIT 300"))) {
+                new LambdaQueryWrapper<ProjectEntity>()
+                        .select(ProjectEntity::getId, ProjectEntity::getName, ProjectEntity::getArea,
+                                ProjectEntity::getStatus, ProjectEntity::getHealth, ProjectEntity::getProgress,
+                                ProjectEntity::getGoal, ProjectEntity::getStartDate, ProjectEntity::getDueDate,
+                                ProjectEntity::getDetailJson)
+                        .orderByAsc(ProjectEntity::getName).last("LIMIT 300"))) {
             if (!filter.projectIds().isEmpty() && !filter.projectIds().contains(project.getId())) continue;
             String content = lines(
                     "项目：" + project.getName(), "领域：" + project.getArea(), "状态：" + project.getStatus(),
@@ -274,6 +293,10 @@ public class AiAssistantAssetService {
 
     private void addTaskSources(List<Source> out, Filter filter) {
         for (TaskEntity task : taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
+                .select(TaskEntity::getId, TaskEntity::getProjectId, TaskEntity::getTitle,
+                        TaskEntity::getStatus, TaskEntity::getOwnerId, TaskEntity::getDescription,
+                        TaskEntity::getStartDate, TaskEntity::getDueDate, TaskEntity::getWaiting,
+                        TaskEntity::getPr, TaskEntity::getDetailJson, TaskEntity::getCompletedAt)
                 .orderByAsc(TaskEntity::getCompletedAt).last("LIMIT 600"))) {
             if (!filter.projectIds().isEmpty() && !filter.projectIds().contains(task.getProjectId())) continue;
             String content = lines(
@@ -288,7 +311,10 @@ public class AiAssistantAssetService {
 
     private Map<String, KbEntity> knowledgeBases() {
         Map<String, KbEntity> result = new HashMap<>();
-        for (KbEntity kb : kbMapper.selectList(new LambdaQueryWrapper<KbEntity>().isNull(KbEntity::getDeletedAt))) {
+        for (KbEntity kb : kbMapper.selectList(new LambdaQueryWrapper<KbEntity>()
+                .select(KbEntity::getId, KbEntity::getName, KbEntity::getOwnerId,
+                        KbEntity::getPerm, KbEntity::getNotes)
+                .isNull(KbEntity::getDeletedAt))) {
             if (knowledgeAccess != null && !knowledgeAccess.visible(kb)) continue;
             result.put(kb.getId(), kb);
         }
