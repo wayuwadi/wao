@@ -261,6 +261,12 @@ function keydown(event: KeyboardEvent) {
   }
   event.preventDefault()
 }
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !dialog.value?.open) return
+  if (event.target instanceof Element && event.target.closest('[role="menu"]')) return
+  event.preventDefault()
+  emit('close')
+}
 // macOS 的「编辑 → 复制」可能只触发 copy，未向 WebView 派发按键。
 function nativeCopy(event: ClipboardEvent) {
   if (!dialog.value?.open || event.defaultPrevented) return
@@ -271,6 +277,7 @@ let resizeObserver: ResizeObserver | undefined
 onMounted(() => {
   dialog.value?.showModal()
   document.addEventListener('copy', nativeCopy)
+  window.addEventListener('keydown', onWindowKeydown)
   window.addEventListener('resize', handleResize)
   if (dialog.value && typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(handleResize)
@@ -282,6 +289,7 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   resizeObserver = undefined
   document.removeEventListener('copy', nativeCopy)
+  window.removeEventListener('keydown', onWindowKeydown)
   window.removeEventListener('resize', handleResize)
   if (dialog.value?.open) dialog.value.close()
 })
@@ -364,7 +372,7 @@ img.zoomed:active { cursor: grabbing; }
 .close, .tools, .notice, p {
   background: var(--wao-bg-card);
   color: var(--wao-text);
-  border: 1px solid var(--wao-line-control);
+  border: 1px solid var(--wao-line-strong);
   border-radius: var(--wao-radius-pill);
   box-shadow: var(--wao-shadow-pop);
 }
@@ -378,9 +386,10 @@ button, a {
   cursor: pointer;
   text-decoration: none;
 }
-button:disabled, button[aria-disabled="true"] { color: var(--wao-text-weak); opacity: .55; cursor: default; }
+button:disabled, button[aria-disabled="true"] { color: var(--wao-text-3); opacity: .52; cursor: default; }
 button:enabled:not([aria-disabled="true"]):hover, a:hover { color: var(--wao-primary-text); background: var(--wao-primary-soft); }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--wao-primary); }
+button.close:enabled:hover { color: var(--wao-text); background: var(--wao-bg-hover); }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 .close { position: absolute; z-index: 1; top: var(--wao-space-2); right: var(--wao-space-2); }
 footer {
   position: absolute; bottom: max(var(--wao-space-2), env(safe-area-inset-bottom));
@@ -390,8 +399,8 @@ footer {
 .tools { display: flex; padding: 4px; align-items: center; justify-content: center; max-width: 100%; }
 .divider { width: 1px; height: 18px; margin-inline: 6px; background: var(--wao-line-control); }
 .count, .ratio { font-size: var(--wao-font-help); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.count { min-width: 54px; text-align: center; }
-.ratio { width: 60px; color: var(--wao-primary-text); font-weight: 550; }
+.count { min-width: 54px; text-align: center; color: var(--wao-text-2); }
+.ratio { width: 60px; color: var(--wao-primary-text); font-weight: 600; }
 .notice, p { padding: var(--wao-space-1) var(--wao-space-2); font-size: var(--wao-font-help); }
 @media (max-width: 600px) {
   .tools {

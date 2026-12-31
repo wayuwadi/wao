@@ -345,67 +345,67 @@ function togglePopover() {
 
 /* P1: 冥想中倒计时 */
 .im-rhythm-bar > button.im-rhythm-pill[type='button'].is-meditating {
-  background: var(--wao-water-rest-breeze-soft);
+  background: var(--wao-bg-card);
   border-color: var(--wao-water-rest-breeze-line);
   color: var(--wao-water-rest-breeze);
   font-weight: 600;
 }
 
 .im-rhythm-bar > button.im-rhythm-pill[type='button'].is-meditating:hover {
-  background: var(--wao-water-rest-breeze-soft);
+  background: var(--wao-bg-hover);
   border-color: var(--wao-water-rest-breeze);
   color: var(--wao-water-rest-breeze);
 }
 
 /* P2: 喝水满 1h 提醒 */
 .im-rhythm-bar > button.im-rhythm-pill[type='button'].is-water-due {
-  background: var(--wao-water-rest-accent-soft);
+  background: var(--wao-bg-card);
   border-color: var(--wao-water-rest-accent-line);
   color: var(--wao-water-rest-accent);
   font-weight: 600;
 }
 
 .im-rhythm-bar > button.im-rhythm-pill[type='button'].is-water-due:hover {
-  background: var(--wao-water-rest-accent-soft);
+  background: var(--wao-bg-hover);
   border-color: var(--wao-water-rest-accent);
   color: var(--wao-water-rest-accent);
 }
 
 /* P3: 60s 冷却环 */
 .im-rhythm-bar > button.im-rhythm-pill[type='button'].is-cooling-water {
-  background: var(--wao-water-rest-accent-soft);
+  background: var(--wao-bg-card);
   border-color: var(--wao-water-rest-accent-line);
   color: var(--wao-water-rest-accent);
 }
 
 .im-rhythm-bar > button.im-rhythm-pill[type='button'].is-cooling-meditate {
-  background: var(--wao-water-rest-breeze-soft);
+  background: var(--wao-bg-card);
   border-color: var(--wao-water-rest-breeze-line);
   color: var(--wao-water-rest-breeze);
 }
 
 /* P4: 已下线 */
 .im-rhythm-bar > button.im-rhythm-pill[type='button'].is-offline {
-  background: var(--wao-offline-soft);
+  background: var(--wao-bg-card);
   border-color: var(--wao-offline-line);
   color: var(--wao-offline-accent);
 }
 
 .im-rhythm-bar > button.im-rhythm-pill[type='button'].is-offline:hover {
-  background: var(--wao-offline-soft);
+  background: var(--wao-bg-hover);
   border-color: var(--wao-offline-accent);
   color: var(--wao-offline-accent);
 }
 
 /* P5: 常态已就位 */
 .im-rhythm-bar > button.im-rhythm-pill[type='button'].is-ready {
-  background: var(--wao-ready-soft);
+  background: var(--wao-bg-card);
   border-color: var(--wao-ready-line);
   color: var(--wao-ready-accent);
 }
 
 .im-rhythm-bar > button.im-rhythm-pill[type='button'].is-ready:hover {
-  background: var(--wao-ready-soft);
+  background: var(--wao-bg-hover);
   border-color: var(--wao-ready-accent);
   color: var(--wao-ready-accent);
 }
@@ -434,19 +434,8 @@ function togglePopover() {
 }
 
 .im-rhythm-pill i.is-breathing {
-  animation: rhythmBreezeBreath 3.2s ease-in-out infinite;
-}
-
-@keyframes rhythmBreezeBreath {
-  0%,
-  100% {
-    opacity: 0.65;
-    transform: scale(0.95);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.08);
-  }
+  color: var(--wao-water-rest-breeze);
+  opacity: 1;
 }
 
 .im-rhythm-ring {
@@ -502,9 +491,6 @@ function togglePopover() {
   .im-rhythm-bar > button.im-rhythm-pill[type='button'],
   .im-rhythm-caret {
     transition: none;
-  }
-  .im-rhythm-pill i.is-breathing {
-    animation: none;
   }
 }
 </style>
