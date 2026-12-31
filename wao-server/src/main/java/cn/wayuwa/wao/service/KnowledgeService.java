@@ -392,7 +392,10 @@ public class KnowledgeService {
         if (request.ids().size() > MAX_KB_ORDER_ITEMS) {
             throw new BadRequestException("知识库顺序项数过多");
         }
-        List<KbEntity> visibleNonNotes = kbMapper.selectList(aliveKbs().orderByAsc(KbEntity::getOrd)).stream()
+        List<KbEntity> visibleNonNotes = kbMapper.selectList(new QueryWrapper<KbEntity>()
+                        .select("id", "notes", "owner_id", "perm", "ord")
+                        .isNull("deleted_at")
+                        .orderByAsc("ord")).stream()
                 .filter(kb -> !KnowledgeAccessService.isNotes(kb))
                 .filter(kb -> access == null || access.visible(kb, actor))
                 .toList();
@@ -634,8 +637,10 @@ public class KnowledgeService {
         requireEditableDirectory(requireKb(kbId));
         kbMapper.selectByIdForUpdate(kbId);
         KbFolderEntity folder = requireFolder(kbId, folderId);
-        List<KbFolderEntity> liveFolders = folderMapper.selectList(aliveFolders().eq(KbFolderEntity::getKbId, kbId));
-        List<DocEntity> liveDocs = docMapper.selectList(aliveDocs().eq(DocEntity::getKbId, kbId));
+        List<KbFolderEntity> liveFolders = folderMapper.selectList(new QueryWrapper<KbFolderEntity>()
+                .select("id").isNull("deleted_at").eq("kb_id", kbId));
+        List<DocEntity> liveDocs = docMapper.selectList(
+                aliveDocs().select(DocEntity::getId, DocEntity::getFolderId).eq(DocEntity::getKbId, kbId));
         Map<String, String> links = directoryParents(requireKb(kbId), liveFolders, liveDocs);
         for (KbFolderEntity child : liveFolders) {
             String cursor = links.get("f:" + child.getId());
@@ -702,7 +707,8 @@ public class KnowledgeService {
                 DocEntity::getRev, DocEntity::getTagsJson, DocEntity::getLinksJson, DocEntity::getPageType, DocEntity::getDrawingId);
         applyUpdatedAfter(entryQuery, updatedAfter);
         List<DocEntity> entries = docMapper.selectList(entryQuery);
-        List<String> noteKbIds = kbMapper.selectList(aliveKbs()).stream()
+        List<String> noteKbIds = kbMapper.selectList(new QueryWrapper<KbEntity>()
+                        .select("id", "notes").isNull("deleted_at")).stream()
                 .filter(KnowledgeAccessService::isNotes).map(KbEntity::getId).toList();
         var noteQuery = activeDocs();
         if (access != null && !access.systemCall()) noteQuery.eq(DocEntity::getAuthorId, access.actor());
@@ -1369,9 +1375,11 @@ public class KnowledgeService {
         if (request == null || request.folders() == null) {
             throw new BadRequestException("文档顺序不能为空");
         }
-        List<KbFolderEntity> folders = folderMapper.selectList(aliveFolders().eq(KbFolderEntity::getKbId, kbId));
+        List<KbFolderEntity> folders = folderMapper.selectList(new QueryWrapper<KbFolderEntity>()
+                .select("id").isNull("deleted_at").eq("kb_id", kbId));
         Set<String> validFolderIds = folders.stream().map(KbFolderEntity::getId).collect(Collectors.toSet());
-        List<DocEntity> docs = docMapper.selectList(activeDocs().eq(DocEntity::getKbId, kbId));
+        List<DocEntity> docs = docMapper.selectList(
+                activeDocs().select(DocEntity::getId, DocEntity::getFolderId, DocEntity::getOrd).eq(DocEntity::getKbId, kbId));
         Map<String, DocEntity> docById = docs.stream().collect(Collectors.toMap(DocEntity::getId, d -> d));
         Set<String> seenFolders = new HashSet<>();
         Set<String> seenDocs = new HashSet<>();
@@ -2215,18 +2223,23 @@ public class KnowledgeService {
      */
     public List<TrashEntryDto> listTrash() {
         List<TrashEntryDto> out = new ArrayList<>();
-        Map<String, KbEntity> kbById = kbMapper.selectList(null).stream()
-                .collect(Collectors.toMap(KbEntity::getId, k -> k, (a, b) -> a));
-        Map<String, KbFolderEntity> folderById = folderMapper.selectList(null).stream()
-                .collect(Collectors.toMap(KbFolderEntity::getId, f -> f, (a, b) -> a));
+        Map<String, KbEntity> kbById = kbMapper.selectList(new QueryWrapper<KbEntity>()
+                        .select("id", "name", "owner_id", "perm", "notes", "deleted_at", "deleted_by"))
+                .stream()
+                .collect(Collectors.toMap(KbEntity::getId, k -> k, (a, b) -> a, LinkedHashMap::new));
+        Map<String, KbFolderEntity> folderById = folderMapper.selectList(new QueryWrapper<KbFolderEntity>()
+                        .select("id", "kb_id", "name", "deleted_at", "cascade_del"))
+                .stream()
+                .collect(Collectors.toMap(KbFolderEntity::getId, f -> f, (a, b) -> a, LinkedHashMap::new));
 
-        for (KbEntity kb : kbMapper.selectList(new LambdaQueryWrapper<KbEntity>().isNotNull(KbEntity::getDeletedAt))) {
+        for (KbEntity kb : kbById.values()) {
+            if (kb.getDeletedAt() == null) continue;
             if (access != null && !access.visible(kb)) continue;
             out.add(new TrashEntryDto("kb", kb.getId(), kb.getName(), "知识库",
                     iso(kb.getDeletedAt()), kb.getDeletedBy(), iso(expiry(kb.getDeletedAt()))));
         }
-        for (KbFolderEntity f : folderMapper.selectList(new LambdaQueryWrapper<KbFolderEntity>()
-                .isNotNull(KbFolderEntity::getDeletedAt).ne(KbFolderEntity::getCascadeDel, true))) {
+        for (KbFolderEntity f : folderById.values()) {
+            if (f.getDeletedAt() == null || Boolean.TRUE.equals(f.getCascadeDel())) continue;
             KbEntity kb = kbById.get(f.getKbId());
             if (access != null && (!access.visible(kb) || KnowledgeAccessService.isNotes(kb))) continue;
             out.add(new TrashEntryDto("folder", f.getId(), f.getName(),
@@ -2387,17 +2400,20 @@ public class KnowledgeService {
     public int purgeExpired(LocalDateTime now) {
         LocalDateTime cutoff = now.minusDays(TRASH_DAYS);
         int removed = 0;
-        for (KbEntity kb : kbMapper.selectList(new LambdaQueryWrapper<KbEntity>()
-                .isNotNull(KbEntity::getDeletedAt).lt(KbEntity::getDeletedAt, cutoff))) {
+        for (KbEntity kb : kbMapper.selectList(new QueryWrapper<KbEntity>()
+                .select("id")
+                .isNotNull("deleted_at").lt("deleted_at", cutoff))) {
             purge("kb", kb.getId());
             removed++;
         }
-        for (KbFolderEntity f : folderMapper.selectList(new LambdaQueryWrapper<KbFolderEntity>()
-                .isNotNull(KbFolderEntity::getDeletedAt).lt(KbFolderEntity::getDeletedAt, cutoff))) {
+        for (KbFolderEntity f : folderMapper.selectList(new QueryWrapper<KbFolderEntity>()
+                .select("id")
+                .isNotNull("deleted_at").lt("deleted_at", cutoff))) {
             purge("folder", f.getId());
             removed++;
         }
         for (DocEntity d : docMapper.selectList(new LambdaQueryWrapper<DocEntity>()
+                .select(DocEntity::getId)
                 .isNotNull(DocEntity::getDeletedAt).lt(DocEntity::getDeletedAt, cutoff))) {
             purge("doc", d.getId());
             removed++;
@@ -2484,8 +2500,10 @@ public class KnowledgeService {
         requireEditableDirectory(requireKb(kbId));
         KbEntity kb = kbMapper.selectByIdForUpdate(kbId);
         if (kb == null || kb.getDeletedAt() != null) throw new NotFoundException("知识库不存在");
-        List<KbFolderEntity> folders = folderMapper.selectList(aliveFolders().eq(KbFolderEntity::getKbId, kbId));
-        List<DocEntity> docs = docMapper.selectList(aliveDocs().eq(DocEntity::getKbId, kbId));
+        List<KbFolderEntity> folders = folderMapper.selectList(new QueryWrapper<KbFolderEntity>()
+                .select("id").isNull("deleted_at").eq("kb_id", kbId));
+        List<DocEntity> docs = docMapper.selectList(
+                aliveDocs().select(DocEntity::getId, DocEntity::getFolderId, DocEntity::getArchivedAt).eq(DocEntity::getKbId, kbId));
         Map<String, String> parents = directoryParents(kb, folders, docs);
         if (request == null || !parents.containsKey(request.node()) || request.parent() == null
                 || (!request.parent().isEmpty() && !parents.containsKey(request.parent()))) {
@@ -2912,8 +2930,9 @@ public class KnowledgeService {
     private void requireNoNestedChildren(String kbId, String node) {
         KbEntity kb = requireKb(kbId);
         Map<String, String> parents = directoryParents(kb,
-                folderMapper.selectList(aliveFolders().eq(KbFolderEntity::getKbId, kbId)),
-                docMapper.selectList(aliveDocs().eq(DocEntity::getKbId, kbId)));
+                folderMapper.selectList(new QueryWrapper<KbFolderEntity>()
+                        .select("id").isNull("deleted_at").eq("kb_id", kbId)),
+                docMapper.selectList(aliveDocs().select(DocEntity::getId, DocEntity::getFolderId).eq(DocEntity::getKbId, kbId)));
         if (parents.containsValue(node)) throw new BadRequestException("请先移出子分组或子文档，再删除或归档当前节点");
     }
 
