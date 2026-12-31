@@ -3172,3 +3172,165 @@ it("桌面设置区按需展示克制健康状态行，并支持温和重载界�
     view.unmount();
   }
 });
+
+it("Workspace 在 Tauri 模式下提交后瘦身洁净行、缓存 hydrateRow LRU 并跳过新鲜/未变更领域快照写入", async () => {
+  native.mockReturnValue(true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const nowSec = Math.floor(Date.now() / 1000);
+  const putCacheCalls: unknown[] = [];
+  const recordGetCalls: string[] = [];
+  const fetchUrls: string[] = [];
+  const dataChangedEvents: unknown[] = [];
+  const onDataChanged = (e: Event) => {
+    dataChangedEvents.push((e as CustomEvent).detail);
+  };
+  window.addEventListener("wao-data-changed", onDataChanged);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    fetchUrls.push(url);
+    return new Response(JSON.stringify({ code: 0, data: [{ id: "g1" }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  const domainCache: Record<string, { payload: unknown; updatedAt: number }> = {
+    "kb-groups": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "doc-templates": { payload: [{ id: "g1" }], updatedAt: nowSec - 700 },
+    favorites: { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "note-tags": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    areas: { payload: [{ id: "g1" }], updatedAt: nowSec },
+    members: { payload: [{ id: "g1" }], updatedAt: nowSec },
+    org: { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "task-labels": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "task-templates": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "drawings:groups": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "drawings:library": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "calendar:agenda": { payload: { items: [], ranges: [] }, updatedAt: nowSec },
+    "calendar:holiday-settings": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "calendar:important-dates": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "vault:groups": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "files:list": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "images:list": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "reference-images:list": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "materials:files": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "materials:chat": { payload: [{ id: "g1" }], updatedAt: nowSec },
+    "materials:recent": { payload: [{ id: "g1" }], updatedAt: nowSec },
+  };
+  const nowDate = new Date();
+  const fromDate = new Date(nowDate.getTime() - 90 * 86400_000).toLocaleDateString("sv-SE");
+  const toDate = new Date(nowDate.getTime() + 180 * 86400_000).toLocaleDateString("sv-SE");
+  domainCache[`calendar:holidays:${fromDate}:${toDate}`] = { payload: [{ id: "g1" }], updatedAt: nowSec };
+
+  const diskRows = new Map<string, Row>();
+  remote.mockImplementation(async (cmd: string, payload?: { action?: string; args?: any }) => {
+    const action = payload?.action;
+    const args = payload?.args;
+    if (action === "open") return { profile: "p-perf", account: "a1", member: "m1", online: true };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "domain_cache_all") return domainCache;
+    if (action === "domain_cache_put") {
+      putCacheCalls.push(args.entries);
+      return null;
+    }
+    if (action === "outbox_list") return [];
+    if (action === "task_drafts") return [];
+    if (action === "preference") return null;
+    if (action === "sync/status") return { protocol: 1 };
+    if (action === "sync/bootstrap" || action === "sync/pull") {
+      return { items: [], removed: [], more: false, total: 0 };
+    }
+    if (action === "commit") {
+      for (const row of args.rows as Row[]) {
+        diskRows.set(row.key, clone(row));
+      }
+      return null;
+    }
+    if (action === "record_get") {
+      recordGetCalls.push(args.key);
+      return diskRows.has(args.key) ? clone(diskRows.get(args.key)!) : null;
+    }
+    if (action === "media_cache_stats") return { count: 0, totalBytes: 0, diskBytes: 0 };
+    if (action === "update_windows") return [];
+    return null;
+  });
+
+  const view = mount(Workspace, { attachTo: document.body });
+  try {
+    const host = view.vm as unknown as Host & {
+      hydrateRow(key: string): Promise<Row | null>;
+      sync(trigger?: string): Promise<void>;
+    };
+    await host.open({ profile: "p-perf" });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(200);
+
+    // 仅过期项 /api/doc-templates 被重新拉取；载荷未变化时不写 domain_cache_put 也不发 wao-data-changed
+    expect(fetchUrls).toEqual(["/api/doc-templates"]);
+    expect(putCacheCalls).toHaveLength(0);
+    expect(dataChangedEvents).toHaveLength(0);
+
+    // 提交洁净文档后内存行自动瘦身，且磁盘保留完整正文
+    const docRow: Row = {
+      key: "doc-lru-0",
+      deadline: 0,
+      files: [],
+      value: {
+        id: "d-0",
+        kind: "doc",
+        title: "文档 0",
+        body: "完整正文 0",
+        parent: "kb-1",
+        folder: "f1",
+        shared: false,
+        version: "1:false:f1",
+        rich: { version: 1, document: { type: "doc", content: [] }, markdown: "完整正文 0" },
+      },
+      base: {
+        id: "d-0",
+        kind: "doc",
+        title: "文档 0",
+        body: "完整正文 0",
+        parent: "kb-1",
+        folder: "f1",
+        shared: false,
+        version: "1:false:f1",
+      },
+      web: { id: "d-0", rev: 1, content: { version: 1, document: null, markdown: "完整正文 0" } },
+    };
+    await host.persist([docRow]);
+    const inMemory = host.rows.find((r) => r.key === "doc-lru-0")!;
+    expect(inMemory.bodyDeferred).toBe(true);
+    expect(inMemory.value.body).toBe("");
+    expect(diskRows.get("doc-lru-0")?.value.body).toBe("完整正文 0");
+
+    // hydrateRow LRU 上限 8：读取 0..8 共 9 条后淘汰最早的 0，再次读 0 会重新触发 record_get
+    for (let i = 1; i <= 8; i++) {
+      diskRows.set(`doc-lru-${i}`, { ...clone(docRow), key: `doc-lru-${i}`, value: { ...docRow.value, id: `d-${i}` } });
+    }
+    for (let i = 0; i <= 8; i++) {
+      const hydrated = await host.hydrateRow(`doc-lru-${i}`);
+      expect(hydrated?.value.body).toBe("完整正文 0");
+    }
+    expect(recordGetCalls).toHaveLength(9);
+    // 命中 LRU 尾部 doc-lru-8 不重复查 IPC
+    await host.hydrateRow("doc-lru-8");
+    expect(recordGetCalls).toHaveLength(9);
+    // 已被淘汰的 doc-lru-0 会再次查 IPC
+    await host.hydrateRow("doc-lru-0");
+    expect(recordGetCalls).toHaveLength(10);
+
+    // 重新提交 doc-lru-0 后使对应 LRU 缓存失效
+    await host.persist([{ ...clone(docRow), value: { ...docRow.value, body: "更新后正文" } }]);
+    const updated = await host.hydrateRow("doc-lru-0");
+    expect(updated?.value.body).toBe("更新后正文");
+    expect(recordGetCalls).toHaveLength(11);
+  } finally {
+    window.removeEventListener("wao-data-changed", onDataChanged);
+    globalThis.fetch = originalFetch;
+    vi.useRealTimers();
+    view.unmount();
+  }
+});

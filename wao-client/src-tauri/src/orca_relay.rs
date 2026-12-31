@@ -2359,10 +2359,27 @@ fn device_label() -> String {
     }
 }
 
+pub(crate) fn is_monitor_snapshot_fresh(now_ms: i64, updated_at_ms: i64) -> bool {
+    updated_at_ms > 0
+        && now_ms.saturating_sub(updated_at_ms) < (BOT_CACHE_TTL_SECS as i64) * 1000
+}
+
+pub(crate) fn should_refresh_relay_cli(
+    refreshed_from_monitor: bool,
+    allow_cli_refresh: bool,
+    skip_cli: bool,
+    idle_secs: i32,
+) -> bool {
+    !refreshed_from_monitor && allow_cli_refresh && !skip_cli && idle_secs != -1
+}
+
 fn refresh_cache_from_monitor(app: &tauri::AppHandle, cache: &mut LocalBotCache) -> bool {
     let Some(snap) = orca_monitor::cached_relay_snapshot(app) else {
         return false;
     };
+    if !is_monitor_snapshot_fresh(orca_monitor::now_millis(), snap.updated_at) {
+        return false;
+    }
     cache.installed = snap.installed;
     cache.running = snap.running;
     cache.bots = sanitize_bots_for_heartbeat(
@@ -3143,13 +3160,15 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
                     last_ae_sync = Some(Instant::now());
                     match auto_evolve_relay::request_current_auto_evolve(&client, HOST) {
                         Ok(active_run) => {
-                            let _ = match auto_evolve_state.lock() {
+                            let changed = match auto_evolve_state.lock() {
                                 Ok(mut guard) => guard.sync_from_current_run(active_run.as_ref()),
                                 Err(poisoned) => poisoned
                                     .into_inner()
                                     .sync_from_current_run(active_run.as_ref()),
                             };
-                            super::refresh_tray_menu(&app);
+                            if changed {
+                                super::refresh_tray_menu(&app);
+                            }
                         }
                         Err(err) => {
                             eprintln!("[auto-evolve-relay] sync_current_degrade reason={err}");
@@ -3157,18 +3176,25 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
                     }
                 }
                 let idle = orca_monitor::desktop_idle_seconds();
-                let cache_age = cache.fetched_at.map(|t| t.elapsed().as_secs());
                 let skip_cli = woken_fast && cache.fetched_at.is_some() && cache.running;
-                if !has_pending && !skip_cli {
-                    let _ = refresh_cache_from_monitor(&app, &mut cache);
-                }
+                let refreshed_from_monitor = if !has_pending && !skip_cli {
+                    refresh_cache_from_monitor(&app, &mut cache)
+                } else {
+                    false
+                };
+                let cache_age = cache.fetched_at.map(|t| t.elapsed().as_secs());
                 let decision = decide_heartbeat_poll(
                     idle,
                     has_pending,
                     cache.fetched_at.is_some(),
                     cache_age,
                 );
-                if decision.allow_cli_refresh && !skip_cli {
+                if should_refresh_relay_cli(
+                    refreshed_from_monitor,
+                    decision.allow_cli_refresh,
+                    skip_cli,
+                    idle,
+                ) {
                     refresh_cache_from_cli(&home, &mut cache);
                 }
                 woken_fast = false;
@@ -5497,5 +5523,25 @@ mod tests {
         for _ in 0..100 {
             assert!(backoff.next_delay() <= Duration::from_secs(30));
         }
+    }
+
+    #[test]
+    fn monitor_snapshot_freshness_suppresses_redundant_cli_refresh() {
+        let now_ms = 1_767_149_400_000i64;
+        assert!(!is_monitor_snapshot_fresh(now_ms, 0));
+        assert!(is_monitor_snapshot_fresh(
+            now_ms,
+            now_ms - ((BOT_CACHE_TTL_SECS as i64 - 1) * 1000)
+        ));
+        assert!(!is_monitor_snapshot_fresh(
+            now_ms,
+            now_ms - ((BOT_CACHE_TTL_SECS as i64 + 1) * 1000)
+        ));
+
+        assert!(!should_refresh_relay_cli(true, true, false, 10));
+        assert!(!should_refresh_relay_cli(false, false, false, 10));
+        assert!(!should_refresh_relay_cli(false, true, true, 10));
+        assert!(!should_refresh_relay_cli(false, true, false, -1));
+        assert!(should_refresh_relay_cli(false, true, false, 10));
     }
 }

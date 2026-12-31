@@ -14,6 +14,7 @@ import type { LocalStore } from "./localStore";
 import type {
   AxiosInstance,
   AxiosAdapter,
+  AxiosResponse,
   InternalAxiosRequestConfig,
 } from "../../../wao-web/node_modules/axios";
 
@@ -47,6 +48,9 @@ export type Host = {
   preference(key: string, value?: string): Promise<string | null>;
   hasUnsaved?(key: string): boolean;
   persist(rows: Row[]): Promise<void>;
+  hydrateRow?(key: string): Promise<Row | null>;
+  replaceHydratedRow?(row: Row): void;
+  readSearchDocs?(): Promise<Data[] | null>;
   offline: boolean;
   sync(): Promise<void>;
   localFirst?: boolean;
@@ -633,7 +637,7 @@ export function webRow(
     };
   }
   if (v.kind === "doc" || v.kind === "note") {
-    if (catalogOnly && v.kind === "doc") {
+    if ((catalogOnly || row.bodyDeferred) && v.kind === "doc") {
       const {
         blocks: _ignoredBlocks,
         content: _ignoredContent,
@@ -652,6 +656,29 @@ export function webRow(
         detailLoaded: false,
         kbId: v.parent,
         folderId: v.folder || "f-" + v.parent,
+        rev: raw.rev || Number(v.version?.split(":")[0]) || 1,
+      };
+    }
+    if (row.bodyDeferred && v.kind === "note") {
+      const {
+        blocks: _ignoredBlocks,
+        content: _ignoredContent,
+        ...deferredNoteCommon
+      } = common as Data;
+      return {
+        links: [],
+        backlinks: [],
+        tags: [],
+        created: updated,
+        updated,
+        ...deferredNoteCommon,
+        author: raw.author || owner,
+        blocks: [],
+        content: { version: 1, document: null, markdown: body },
+        bodyLoaded: false,
+        detailLoaded: false,
+        kbId: "kb-notes",
+        folderId: v.folder || "kb-notes-f",
         rev: raw.rev || Number(v.version?.split(":")[0]) || 1,
       };
     }
@@ -717,15 +744,22 @@ export function webRow(
       name: title,
       goal: body,
     };
-  return {
+  const drawingBase = {
     revision: 1,
     updatedAt: updated,
     createdAt: updated,
     ...common,
     engine: normalizeDrawingEngine(raw.engine ?? v.engine, body),
-    sceneJson: body,
     kbId: v.parent,
     ...(row.syncedFromRevision != null ? { syncedFromRevision: row.syncedFromRevision } : {}),
+  };
+  if (catalogOnly || row.bodyDeferred) {
+    const { sceneJson: _ignoredSceneJson, ...catalogDrawing } = drawingBase as Data;
+    return catalogDrawing;
+  }
+  return {
+    ...drawingBase,
+    sceneJson: body,
   };
 }
 
@@ -813,10 +847,12 @@ function offlineFallback(host: Host, path: string, queryString = ""): Data | und
     );
   }
   if (path === "/api/docs/archived") {
-    const kbId = new URLSearchParams(queryString).get("kbId") || "";
+    const params = new URLSearchParams(queryString);
+    const kbId = params.get("kbId") || "";
+    const catalogOnly = params.get("catalog") === "true";
     return host.rows
       .filter((r) => visible(r) && r.value.kind === "doc" && r.value.parent === kbId && r.web?.archived)
-      .map((r) => webRow(r, host.rows, user.id));
+      .map((r) => webRow(r, host.rows, user.id, catalogOnly));
   }
   if (path === "/api/calendar/agenda") {
     return host.domainStore?.readRoute(path, queryString, { offline: true }) ?? [];
@@ -853,6 +889,7 @@ export function readLocal(host: Host, path: string, queryString = "") {
     (r) => visible(r) && kinds[domain].includes(r.value.kind),
   );
   const isDocsCatalog = domain === "docs" && id === "catalog";
+  const isDrawingsList = domain === "drawings" && !id;
   if (id && !isDocsCatalog) {
     const resolvedId = resolveAliasId(host, id) || id;
     const found = rows.find((r) => r.value.id === resolvedId);
@@ -866,8 +903,29 @@ export function readLocal(host: Host, path: string, queryString = "") {
       : domain === "drawings"
         ? rows.filter((r) => !r.web?.trashed)
         : rows;
-  const result = activeRows.map((r) => webRow(r, host.rows, user.id, isDocsCatalog));
-  if (domain === "kbs")
+  if (domain === "kbs" && !id) {
+    const rowsByKb = new Map<string, Row[]>();
+    const noteIds: string[] = [];
+    for (const r of host.rows) {
+      if (!visible(r)) continue;
+      if (r.value.kind === "note") {
+        noteIds.push(r.value.id);
+        continue;
+      }
+      if (
+        (r.value.kind === "doc" && !r.web?.archived) ||
+        (r.value.kind === "drawing" && !r.web?.trashed)
+      ) {
+        const parent = r.value.parent;
+        if (!parent) continue;
+        const bucket = rowsByKb.get(parent);
+        if (bucket) bucket.push(r);
+        else rowsByKb.set(parent, [r]);
+      }
+    }
+    const result = activeRows.map((r) =>
+      webRow(r, rowsByKb.get(r.value.id) || [], user.id, false),
+    );
     result.push({
       id: "kb-notes",
       notes: true,
@@ -883,12 +941,15 @@ export function readLocal(host: Host, path: string, queryString = "") {
         {
           id: "kb-notes-f",
           name: "小记",
-          docs: host.rows
-            .filter((r) => visible(r) && r.value.kind === "note")
-            .map((r) => r.value.id),
+          docs: noteIds,
         },
       ],
     });
+    return result;
+  }
+  const result = activeRows.map((r) =>
+    webRow(r, host.rows, user.id, isDocsCatalog || isDrawingsList),
+  );
   return result;
 }
 
@@ -1889,11 +1950,44 @@ export async function prepareDesktopUpload(config: InternalAxiosRequestConfig) {
 const ALWAYS_ONLINE_RE =
   /^\/api\/(?:conversations|orca|ai|lookup|assistant|tianren|share|client|updates|agy-quota|presence)\b|^\/api\/materials\/shares\b|^\/api\/docs\/[^/]+\/public-shares\b|^\/api\/docs\/notes\/(?:ai-|polish-|visual-recap|originals)|^\/api\/drawings\/(?:photo-jobs|layout-jobs)|^\/api\/tasks\/[^/]+\/nl|^\/api\/calendar\/important-dates\/date-conversion$/;
 
+function readHeaderString(headers: unknown, headerName: string): string {
+  if (!headers || typeof headers !== "object") return "";
+  const lower = headerName.toLowerCase();
+  const getter = (headers as { get?: (name: string) => unknown }).get;
+  if (typeof getter === "function") {
+    const val = getter.call(headers, headerName);
+    if (typeof val === "string") return val;
+  }
+  for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+    if (k.toLowerCase() === lower && typeof v === "string") return v;
+  }
+  return "";
+}
+
+function cloneResponseData<T>(value: T): T {
+  if (value === null || typeof value !== "object") return value;
+  try {
+    return structuredClone(value);
+  } catch {
+    return clone(value);
+  }
+}
+
 export function installTransport(
   http: AxiosInstance,
   host: Host,
   network: AxiosAdapter,
 ) {
+  const inFlightOnlineGets = new Map<
+    string,
+    Promise<{
+      data: unknown;
+      status: number;
+      statusText: string;
+      headers: AxiosResponse["headers"];
+    }>
+  >();
+
   http.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
     const path = (config.url || "").split("?")[0],
       method = (config.method || "get").toLowerCase(),
@@ -1942,12 +2036,162 @@ export function installTransport(
     };
 
     const sendOnline = async () => {
-      await connectIfNeeded();
-      await prepareDesktopUpload(config);
+      const canDedup =
+        method === "get" &&
+        !config.signal &&
+        !hasBypassLocalCacheHeader(config.headers) &&
+        (!config.responseType || config.responseType === "json");
+      const dedupKey = canDedup
+        ? `${session.accountId}:${session.member.id}:${path}?${queryString}:${readHeaderString(config.headers, "If-None-Match")}`
+        : "";
+      if (canDedup) {
+        const pending = inFlightOnlineGets.get(dedupKey);
+        if (pending) {
+          const shared = await pending;
+          checkAccount();
+          return {
+            ...shared,
+            data: cloneResponseData(shared.data),
+            config,
+          };
+        }
+      }
+      const execute = async () => {
+        await connectIfNeeded();
+        await prepareDesktopUpload(config);
+        checkAccount();
+        const result = await network(config);
+        checkAccount();
+        return result;
+      };
+      if (!canDedup) {
+        return execute();
+      }
+      const promise = execute().then((result) => ({
+        data: result.data,
+        status: result.status,
+        statusText: result.statusText,
+        headers: result.headers,
+      }));
+      inFlightOnlineGets.set(dedupKey, promise);
+      try {
+        const shared = await promise;
+        checkAccount();
+        return {
+          ...shared,
+          data: cloneResponseData(shared.data),
+          config,
+        };
+      } finally {
+        if (inFlightOnlineGets.get(dedupKey) === promise) {
+          inFlightOnlineGets.delete(dedupKey);
+        }
+      }
+    };
+
+    const findVisibleByRoute = (routePath: string): { row: Row; rawId: string; resolvedId: string } | undefined => {
+      const [, , domain, id, extra] = routePath.split("/");
+      if (!id || extra || (domain !== "docs" && domain !== "drawings")) return undefined;
+      if (domain === "docs" && (id === "catalog" || id === "archived" || id === "note-tags")) {
+        return undefined;
+      }
+      if (domain === "drawings" && (id === "groups" || id === "library" || id === "order")) {
+        return undefined;
+      }
+      const rawId = decodeURIComponent(id);
+      const resolvedId = resolveAliasId(host, rawId) || rawId;
+      const row = host.rows.find(
+        (r) =>
+          visible(r) &&
+          kinds[domain].includes(r.value.kind) &&
+          r.value.id === resolvedId,
+      );
+      return row ? { row, rawId, resolvedId } : undefined;
+    };
+
+    const readHydratedSingle = async (routePath: string): Promise<Data | undefined> => {
+      const match = findVisibleByRoute(routePath);
+      if (!match || !match.row.bodyDeferred || !host.hydrateRow) return undefined;
+      const full = await host.hydrateRow(match.row.key);
       checkAccount();
-      const result = await network(config);
+      if (!full) return undefined;
+      const built = webRow(full, host.rows, session.member.id, false);
+      return match.resolvedId !== match.rawId ? { ...built, id: match.rawId } : built;
+    };
+
+    const readHydratedDocsSearch = async (): Promise<Data[] | undefined> => {
+      if (!host.readSearchDocs) return undefined;
+      const hasDeferredDoc = host.rows.some(
+        (r) =>
+          visible(r) &&
+          (r.value.kind === "doc" || r.value.kind === "note") &&
+          !r.web?.archived &&
+          r.bodyDeferred,
+      );
+      if (!hasDeferredDoc) return undefined;
+      const baseDocs = await host.readSearchDocs();
       checkAccount();
-      return result;
+      if (!baseDocs) return undefined;
+      const byId = new Map<string, Data>();
+      for (const doc of baseDocs) {
+        if (doc && typeof doc.id === "string") {
+          byId.set(doc.id, doc);
+        }
+      }
+      for (const r of host.rows) {
+        if (r.value.kind !== "doc" && r.value.kind !== "note") continue;
+        if (r.deleted || r.purge || (r.deadline && r.deadline <= seconds()) || r.web?.archived) {
+          byId.delete(r.value.id);
+          continue;
+        }
+        if (!r.bodyDeferred || r.dirty) {
+          byId.set(r.value.id, webRow(r, host.rows, session.member.id, false));
+        }
+      }
+      return [...byId.values()];
+    };
+
+    const hydrateTargetForWrite = async (routeMethod: string, routePath: string) => {
+      if (!host.hydrateRow) return;
+      const [, , domain, id, extra] = routePath.split("/");
+      let targetDomain: "docs" | "drawings" | undefined;
+      let rawId: string | undefined;
+      if (domain === "docs" && id && !extra && routeMethod === "patch") {
+        targetDomain = "docs";
+        rawId = decodeURIComponent(id);
+      } else if (domain === "docs" && id === "notes" && extra && routeMethod === "put") {
+        targetDomain = "docs";
+        rawId = decodeURIComponent(extra);
+      } else if (
+        domain === "drawings" &&
+        id &&
+        id !== "order" &&
+        id !== "groups" &&
+        id !== "library" &&
+        ((!extra && (routeMethod === "put" || routeMethod === "patch")) ||
+          (extra === "copy" && routeMethod === "post"))
+      ) {
+        targetDomain = "drawings";
+        rawId = decodeURIComponent(id);
+      }
+      if (!targetDomain || !rawId) return;
+      const resolvedId = resolveAliasId(host, rawId) || rawId;
+      const targetRow = host.rows.find(
+        (r) =>
+          visible(r) &&
+          kinds[targetDomain!].includes(r.value.kind) &&
+          r.value.id === resolvedId,
+      );
+      if (!targetRow?.bodyDeferred) return;
+      const full = await host.hydrateRow(targetRow.key);
+      checkAccount();
+      if (!full) return;
+      if (host.replaceHydratedRow) {
+        host.replaceHydratedRow(full);
+      } else {
+        const idx = host.rows.findIndex((r) => r.key === full.key);
+        if (idx >= 0) host.rows[idx] = full;
+      }
     };
 
     // ---- 本地优先模式（7 大模块全本地读写 + 按需静默连网） ----
@@ -2038,20 +2282,10 @@ export function installTransport(
 
       // 5. GET：本地优先命中，未命中、外部日历或显式绕过缓存时回源一次并写入本地缓存
       if (method === "get") {
-        const saved = readLocal(host, path, queryString);
         const bypassLocalCache = hasBypassLocalCacheHeader(config.headers);
         const isExternalFeedRead =
           path === "/api/calendar/agenda/feeds" ||
           /^\/api\/calendar\/agenda\/feeds\/[^/]+$/.test(path);
-        const allowEmptyCollection =
-          Array.isArray(saved) &&
-          saved.length === 0 &&
-          host.rows.length === 0 &&
-          !host.offline &&
-          navigator.onLine &&
-          (host.online || host.canConnect) &&
-          /^\/api\/(docs|kbs|tasks|projects|drawings)/.test(path);
-
         const drawingGetMatch = /^\/api\/drawings\/([^/]+)$/.exec(path);
         const drawingGetRawId =
           drawingGetMatch &&
@@ -2065,6 +2299,26 @@ export function installTransport(
           : undefined;
         const isUnsyncedLocalDrawing =
           Boolean(drawingGetResolvedId && drawingGetResolvedId.startsWith("local-"));
+
+        if (!isExternalFeedRead && (!bypassLocalCache || isUnsyncedLocalDrawing)) {
+          if (path === "/api/docs") {
+            const searchDocs = await readHydratedDocsSearch();
+            if (searchDocs !== undefined) return ok(searchDocs);
+          } else {
+            const hydratedSingle = await readHydratedSingle(path);
+            if (hydratedSingle !== undefined) return ok(hydratedSingle);
+          }
+        }
+
+        const saved = readLocal(host, path, queryString);
+        const allowEmptyCollection =
+          Array.isArray(saved) &&
+          saved.length === 0 &&
+          host.rows.length === 0 &&
+          !host.offline &&
+          navigator.onLine &&
+          (host.online || host.canConnect) &&
+          /^\/api\/(docs|kbs|tasks|projects|drawings)/.test(path);
 
         if (
           saved !== undefined &&
@@ -2184,6 +2438,7 @@ export function installTransport(
       }
 
       try {
+        await hydrateTargetForWrite(method, path);
         const localResult = await writeLocal(
           host,
           method,
@@ -2353,8 +2608,17 @@ export function installTransport(
         return ok(saved);
       }
     }
-    if (method !== "get")
+    if (method !== "get") {
+      await hydrateTargetForWrite(method, path);
       return ok(await writeLocal(host, method, path, body(), queryString));
+    }
+    if (path === "/api/docs") {
+      const searchDocs = await readHydratedDocsSearch();
+      if (searchDocs !== undefined) return ok(searchDocs);
+    } else {
+      const hydratedSingle = await readHydratedSingle(path);
+      if (hydratedSingle !== undefined) return ok(hydratedSingle);
+    }
     const saved = local();
     if (saved === undefined) throw Error("当前离线，此功能需要联网");
     return ok(saved);

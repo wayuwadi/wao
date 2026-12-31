@@ -88,6 +88,7 @@ import WaoButton from "../../../wao-web/src/components/ui/WaoButton.vue";
 import {
   acknowledge,
   cascadeAliasesInRows,
+  dehydrateCleanRow,
   DRAWIO_SERVER_DROP_BLOCKED,
   taskEnvelope,
   taskSaved,
@@ -654,8 +655,53 @@ watch(
 function fail(e: unknown) {
   error.value = String(e);
 }
+const MAX_HYDRATED_CACHE = 8;
+const hydratedRowCache = new Map<string, Row>();
+
+function touchHydratedCache(key: string, row: Row) {
+  if (hydratedRowCache.has(key)) hydratedRowCache.delete(key);
+  hydratedRowCache.set(key, row);
+  while (hydratedRowCache.size > MAX_HYDRATED_CACHE) {
+    const oldestKey = hydratedRowCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    hydratedRowCache.delete(oldestKey);
+  }
+}
+
+async function hydrateRow(key: string): Promise<Row | null> {
+  if (!key || !session.value || !isTauri()) return null;
+  const cached = hydratedRowCache.get(key);
+  if (cached) {
+    touchHydratedCache(key, cached);
+    return clone(cached);
+  }
+  const run = generation;
+  const full = await call<Row | null>("record_get", { key });
+  if (run !== generation || !full || typeof full !== "object") return null;
+  touchHydratedCache(key, full);
+  return clone(full);
+}
+
+function replaceHydratedRow(row: Row) {
+  const idx = rows.value.findIndex((r) => r.key === row.key);
+  if (idx < 0) return;
+  touchHydratedCache(row.key, clone(row));
+  const next = rows.value.slice();
+  next[idx] = row;
+  rows.value = next;
+}
+
+async function readSearchDocs(): Promise<Record<string, unknown>[] | null> {
+  if (!session.value || !isTauri()) return null;
+  const run = generation;
+  const docs = await call<Record<string, unknown>[]>("search_docs_snapshot");
+  if (run !== generation || !Array.isArray(docs)) return null;
+  return docs;
+}
+
 function store(batch: Row[]) {
   if (!batch.length) return writes;
+  const run = generation;
   const snapshots = clone(batch);
   const byKey = new Map(batch.map((r) => [r.key, r]));
   rows.value = [
@@ -666,8 +712,27 @@ function store(batch: Row[]) {
   writes = writes.then(async () => {
     try {
       await call("commit", { rows: snapshots });
-      for (const row of snapshots) unsaved.delete(row.key);
+      for (const row of snapshots) {
+        unsaved.delete(row.key);
+        hydratedRowCache.delete(row.key);
+      }
       if (!unsaved.size) failure.value = "";
+      if (isTauri() && run === generation) {
+        const replacements = new Map<string, Row>();
+        for (const snap of snapshots) {
+          if (snap.purge || snap.deadline < 0 || unsaved.has(snap.key)) continue;
+          const originalRef = byKey.get(snap.key);
+          const current = rows.value.find((r) => r.key === snap.key);
+          if (!current || current !== originalRef) continue;
+          const slim = dehydrateCleanRow(current);
+          if (slim !== current) {
+            replacements.set(snap.key, slim);
+          }
+        }
+        if (replacements.size) {
+          rows.value = rows.value.map((r) => replacements.get(r.key) ?? r);
+        }
+      }
     } catch (e) {
       for (const row of snapshots) unsaved.set(row.key, row);
       failure.value = "保存失败，输入仍在窗口中 · " + String(e);
@@ -926,6 +991,7 @@ async function open(args: object) {
     void refreshScreenshotPermissions();
     offline.value = localFirst.value ? !navigator.onLine : !s.online;
     rows.value = [];
+    hydratedRowCache.clear();
     preview.value = [];
     backups.value = [];
     recovery.value = "";
@@ -1020,6 +1086,8 @@ async function lock() {
   taskCopies = new Map();
   drawingGroups = undefined;
   domainStore.reset();
+  hydratedRowCache.clear();
+  clearNotifyWorkspace();
   connectBlockedUntil = 0;
   mediaCacheStats.value = { count: 0, totalBytes: 0, diskBytes: 0 };
   rows.value = [];
@@ -1176,36 +1244,49 @@ async function sendDirectToServer(req: {
   return { status: response.status, data };
 }
 
-async function refreshDomainSnapshots(check: () => void) {
-  if (!isTauri()) return;
+const DOMAIN_SNAPSHOT_OPEN_TTL_SECS = 600;
+
+async function refreshDomainSnapshots(
+  check: () => void,
+  options: { forceAll?: boolean } = {},
+): Promise<number> {
+  if (!isTauri()) return 0;
+  const nowSec = seconds();
   const nowDate = new Date();
   const fromDate = new Date(nowDate.getTime() - 90 * 86400_000).toLocaleDateString("sv-SE");
   const toDate = new Date(nowDate.getTime() + 180 * 86400_000).toLocaleDateString("sv-SE");
-  const endpoints: Array<{ path: string; query?: string }> = [
-    { path: "/api/kb-groups" },
-    { path: "/api/doc-templates" },
-    { path: "/api/favorites" },
-    { path: "/api/docs/note-tags" },
-    { path: "/api/areas" },
-    { path: "/api/members" },
-    { path: "/api/org" },
-    { path: "/api/task-labels" },
-    { path: "/api/task-templates" },
-    { path: "/api/drawings/groups" },
-    { path: "/api/drawings/library" },
-    { path: "/api/calendar/agenda", query: `from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}` },
-    { path: "/api/calendar/holidays", query: `from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}` },
-    { path: "/api/calendar/holidays/settings" },
-    { path: "/api/calendar/important-dates", query: `from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}` },
-    { path: "/api/vault" },
-    { path: "/api/files" },
-    { path: "/api/images" },
-    { path: "/api/reference-images" },
-    { path: "/api/materials/files" },
-    { path: "/api/materials/chat" },
-    { path: "/api/materials/recent" },
+  const rangeQuery = `from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}`;
+  const endpoints: Array<{ path: string; query?: string; cacheKey: string }> = [
+    { path: "/api/kb-groups", cacheKey: "kb-groups" },
+    { path: "/api/doc-templates", cacheKey: "doc-templates" },
+    { path: "/api/favorites", cacheKey: "favorites" },
+    { path: "/api/docs/note-tags", cacheKey: "note-tags" },
+    { path: "/api/areas", cacheKey: "areas" },
+    { path: "/api/members", cacheKey: "members" },
+    { path: "/api/org", cacheKey: "org" },
+    { path: "/api/task-labels", cacheKey: "task-labels" },
+    { path: "/api/task-templates", cacheKey: "task-templates" },
+    { path: "/api/drawings/groups", cacheKey: "drawings:groups" },
+    { path: "/api/drawings/library", cacheKey: "drawings:library" },
+    { path: "/api/calendar/agenda", query: rangeQuery, cacheKey: "calendar:agenda" },
+    { path: "/api/calendar/holidays", query: rangeQuery, cacheKey: `calendar:holidays:${fromDate}:${toDate}` },
+    { path: "/api/calendar/holidays/settings", cacheKey: "calendar:holiday-settings" },
+    { path: "/api/calendar/important-dates", query: rangeQuery, cacheKey: "calendar:important-dates" },
+    { path: "/api/vault", cacheKey: "vault:groups" },
+    { path: "/api/files", cacheKey: "files:list" },
+    { path: "/api/images", cacheKey: "images:list" },
+    { path: "/api/reference-images", cacheKey: "reference-images:list" },
+    { path: "/api/materials/files", cacheKey: "materials:files" },
+    { path: "/api/materials/chat", cacheKey: "materials:chat" },
+    { path: "/api/materials/recent", cacheKey: "materials:recent" },
   ];
-  const queue = [...endpoints];
+  const queue = endpoints.filter((target) => {
+    if (options.forceAll) return true;
+    const updatedAt = domainStore.getUpdatedAt(target.cacheKey);
+    return updatedAt === undefined || nowSec - updatedAt >= DOMAIN_SNAPSHOT_OPEN_TTL_SECS;
+  });
+  if (!queue.length) return 0;
+  const pendingEntries: Array<{ key: string; payload: unknown; updatedAt: number }> = [];
   const worker = async () => {
     while (queue.length) {
       check();
@@ -1216,17 +1297,58 @@ async function refreshDomainSnapshots(check: () => void) {
         const res = await fetch(url);
         if (!res.ok) continue;
         const envelope = await res.json().catch(() => null);
-        if (envelope?.code === 0) {
-          check();
-          if (target.path === "/api/drawings/groups") cacheDrawingGroups(envelope.data);
-          await domainStore.syncCacheFromResponse("get", target.path, query, undefined, envelope.data);
+        if (envelope?.code !== 0) continue;
+        check();
+        const responseData = envelope.data;
+        if (target.path === "/api/drawings/groups") {
+          const prev = domainStore.get("drawings:groups");
+          if (JSON.stringify(prev ?? null) !== JSON.stringify(responseData ?? null)) {
+            cacheDrawingGroups(responseData);
+          }
         }
+        if (
+          (target.path === "/api/files" || target.path === "/api/images") &&
+          !Array.isArray(responseData)
+        ) {
+          continue;
+        }
+        if (target.path === "/api/calendar/agenda") {
+          if (!Array.isArray(responseData)) continue;
+          const existing =
+            domainStore.get<{ items: Array<{ entry: { start: string; end: string } }>; ranges?: Array<{ from: string; to: string }> }>("calendar:agenda") ||
+            { items: [], ranges: [] };
+          const kept = existing.items.filter(
+            (item) => item.entry.end.slice(0, 10) < fromDate || item.entry.start.slice(0, 10) > toDate,
+          );
+          const mergedRanges = [
+            ...(existing.ranges || []).filter((r) => !(r.from === fromDate && r.to === toDate)),
+            { from: fromDate, to: toDate },
+          ];
+          pendingEntries.push({
+            key: target.cacheKey,
+            payload: {
+              ...existing,
+              items: [...kept, ...responseData],
+              ranges: mergedRanges,
+            },
+            updatedAt: nowSec,
+          });
+          continue;
+        }
+        pendingEntries.push({
+          key: target.cacheKey,
+          payload: responseData,
+          updatedAt: nowSec,
+        });
       } catch {
         /* 单个扩展接口失败不中断整体同步 */
       }
     }
   };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  await Promise.all([worker(), worker()]);
+  check();
+  if (!pendingEntries.length) return 0;
+  return domainStore.setManyIfChanged(pendingEntries);
 }
 
 async function retryOutboxItem(id: string) {
@@ -1787,8 +1909,12 @@ async function sync(trigger: SyncTrigger = "write") {
 
     if (trigger === "manual" || trigger === "open" || replayedCount > 0) {
       message.value = "刷新本地快照";
-      await refreshDomainSnapshots(check);
-      notifyWorkspace(["kb", "doc", "note", "project", "task", "drawing"]);
+      const domainChanged = await refreshDomainSnapshots(check, {
+        forceAll: trigger === "manual",
+      });
+      if (domainChanged > 0 || replayedCount > 0) {
+        notifyWorkspace(["kb", "doc", "note", "project", "task", "drawing"]);
+      }
     }
     lastSyncAt = seconds();
     nowTick.value = lastSyncAt;
@@ -1819,8 +1945,28 @@ async function sync(trigger: SyncTrigger = "write") {
     }
   }
 }
+const NOTIFY_COALESCE_MS = 120;
+const pendingNotifyKinds = new Set<Kind>();
+let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearNotifyWorkspace() {
+  if (notifyTimer !== undefined) {
+    clearTimeout(notifyTimer);
+    notifyTimer = undefined;
+  }
+  pendingNotifyKinds.clear();
+}
+
 function notifyWorkspace(kinds: Kind[]) {
-  window.dispatchEvent(new CustomEvent("wao-data-changed", { detail: kinds }));
+  for (const kind of kinds) pendingNotifyKinds.add(kind);
+  if (notifyTimer !== undefined) return;
+  notifyTimer = setTimeout(() => {
+    notifyTimer = undefined;
+    if (!pendingNotifyKinds.size) return;
+    const batch = [...pendingNotifyKinds];
+    pendingNotifyKinds.clear();
+    window.dispatchEvent(new CustomEvent("wao-data-changed", { detail: batch }));
+  }, NOTIFY_COALESCE_MS);
 }
 function notifyIdAliases(aliases: {
   docs?: Record<string, string>;
@@ -2999,6 +3145,7 @@ onBeforeUnmount(() => {
     if (window.waoWeReadReader === wereadReaderBridge) delete window.waoWeReadReader;
   }
   clearAutoSyncTimer();
+  clearNotifyWorkspace();
   stopShortcutRecord();
   releaseQuickNote()
   if (answer) finishDecision(false);
@@ -3309,9 +3456,12 @@ onMounted(() => {
   const runIdleCheck = async () => {
     if (awaitingLookupPermission.value) void refreshScreenshotPermissions();
     today.value = new Date().toLocaleDateString("sv-SE");
-    nowTick.value = seconds();
+    if (settings.value || Object.keys(assetFailures.value).length > 0) {
+      nowTick.value = seconds();
+    }
     if (!session.value || session.value.profile === "local" || syncing.value || busy.value || failure.value) return;
     if (!navigator.onLine) return;
+    if (document.hidden && !hasSyncablePending()) return;
     if (
       hasSyncablePending() ||
       !lastSyncAt ||
@@ -3328,16 +3478,18 @@ onMounted(() => {
     if (settings.value) void probeCloud().catch(fail);
   }, 15000);
   const tLease = setInterval(() => {
+    const nowSec = seconds();
+    if (!rows.value.some((r) => r.deadline && r.deadline <= nowSec)) return;
     const expired = rows.value.filter(
-      (r) => r.deadline && r.deadline <= seconds(),
+      (r) => r.deadline && r.deadline <= nowSec,
     );
     if (expired.length) {
       rows.value = rows.value.filter(
-        (r) => !r.deadline || r.deadline > seconds(),
+        (r) => !r.deadline || r.deadline > nowSec,
       );
       notifyWorkspace(expired.map((r) => r.value.kind));
     }
-  }, 1000);
+  }, 30_000);
   cleanups.push(
     () => window.removeEventListener("offline", onOffline),
     () => window.removeEventListener("online", onOnline),
@@ -3579,6 +3731,9 @@ defineExpose({
   account,
   rows,
   persist,
+  hydrateRow,
+  replaceHydratedRow,
+  readSearchDocs,
   last,
   status,
   details,

@@ -6,7 +6,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Condvar, Mutex, RwLock,
     },
     thread,
@@ -21,20 +21,257 @@ use super::orca_bridge::{
 use super::Result;
 
 const BOT_LIST_TTL: Duration = Duration::from_secs(300);
-const UNREACHABLE_BOT_LIST_TTL: Duration = Duration::from_secs(30);
+const UNREACHABLE_BOT_LIST_TTL: Duration = Duration::from_secs(300);
 const PAUSED_BOT_INTERVAL: Duration = Duration::from_secs(300);
-const WORKTREE_INTERVAL: Duration = Duration::from_secs(30);
-const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(15);
-const FAST_ACTIVE_INTERVAL: Duration = Duration::from_secs(10);
-const FAST_BACKGROUND_INTERVAL: Duration = Duration::from_secs(15);
-const FAST_IDLE_INTERVAL: Duration = Duration::from_secs(60);
+const WORKTREE_INTERVAL: Duration = Duration::from_secs(90);
+const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(45);
+const FAST_ACTIVE_INTERVAL: Duration = Duration::from_secs(45);
+const FAST_UNFOCUSED_INTERVAL: Duration = Duration::from_secs(180);
+const REMOTE_ACTIVE_INTERVAL: Duration = Duration::from_secs(180);
+const FOCUS_REFRESH_MIN_AGE: Duration = Duration::from_secs(20);
 const IDLE_THRESHOLD_SECS: i32 = 120;
 const TRIGGER_CACHE_FRESH: Duration = Duration::from_secs(5);
 const TRIGGER_WAIT_BUDGET: Duration = Duration::from_millis(1500);
 const TRIGGER_COLD_WAIT_BUDGET: Duration = Duration::from_millis(2500);
-pub(super) const CLI_TIMEOUT: Duration = Duration::from_secs(8);
-pub(super) const MAX_CONCURRENT_ITEM_LISTS: usize = 6;
+pub(super) const CLI_TIMEOUT: Duration = Duration::from_secs(6);
+pub(super) const REMOTE_CLI_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const MAX_CONCURRENT_ITEM_LISTS: usize = 3;
+pub(crate) const REMOTE_ENV_BACKOFF_SECS: &[u64] = &[60, 120, 300, 600];
 const MAX_SEEN_KEYS: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MonitorActivityState {
+    pub(crate) window_visible: bool,
+    pub(crate) window_minimized: bool,
+    pub(crate) window_focused: bool,
+    pub(crate) picker_visible: bool,
+    pub(crate) desktop_idle_secs: i32,
+    pub(crate) has_needs_you: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PollSchedule {
+    pub(crate) fast_interval: Option<Duration>,
+    pub(crate) include_remote_envs: bool,
+    pub(crate) include_worktrees: bool,
+    pub(crate) loop_sleep: Duration,
+}
+
+pub(crate) fn decide_monitor_schedule(activity: MonitorActivityState) -> PollSchedule {
+    if activity.desktop_idle_secs == -1 {
+        return PollSchedule {
+            fast_interval: None,
+            include_remote_envs: false,
+            include_worktrees: false,
+            loop_sleep: Duration::from_secs(15),
+        };
+    }
+    if (!activity.window_visible || activity.window_minimized) && !activity.picker_visible {
+        return PollSchedule {
+            fast_interval: None,
+            include_remote_envs: false,
+            include_worktrees: false,
+            loop_sleep: Duration::from_secs(30),
+        };
+    }
+    if activity.desktop_idle_secs >= IDLE_THRESHOLD_SECS && !activity.picker_visible {
+        return PollSchedule {
+            fast_interval: None,
+            include_remote_envs: false,
+            include_worktrees: false,
+            loop_sleep: Duration::from_secs(30),
+        };
+    }
+    if !activity.window_focused && !activity.picker_visible {
+        return PollSchedule {
+            fast_interval: Some(FAST_UNFOCUSED_INTERVAL),
+            include_remote_envs: false,
+            include_worktrees: false,
+            loop_sleep: Duration::from_secs(15),
+        };
+    }
+    PollSchedule {
+        fast_interval: Some(FAST_ACTIVE_INTERVAL),
+        include_remote_envs: true,
+        include_worktrees: true,
+        loop_sleep: Duration::from_secs(10),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct EnvBackoffEntry {
+    failures: u32,
+    next_retry_at: Instant,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RemoteEnvBackoffTracker {
+    entries: HashMap<String, EnvBackoffEntry>,
+}
+
+impl RemoteEnvBackoffTracker {
+    pub(crate) fn normalize_env_key(env: &str) -> &str {
+        let trimmed = env.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
+            "local"
+        } else {
+            trimmed
+        }
+    }
+
+    pub(crate) fn should_skip(&self, env: &str, now: Instant) -> bool {
+        let key = Self::normalize_env_key(env);
+        if key == "local" {
+            return false;
+        }
+        self.entries
+            .get(key)
+            .is_some_and(|entry| entry.next_retry_at > now)
+    }
+
+    pub(crate) fn record_failure(&mut self, env: &str, now: Instant) -> Duration {
+        let key = Self::normalize_env_key(env);
+        if key == "local" {
+            return Duration::ZERO;
+        }
+        let failures = self
+            .entries
+            .get(key)
+            .map(|e| e.failures.saturating_add(1))
+            .unwrap_or(1);
+        let idx = (failures as usize - 1).min(REMOTE_ENV_BACKOFF_SECS.len() - 1);
+        let delay = Duration::from_secs(REMOTE_ENV_BACKOFF_SECS[idx]);
+        self.entries.insert(
+            key.to_owned(),
+            EnvBackoffEntry {
+                failures,
+                next_retry_at: now + delay,
+            },
+        );
+        delay
+    }
+
+    pub(crate) fn record_success(&mut self, env: &str) {
+        let key = Self::normalize_env_key(env);
+        if key != "local" {
+            self.entries.remove(key);
+        }
+    }
+
+    pub(crate) fn has_backed_off(&self, now: Instant) -> bool {
+        self.entries.values().any(|entry| entry.next_retry_at > now)
+    }
+}
+
+pub(super) struct GroupedFetchOutcome<T> {
+    pub(super) results: Vec<(CachedBot, std::result::Result<T, RunError>)>,
+    pub(super) failed_remote_envs: HashSet<String>,
+    pub(super) skipped_remote_for_idle: bool,
+    pub(super) had_backed_off_remote: bool,
+    pub(super) queried_remote: bool,
+}
+
+pub(super) fn fetch_items_grouped_by_env<T, F>(
+    bots: &[CachedBot],
+    include_remote: bool,
+    force_remote: bool,
+    backoff: &mut RemoteEnvBackoffTracker,
+    now: Instant,
+    fetch_one: F,
+) -> GroupedFetchOutcome<T>
+where
+    T: Send,
+    F: Fn(&CachedBot, Duration) -> std::result::Result<T, RunError> + Sync,
+{
+    let mut local_bots: Vec<CachedBot> = Vec::new();
+    let mut remote_order: Vec<String> = Vec::new();
+    let mut remote_groups: HashMap<String, Vec<CachedBot>> = HashMap::new();
+    let mut skipped_remote_for_idle = false;
+    let mut had_backed_off_remote = false;
+
+    for bot in bots {
+        let env_key = RemoteEnvBackoffTracker::normalize_env_key(&bot.environment);
+        if env_key == "local" {
+            local_bots.push(bot.clone());
+            continue;
+        }
+        if !include_remote && !force_remote {
+            skipped_remote_for_idle = true;
+            continue;
+        }
+        if !force_remote && backoff.should_skip(env_key, now) {
+            had_backed_off_remote = true;
+            continue;
+        }
+        if !remote_groups.contains_key(env_key) {
+            remote_order.push(env_key.to_owned());
+        }
+        remote_groups
+            .entry(env_key.to_owned())
+            .or_default()
+            .push(bot.clone());
+    }
+
+    enum PoolTask {
+        Local(CachedBot),
+        RemoteEnv(String, Vec<CachedBot>),
+    }
+
+    let mut tasks: Vec<PoolTask> = Vec::with_capacity(local_bots.len() + remote_order.len());
+    for bot in local_bots {
+        tasks.push(PoolTask::Local(bot));
+    }
+    let queried_remote = !remote_order.is_empty();
+    for env_key in remote_order {
+        if let Some(group) = remote_groups.remove(&env_key) {
+            tasks.push(PoolTask::RemoteEnv(env_key, group));
+        }
+    }
+
+    let task_outputs = run_bounded_pool(&tasks, MAX_CONCURRENT_ITEM_LISTS, |task| match task {
+        PoolTask::Local(bot) => {
+            let res = fetch_one(bot, CLI_TIMEOUT);
+            (vec![(bot.clone(), res)], None)
+        }
+        PoolTask::RemoteEnv(env_key, group) => {
+            let mut env_results = Vec::with_capacity(group.len());
+            let mut failed = false;
+            for bot in group {
+                let res = fetch_one(bot, REMOTE_CLI_TIMEOUT);
+                let is_err = res.is_err();
+                env_results.push((bot.clone(), res));
+                if is_err {
+                    failed = true;
+                    // Short-circuit remaining bots on the same unreachable/timed-out remote host.
+                    break;
+                }
+            }
+            (env_results, Some((env_key.clone(), failed)))
+        }
+    });
+
+    let mut results = Vec::new();
+    let mut failed_remote_envs = HashSet::new();
+    for (batch, remote_status) in task_outputs {
+        results.extend(batch);
+        if let Some((env_key, failed)) = remote_status {
+            if failed {
+                backoff.record_failure(&env_key, now);
+                failed_remote_envs.insert(env_key);
+            } else {
+                backoff.record_success(&env_key);
+            }
+        }
+    }
+
+    GroupedFetchOutcome {
+        results,
+        failed_remote_envs,
+        skipped_remote_for_idle,
+        had_backed_off_remote,
+        queried_remote,
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +404,7 @@ struct ParsedBotList {
     bots: Vec<CachedBot>,
     has_unreachable: bool,
     has_unreachable_field: bool,
+    unreachable_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -301,6 +539,8 @@ struct MonitorCache {
     worktrees_fetched_at: Option<Instant>,
     worktrees_updated_at: i64,
     last_fast_at: Option<Instant>,
+    last_remote_at: Option<Instant>,
+    env_backoff: RemoteEnvBackoffTracker,
     offline_backoff_secs: u64,
     next_poll_at: Option<Instant>,
     last_tray_signature: String,
@@ -318,6 +558,8 @@ pub(super) struct OrcaMonitorState {
     cache: Mutex<MonitorCache>,
     flight: Mutex<FlightState>,
     flight_cv: Condvar,
+    loop_wake: (Mutex<bool>, Condvar),
+    wake_refresh_requested: AtomicBool,
 }
 
 impl Default for OrcaMonitorState {
@@ -328,6 +570,73 @@ impl Default for OrcaMonitorState {
             cache: Mutex::new(MonitorCache::default()),
             flight: Mutex::new(FlightState::default()),
             flight_cv: Condvar::new(),
+            loop_wake: (Mutex::new(false), Condvar::new()),
+            wake_refresh_requested: AtomicBool::new(false),
+        }
+    }
+}
+
+fn signal_loop_wake(state: &OrcaMonitorState, request_refresh: bool) {
+    if request_refresh {
+        state.wake_refresh_requested.store(true, Ordering::Release);
+    }
+    let (lock, cv) = &state.loop_wake;
+    if let Ok(mut pending) = lock.lock() {
+        *pending = true;
+        cv.notify_all();
+    }
+}
+
+fn wait_loop_wake(state: &OrcaMonitorState, timeout: Duration) -> bool {
+    let (lock, cv) = &state.loop_wake;
+    let Ok(mut pending) = lock.lock() else {
+        thread::sleep(timeout);
+        return false;
+    };
+    if *pending {
+        *pending = false;
+        return true;
+    }
+    match cv.wait_timeout(pending, timeout) {
+        Ok((mut guard, _)) => {
+            let woken = *guard;
+            *guard = false;
+            woken
+        }
+        Err(_) => false,
+    }
+}
+
+pub(super) fn notify_window_activity(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<OrcaMonitorState>() {
+        signal_loop_wake(&state, true);
+    }
+}
+
+pub(super) fn notify_system_wake(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<OrcaMonitorState>() {
+        signal_loop_wake(&state, true);
+    }
+}
+
+pub(super) fn should_skip_remote_env(app: &tauri::AppHandle, env: &str) -> bool {
+    app.try_state::<OrcaMonitorState>()
+        .and_then(|state| state.cache.lock().ok().map(|c| c.env_backoff.should_skip(env, Instant::now())))
+        .unwrap_or(false)
+}
+
+pub(super) fn record_remote_env_failure(app: &tauri::AppHandle, env: &str) {
+    if let Some(state) = app.try_state::<OrcaMonitorState>() {
+        if let Ok(mut cache) = state.cache.lock() {
+            cache.env_backoff.record_failure(env, Instant::now());
+        }
+    }
+}
+
+pub(super) fn record_remote_env_success(app: &tauri::AppHandle, env: &str) {
+    if let Some(state) = app.try_state::<OrcaMonitorState>() {
+        if let Ok(mut cache) = state.cache.lock() {
+            cache.env_backoff.record_success(env);
         }
     }
 }
@@ -487,9 +796,22 @@ fn parse_bots(
     let result = &root["result"];
     let list = result["bots"].as_array()?;
     let has_unreachable_field = result.get("unreachable").is_some();
-    let has_unreachable = result["unreachable"]
+    let unreachable_names: Vec<String> = result["unreachable"]
         .as_array()
-        .is_some_and(|arr| !arr.is_empty());
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .or_else(|| v["name"].as_str())
+                        .or_else(|| v["id"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_unreachable = !unreachable_names.is_empty();
     let mut bots: Vec<CachedBot> = Vec::with_capacity(list.len());
     let mut index_by_id: HashMap<String, usize> = HashMap::new();
     for entry in list {
@@ -540,6 +862,7 @@ fn parse_bots(
         bots,
         has_unreachable,
         has_unreachable_field,
+        unreachable_names,
     })
 }
 
@@ -588,6 +911,20 @@ pub(super) fn discover_bots_with_runner<F>(
 where
     F: Fn(&[String], Duration) -> std::result::Result<CommandOutput, RunError> + Sync,
 {
+    let mut backoff = RemoteEnvBackoffTracker::default();
+    discover_bots_with_backoff(local_hosted_ids, true, &mut backoff, Instant::now(), run_cli)
+}
+
+pub(super) fn discover_bots_with_backoff<F>(
+    local_hosted_ids: &HashSet<String>,
+    force_remote: bool,
+    backoff: &mut RemoteEnvBackoffTracker,
+    now: Instant,
+    run_cli: F,
+) -> std::result::Result<(Vec<CachedBot>, bool), String>
+where
+    F: Fn(&[String], Duration) -> std::result::Result<CommandOutput, RunError> + Sync,
+{
     let list_args = vec![
         "bot".to_owned(),
         "list".to_owned(),
@@ -613,13 +950,37 @@ where
     let Some(mut parsed) = parse_bots(&out.stdout, local_hosted_ids, &saved_envs) else {
         return Err("Orca Bot 列表响应无效".to_owned());
     };
-    let has_remote = parsed.bots.iter().any(|b| b.server_name.is_some());
     let mut has_unreachable = parsed.has_unreachable;
+    for raw_unreach in &parsed.unreachable_names {
+        let lower = raw_unreach.to_ascii_lowercase();
+        let matched = saved_envs.iter().find(|env| {
+            env.id.eq_ignore_ascii_case(&lower) || env.name.eq_ignore_ascii_case(&lower)
+        });
+        if let Some(env) = matched {
+            backoff.record_failure(&env.id, now);
+        } else {
+            backoff.record_failure(raw_unreach, now);
+        }
+    }
+
+    let has_remote = parsed.bots.iter().any(|b| b.server_name.is_some());
 
     // 兼容未在 local `bot list` 中自动聚合远端配对服务器的 Orca CLI。
     if !parsed.has_unreachable_field && !has_remote && !saved_envs.is_empty() {
         let mut seen_ids: HashSet<String> = parsed.bots.iter().map(|b| b.id.clone()).collect();
-        let results = run_bounded_pool(&saved_envs, MAX_CONCURRENT_ITEM_LISTS, |env| {
+        let probe_envs: Vec<SavedEnvironment> = saved_envs
+            .iter()
+            .filter(|env| {
+                if force_remote || !backoff.should_skip(&env.id, now) {
+                    true
+                } else {
+                    has_unreachable = true;
+                    false
+                }
+            })
+            .cloned()
+            .collect();
+        let results = run_bounded_pool(&probe_envs, MAX_CONCURRENT_ITEM_LISTS, |env| {
             let args = vec![
                 "bot".to_owned(),
                 "list".to_owned(),
@@ -627,22 +988,25 @@ where
                 env.id.clone(),
                 "--json".to_owned(),
             ];
-            (env.clone(), run_cli(&args, CLI_TIMEOUT))
+            (env.clone(), run_cli(&args, REMOTE_CLI_TIMEOUT))
         });
         for (env, res) in results {
             match res {
                 Ok(env_out) if env_out.success => {
                     if let Some(env_bots) = parse_environment_bots(&env_out.stdout, &env) {
+                        backoff.record_success(&env.id);
                         for bot in env_bots {
                             if seen_ids.insert(bot.id.clone()) {
                                 parsed.bots.push(bot);
                             }
                         }
                     } else {
+                        backoff.record_failure(&env.id, now);
                         has_unreachable = true;
                     }
                 }
                 _ => {
+                    backoff.record_failure(&env.id, now);
                     has_unreachable = true;
                 }
             }
@@ -1004,18 +1368,15 @@ fn parse_worktrees(stdout: &str) -> Option<HashMap<String, CachedWorktreeState>>
     Some(by_bot)
 }
 
-fn fetch_bot_items_with_runner<F>(
+fn fetch_bot_items_with_runner_timeout<F>(
     bot: &CachedBot,
+    timeout: Duration,
     run_cli: F,
 ) -> std::result::Result<(Vec<OrcaNeedsYouItem>, bool), RunError>
 where
     F: Fn(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
 {
-    let env_selector = if bot.environment.trim().is_empty() {
-        "local"
-    } else {
-        bot.environment.trim()
-    };
+    let env_selector = RemoteEnvBackoffTracker::normalize_env_key(&bot.environment);
     let bot_selector = if orca_bridge::is_valid_bot_name(&bot.name) {
         bot.name.clone()
     } else {
@@ -1033,7 +1394,7 @@ where
         "needs-you".to_owned(),
         "--json".to_owned(),
     ];
-    let out = run_cli(&args, CLI_TIMEOUT)?;
+    let out = run_cli(&args, timeout)?;
     if !out.success {
         let lower = format!("{} {}", out.stdout, out.stderr).to_lowercase();
         if lower.contains("not_found") || lower.contains("no bot named") {
@@ -1051,12 +1412,35 @@ where
     .map_err(|_| RunError::Spawn("解析 Orca 待决定列表失败".to_owned()))
 }
 
+#[cfg(test)]
+fn fetch_bot_items_with_runner<F>(
+    bot: &CachedBot,
+    run_cli: F,
+) -> std::result::Result<(Vec<OrcaNeedsYouItem>, bool), RunError>
+where
+    F: Fn(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    fetch_bot_items_with_runner_timeout(bot, CLI_TIMEOUT, run_cli)
+}
+
+fn fetch_bot_items_with_timeout(
+    exe: &Path,
+    home: &Path,
+    bot: &CachedBot,
+    timeout: Duration,
+) -> std::result::Result<(Vec<OrcaNeedsYouItem>, bool), RunError> {
+    fetch_bot_items_with_runner_timeout(bot, timeout, |args, t| {
+        run_orca_command(exe, home, args, t)
+    })
+}
+
+#[cfg(test)]
 fn fetch_bot_items(
     exe: &Path,
     home: &Path,
     bot: &CachedBot,
 ) -> std::result::Result<(Vec<OrcaNeedsYouItem>, bool), RunError> {
-    fetch_bot_items_with_runner(bot, |args, timeout| run_orca_command(exe, home, args, timeout))
+    fetch_bot_items_with_timeout(exe, home, bot, CLI_TIMEOUT)
 }
 
 fn send_native_notification(item: &OrcaNeedsYouItem) {
@@ -1300,10 +1684,13 @@ fn refresh_inner(
     home: &Path,
     force_bots: bool,
     include_worktrees: bool,
+    include_remote_envs: bool,
+    force_remote: bool,
 ) -> OrcaNeedsYouSnapshot {
     let state = app.state::<OrcaMonitorState>();
     ensure_paths_loaded(app, &state);
     let prefs = state.prefs.read().map(|p| p.clone()).unwrap_or_default();
+    let now = Instant::now();
 
     let Some(exe) = resolve_orca_executable(home) else {
         let snap = OrcaNeedsYouSnapshot {
@@ -1314,15 +1701,23 @@ fn refresh_inner(
             ..Default::default()
         };
         if let Ok(mut cache) = state.cache.lock() {
-            cache.last_fast_at = Some(Instant::now());
+            cache.last_fast_at = Some(now);
             cache.offline_backoff_secs = next_offline_backoff(cache.offline_backoff_secs);
-            cache.next_poll_at = Some(Instant::now() + Duration::from_secs(cache.offline_backoff_secs));
+            cache.next_poll_at = Some(now + Duration::from_secs(cache.offline_backoff_secs));
         }
         publish_snapshot(app, &state, snap.clone());
         return snap;
     };
 
-    let (need_bots, mut bots, mut has_unreachable_servers, paused_fetched_at, need_worktrees) = {
+    let (
+        need_bots,
+        mut bots,
+        mut has_unreachable_servers,
+        paused_fetched_at,
+        need_worktrees,
+        remote_due,
+        mut backoff_snapshot,
+    ) = {
         let Ok(cache) = state.cache.lock() else {
             return cached_snapshot(app);
         };
@@ -1338,28 +1733,49 @@ fn refresh_inner(
             && cache
                 .worktrees_fetched_at
                 .is_none_or(|t| t.elapsed() >= WORKTREE_CACHE_TTL);
+        let remote_due = force_remote
+            || force_bots
+            || (include_remote_envs
+                && cache
+                    .last_remote_at
+                    .is_none_or(|t| t.elapsed() >= REMOTE_ACTIVE_INTERVAL));
+        let mut backoff_copy = RemoteEnvBackoffTracker::default();
+        for (k, v) in &cache.env_backoff.entries {
+            if v.next_retry_at > now {
+                backoff_copy.entries.insert(k.clone(), v.clone());
+            }
+        }
         (
             need_bots,
             cache.bots.clone(),
             cache.has_unreachable_servers,
             cache.paused_fetched_at.clone(),
             need_wt,
+            remote_due,
+            backoff_copy,
         )
     };
 
     if need_bots {
         let local_hosted_ids = orca_bridge::read_local_hosted_bot_ids(home);
-        match discover_bots_with_runner(&local_hosted_ids, |args, timeout| {
-            run_orca_command(&exe, home, args, timeout)
-        }) {
+        match discover_bots_with_backoff(
+            &local_hosted_ids,
+            force_remote || force_bots,
+            &mut backoff_snapshot,
+            now,
+            |args, timeout| run_orca_command(&exe, home, args, timeout),
+        ) {
             Ok((parsed, unreachable)) => {
                 bots = parsed;
                 has_unreachable_servers = unreachable;
                 if let Ok(mut cache) = state.cache.lock() {
                     cache.bots = bots.clone();
-                    cache.bots_fetched_at = Some(Instant::now());
+                    cache.bots_fetched_at = Some(now);
                     cache.has_unreachable_servers = unreachable;
                     cache.offline_backoff_secs = 0;
+                    cache.env_backoff = RemoteEnvBackoffTracker {
+                        entries: backoff_snapshot.entries.clone(),
+                    };
                     let valid_ids: HashSet<&str> = bots.iter().map(|b| b.id.as_str()).collect();
                     cache
                         .items_by_bot
@@ -1385,17 +1801,21 @@ fn refresh_inner(
         .cloned()
         .collect();
 
-    let fetched_results = run_bounded_pool(&bots_to_query, MAX_CONCURRENT_ITEM_LISTS, |bot| {
-        let res = fetch_bot_items(&exe, home, bot);
-        (bot.clone(), res)
-    });
+    let grouped = fetch_items_grouped_by_env(
+        &bots_to_query,
+        remote_due,
+        force_remote,
+        &mut backoff_snapshot,
+        now,
+        |bot, timeout| fetch_bot_items_with_timeout(&exe, home, bot, timeout),
+    );
 
     let mut saw_not_found = false;
     let mut local_bots_total = 0usize;
     let mut local_bots_failed = 0usize;
     let mut any_ok = false;
     let mut any_failed = false;
-    for (bot, res) in &fetched_results {
+    for (bot, res) in &grouped.results {
         let is_local = bot.server_name.is_none();
         if is_local {
             local_bots_total += 1;
@@ -1409,13 +1829,14 @@ fn refresh_inner(
             }
         }
     }
-    if !bots_to_query.is_empty()
+    if !grouped.results.is_empty()
         && ((local_bots_total > 0 && local_bots_failed == local_bots_total)
             || (!need_bots && !any_ok))
     {
         return mark_offline(app, &state, "无法连接本机 Orca");
     }
-    let partial_error = if any_failed || has_unreachable_servers {
+    let has_remote_backoff = backoff_snapshot.has_backed_off(now);
+    let partial_error = if any_failed || grouped.had_backed_off_remote || has_remote_backoff || has_unreachable_servers {
         has_unreachable_servers = true;
         Some("部分配对服务器暂时不可达".to_owned())
     } else {
@@ -1425,11 +1846,17 @@ fn refresh_inner(
     let fetched_worktrees = if need_worktrees {
         let mut envs: Vec<String> = Vec::new();
         for bot in &bots {
-            let env_sel = if bot.environment.trim().is_empty() {
-                "local"
-            } else {
-                bot.environment.trim()
-            };
+            let env_sel = RemoteEnvBackoffTracker::normalize_env_key(&bot.environment);
+            if env_sel != "local" {
+                if !remote_due && !force_remote {
+                    continue;
+                }
+                if grouped.failed_remote_envs.contains(env_sel)
+                    || (!force_remote && backoff_snapshot.should_skip(env_sel, now))
+                {
+                    continue;
+                }
+            }
             if !envs.iter().any(|e| e == env_sel) {
                 envs.push(env_sel.to_owned());
             }
@@ -1445,7 +1872,13 @@ fn refresh_inner(
                 env_sel.clone(),
                 "--json".to_owned(),
             ];
-            let parsed = run_orca_command(&exe, home, &wt_args, CLI_TIMEOUT)
+            let timeout = if env_sel == "local" {
+                CLI_TIMEOUT
+            } else {
+                REMOTE_CLI_TIMEOUT
+            };
+            let outcome = run_orca_command(&exe, home, &wt_args, timeout);
+            let parsed = outcome
                 .ok()
                 .filter(|out| out.success)
                 .and_then(|out| parse_worktrees(&out.stdout));
@@ -1454,9 +1887,14 @@ fn refresh_inner(
         let mut merged: HashMap<(String, String), CachedWorktreeState> = HashMap::new();
         for (env_sel, parsed) in wt_results {
             if let Some(map) = parsed {
+                if env_sel != "local" {
+                    backoff_snapshot.record_success(&env_sel);
+                }
                 for (bot_name, st) in map {
                     merged.insert((env_sel.clone(), bot_name), st);
                 }
+            } else if env_sel != "local" {
+                backoff_snapshot.record_failure(&env_sel, now);
             }
         }
         (!merged.is_empty()).then_some(merged)
@@ -1468,7 +1906,7 @@ fn refresh_inner(
         let Ok(mut cache) = state.cache.lock() else {
             return cached_snapshot(app);
         };
-        for (bot, res) in fetched_results {
+        for (bot, res) in grouped.results {
             if let Ok((items, not_found)) = res {
                 if not_found {
                     saw_not_found = true;
@@ -1476,7 +1914,7 @@ fn refresh_inner(
                 } else {
                     cache.items_by_bot.insert(bot.id.clone(), items);
                     if bot.paused {
-                        cache.paused_fetched_at.insert(bot.id, Instant::now());
+                        cache.paused_fetched_at.insert(bot.id, now);
                     }
                 }
             }
@@ -1485,14 +1923,18 @@ fn refresh_inner(
             cache.bots_fetched_at = None;
         }
         cache.has_unreachable_servers = has_unreachable_servers;
+        cache.env_backoff = backoff_snapshot;
+        if grouped.queried_remote {
+            cache.last_remote_at = Some(now);
+        }
         if let Some(wt) = fetched_worktrees {
             for (k, v) in wt {
                 cache.worktrees.insert(k, v);
             }
-            cache.worktrees_fetched_at = Some(Instant::now());
+            cache.worktrees_fetched_at = Some(now);
             cache.worktrees_updated_at = now_millis();
         }
-        cache.last_fast_at = Some(Instant::now());
+        cache.last_fast_at = Some(now);
         cache.offline_backoff_secs = 0;
         let snap = build_snapshot(true, true, &cache, partial_error);
         let (notify_items, dirty) = cache.seen.record_and_filter(&snap.items);
@@ -1556,6 +1998,21 @@ fn publish_snapshot(
     }
 }
 
+struct FlightResetGuard<'a> {
+    state: &'a OrcaMonitorState,
+}
+
+impl Drop for FlightResetGuard<'_> {
+    fn drop(&mut self) {
+        let mut flight = match self.state.flight.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        flight.in_flight = false;
+        self.state.flight_cv.notify_all();
+    }
+}
+
 /// Single-flight refresh: concurrent callers wait for the active poll instead of spawning extra CLIs.
 /// When `wait_budget` is `Some`, returns cached snapshot if the active refresh exceeds the budget.
 fn refresh_single_flight(
@@ -1563,11 +2020,16 @@ fn refresh_single_flight(
     home: &Path,
     force_bots: bool,
     include_worktrees: bool,
+    include_remote_envs: bool,
+    force_remote: bool,
     wait_budget: Option<Duration>,
 ) -> OrcaNeedsYouSnapshot {
     let state = app.state::<OrcaMonitorState>();
     let target_gen = {
-        let mut flight = state.flight.lock().unwrap();
+        let mut flight = match state.flight.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         if flight.in_flight {
             let waiting_gen = flight.generation;
             let deadline = wait_budget.map(|d| Instant::now() + d);
@@ -1578,11 +2040,17 @@ fn refresh_single_flight(
                         if remain.is_zero() {
                             return cached_snapshot(app);
                         }
-                        let (next_guard, _) = state.flight_cv.wait_timeout(flight, remain).unwrap();
+                        let (next_guard, _) = match state.flight_cv.wait_timeout(flight, remain) {
+                            Ok(res) => res,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
                         flight = next_guard;
                     }
                     None => {
-                        flight = state.flight_cv.wait(flight).unwrap();
+                        flight = match state.flight_cv.wait(flight) {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
                     }
                 }
             }
@@ -1593,36 +2061,55 @@ fn refresh_single_flight(
         flight.generation
     };
 
-    if wait_budget.is_some() {
+    if let Some(budget) = wait_budget {
         let app_clone = app.clone();
         let home_clone = home.to_path_buf();
-        let _ = thread::Builder::new()
+        let spawn_res = thread::Builder::new()
             .name("wao-orca-refresh".into())
             .spawn(move || {
                 let state = app_clone.state::<OrcaMonitorState>();
-                let _ = refresh_inner(&app_clone, &home_clone, force_bots, include_worktrees);
-                let mut flight = state.flight.lock().unwrap();
-                flight.in_flight = false;
-                state.flight_cv.notify_all();
+                let _reset = FlightResetGuard { state: &state };
+                let _ = refresh_inner(
+                    &app_clone,
+                    &home_clone,
+                    force_bots,
+                    include_worktrees,
+                    include_remote_envs,
+                    force_remote,
+                );
             });
-        let mut flight = state.flight.lock().unwrap();
-        let end = Instant::now() + wait_budget.unwrap();
+        if spawn_res.is_err() {
+            let _reset = FlightResetGuard { state: &state };
+            return cached_snapshot(app);
+        }
+        let mut flight = match state.flight.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let end = Instant::now() + budget;
         while flight.in_flight && flight.generation == target_gen {
             let remain = end.saturating_duration_since(Instant::now());
             if remain.is_zero() {
                 break;
             }
-            let (next_guard, _) = state.flight_cv.wait_timeout(flight, remain).unwrap();
+            let (next_guard, _) = match state.flight_cv.wait_timeout(flight, remain) {
+                Ok(res) => res,
+                Err(poisoned) => poisoned.into_inner(),
+            };
             flight = next_guard;
         }
         return cached_snapshot(app);
     }
 
-    let snap = refresh_inner(app, home, force_bots, include_worktrees);
-    let mut flight = state.flight.lock().unwrap();
-    flight.in_flight = false;
-    state.flight_cv.notify_all();
-    snap
+    let _reset = FlightResetGuard { state: &state };
+    refresh_inner(
+        app,
+        home,
+        force_bots,
+        include_worktrees,
+        include_remote_envs,
+        force_remote,
+    )
 }
 
 pub(super) fn cached_snapshot(app: &tauri::AppHandle) -> OrcaNeedsYouSnapshot {
@@ -1671,8 +2158,15 @@ pub(super) fn snapshot(app: &tauri::AppHandle, home: &Path, args: &Value) -> Res
     ensure_paths_loaded(app, &state);
     let force = args["forceRefresh"].as_bool() == Some(true);
     let include_worktrees = args["includeWorktrees"].as_bool() == Some(true);
-    let snap = if force || include_worktrees {
-        refresh_single_flight(app, home, force, include_worktrees, None)
+    let worktrees_fresh = !force
+        && include_worktrees
+        && state
+            .cache
+            .lock()
+            .ok()
+            .is_some_and(|c| c.worktrees_fetched_at.is_some_and(|t| t.elapsed() < WORKTREE_CACHE_TTL));
+    let snap = if force || (include_worktrees && !worktrees_fresh) {
+        refresh_single_flight(app, home, force, include_worktrees, force, force, None)
     } else {
         cached_snapshot(app)
     };
@@ -1705,7 +2199,15 @@ pub(super) fn trigger(app: &tauri::AppHandle, home: &Path) -> Result<Value> {
     let snap = if is_fresh {
         cached_snapshot(app)
     } else {
-        refresh_single_flight(app, home, force_bots, false, Some(wait_budget))
+        refresh_single_flight(
+            app,
+            home,
+            force_bots,
+            false,
+            true,
+            force_bots,
+            Some(wait_budget),
+        )
     };
 
     match decide_trigger_action(snap.running, &snap.items) {
@@ -1807,9 +2309,13 @@ pub(super) fn prefs(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
     let state = app.state::<OrcaMonitorState>();
     ensure_paths_loaded(app, &state);
     let mut updated = false;
+    let mut reenabled = false;
     let current = {
         let mut p = state.prefs.write().map_err(|_| "偏好状态不可用")?;
         if let Some(v) = args.get("enabled").and_then(Value::as_bool) {
+            if !p.enabled && v {
+                reenabled = true;
+            }
             p.enabled = v;
             updated = true;
         }
@@ -1830,6 +2336,9 @@ pub(super) fn prefs(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
             }
         }
         sync_tray(app);
+        if reenabled {
+            signal_loop_wake(&state, true);
+        }
     }
     Ok(serde_json::to_value(current)?)
 }
@@ -1844,61 +2353,99 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf) {
                 ensure_paths_loaded(&app, &state);
                 let enabled = state.prefs.read().map(|p| p.enabled).unwrap_or(true);
                 if !enabled {
-                    thread::sleep(Duration::from_secs(5));
+                    let _ = wait_loop_wake(&state, Duration::from_secs(30));
                     continue;
                 }
 
                 let idle = desktop_idle_seconds();
+                let main_win = app.get_webview_window("main");
+                let window_visible = main_win
+                    .as_ref()
+                    .and_then(|w| w.is_visible().ok())
+                    .unwrap_or(false);
+                let window_minimized = main_win
+                    .as_ref()
+                    .and_then(|w| w.is_minimized().ok())
+                    .unwrap_or(false);
+                let window_focused = main_win
+                    .as_ref()
+                    .and_then(|w| w.is_focused().ok())
+                    .unwrap_or(false);
+                let picker_visible = super::orca_picker::is_visible(&app);
+                let has_needs_you = state
+                    .snapshot
+                    .read()
+                    .is_ok_and(|s| s.needs_you_count > 0);
+
+                let schedule = decide_monitor_schedule(MonitorActivityState {
+                    window_visible,
+                    window_minimized,
+                    window_focused,
+                    picker_visible,
+                    desktop_idle_secs: idle,
+                    has_needs_you,
+                });
+
                 if idle == -1 {
                     was_locked = true;
-                    thread::sleep(Duration::from_secs(5));
+                    let _ = wait_loop_wake(&state, schedule.loop_sleep);
                     continue;
                 }
-                let wake_now = was_locked;
+                let wake_from_lock = was_locked;
                 was_locked = false;
+                let wake_requested = state.wake_refresh_requested.swap(false, Ordering::AcqRel);
 
-                let (due_fast, due_wt) = {
+                let Some(fast_interval) = schedule.fast_interval else {
+                    let _ = wait_loop_wake(&state, schedule.loop_sleep);
+                    continue;
+                };
+
+                let (due_fast, due_wt, due_remote) = {
                     let Ok(cache) = state.cache.lock() else {
-                        thread::sleep(Duration::from_secs(5));
+                        let _ = wait_loop_wake(&state, Duration::from_secs(15));
                         continue;
                     };
-                    if !wake_now && cache.offline_backoff_secs > 0 {
+                    if !wake_from_lock && cache.offline_backoff_secs > 0 {
                         let due = cache
                             .next_poll_at
                             .is_none_or(|at| Instant::now() >= at);
-                        (due, due)
+                        (due, due && schedule.include_worktrees, due && schedule.include_remote_envs)
                     } else {
-                        let main_focused = app
-                            .get_webview_window("main")
-                            .and_then(|w| w.is_focused().ok())
-                            .unwrap_or(false);
-                        let has_needs_you = state
-                            .snapshot
-                            .read()
-                            .is_ok_and(|s| s.needs_you_count > 0);
-                        let interval = if idle >= IDLE_THRESHOLD_SECS {
-                            FAST_IDLE_INTERVAL
-                        } else if main_focused || has_needs_you {
-                            FAST_ACTIVE_INTERVAL
-                        } else {
-                            FAST_BACKGROUND_INTERVAL
-                        };
-                        let fast = wake_now
+                        let focus_refresh_due = wake_requested
+                            && cache
+                                .last_fast_at
+                                .is_none_or(|at| at.elapsed() >= FOCUS_REFRESH_MIN_AGE);
+                        let fast = wake_from_lock
+                            || focus_refresh_due
                             || cache
                                 .last_fast_at
-                                .is_none_or(|at| at.elapsed() >= interval);
-                        let wt = wake_now
-                            || cache
-                                .worktrees_fetched_at
-                                .is_none_or(|at| at.elapsed() >= WORKTREE_INTERVAL);
-                        (fast, wt)
+                                .is_none_or(|at| at.elapsed() >= fast_interval);
+                        let wt = schedule.include_worktrees
+                            && (wake_from_lock
+                                || cache
+                                    .worktrees_fetched_at
+                                    .is_none_or(|at| at.elapsed() >= WORKTREE_INTERVAL));
+                        let remote = schedule.include_remote_envs
+                            && (wake_from_lock
+                                || cache
+                                    .last_remote_at
+                                    .is_none_or(|at| at.elapsed() >= REMOTE_ACTIVE_INTERVAL));
+                        (fast, wt, remote)
                     }
                 };
 
                 if due_fast {
-                    let _ = refresh_single_flight(&app, &home, wake_now, due_wt, None);
+                    let _ = refresh_single_flight(
+                        &app,
+                        &home,
+                        wake_from_lock,
+                        due_wt,
+                        due_remote,
+                        wake_from_lock,
+                        None,
+                    );
                 }
-                thread::sleep(Duration::from_secs(2));
+                let _ = wait_loop_wake(&state, schedule.loop_sleep);
             }
         });
 }
@@ -2583,5 +3130,203 @@ mod tests {
             "expected Home-Win32G bots to be discovered"
         );
         assert_eq!(ok_count, bots.len(), "expected all discovered bots to be queryable read-only");
+    }
+
+    #[test]
+    fn decide_monitor_schedule_pauses_hidden_and_scopes_unfocused_to_local() {
+        let locked = decide_monitor_schedule(MonitorActivityState {
+            window_visible: true,
+            window_minimized: false,
+            window_focused: true,
+            picker_visible: false,
+            has_needs_you: false,
+            desktop_idle_secs: -1,
+        });
+        assert_eq!(locked.fast_interval, None);
+        assert!(!locked.include_remote_envs);
+        assert!(!locked.include_worktrees);
+
+        let hidden = decide_monitor_schedule(MonitorActivityState {
+            window_visible: false,
+            window_minimized: false,
+            window_focused: false,
+            picker_visible: false,
+            has_needs_you: false,
+            desktop_idle_secs: 5,
+        });
+        assert_eq!(hidden.fast_interval, None);
+        assert!(!hidden.include_remote_envs);
+        assert!(!hidden.include_worktrees);
+        assert_eq!(hidden.loop_sleep, Duration::from_secs(30));
+
+        let minimized = decide_monitor_schedule(MonitorActivityState {
+            window_visible: true,
+            window_minimized: true,
+            window_focused: false,
+            picker_visible: false,
+            has_needs_you: false,
+            desktop_idle_secs: 5,
+        });
+        assert_eq!(minimized.fast_interval, None);
+        assert!(!minimized.include_remote_envs);
+
+        let unfocused = decide_monitor_schedule(MonitorActivityState {
+            window_visible: true,
+            window_minimized: false,
+            window_focused: false,
+            picker_visible: false,
+            has_needs_you: false,
+            desktop_idle_secs: 5,
+        });
+        assert_eq!(unfocused.fast_interval, Some(FAST_UNFOCUSED_INTERVAL));
+        assert!(!unfocused.include_remote_envs);
+        assert!(!unfocused.include_worktrees);
+
+        let active = decide_monitor_schedule(MonitorActivityState {
+            window_visible: true,
+            window_minimized: false,
+            window_focused: true,
+            picker_visible: false,
+            has_needs_you: false,
+            desktop_idle_secs: 5,
+        });
+        assert_eq!(active.fast_interval, Some(FAST_ACTIVE_INTERVAL));
+        assert!(active.include_remote_envs);
+        assert!(active.include_worktrees);
+
+        let picker_open = decide_monitor_schedule(MonitorActivityState {
+            window_visible: false,
+            window_minimized: false,
+            window_focused: false,
+            picker_visible: true,
+            has_needs_you: false,
+            desktop_idle_secs: 600,
+        });
+        assert_eq!(picker_open.fast_interval, Some(FAST_ACTIVE_INTERVAL));
+        assert!(picker_open.include_remote_envs);
+    }
+
+    #[test]
+    fn remote_env_backoff_tracker_progresses_and_resets() {
+        let mut tracker = RemoteEnvBackoffTracker::default();
+        let t0 = Instant::now();
+        assert!(!tracker.should_skip("local", t0));
+        assert_eq!(tracker.record_failure("local", t0), Duration::ZERO);
+        assert!(!tracker.should_skip("srv-a", t0));
+
+        assert_eq!(tracker.record_failure("srv-a", t0), Duration::from_secs(60));
+        assert!(tracker.should_skip("srv-a", t0 + Duration::from_secs(59)));
+        assert!(!tracker.should_skip("srv-a", t0 + Duration::from_secs(60)));
+        assert!(tracker.has_backed_off(t0 + Duration::from_secs(10)));
+
+        assert_eq!(
+            tracker.record_failure("srv-a", t0 + Duration::from_secs(60)),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            tracker.record_failure("srv-a", t0 + Duration::from_secs(180)),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            tracker.record_failure("srv-a", t0 + Duration::from_secs(480)),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            tracker.record_failure("srv-a", t0 + Duration::from_secs(1080)),
+            Duration::from_secs(600)
+        );
+
+        tracker.record_success("srv-a");
+        assert!(!tracker.should_skip("srv-a", t0));
+        assert!(!tracker.has_backed_off(t0));
+    }
+
+    #[test]
+    fn fetch_items_grouped_by_env_short_circuits_dead_remote_and_keeps_local() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let make_bot = |id: &str, env: &str| CachedBot {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            environment: env.to_owned(),
+            server_name: (env != "local").then(|| env.to_owned()),
+            is_local_hosted: env == "local",
+            agent: "agy".to_owned(),
+            paused: false,
+            specialty: String::new(),
+            has_home_chat: false,
+        };
+        let bots = vec![
+            make_bot("local-1", "local"),
+            make_bot("dead-1", "env-dead"),
+            make_bot("dead-2", "env-dead"),
+            make_bot("skip-1", "env-skipped"),
+        ];
+        let mut backoff = RemoteEnvBackoffTracker::default();
+        let t0 = Instant::now();
+        backoff.record_failure("env-skipped", t0);
+
+        let dead_calls = AtomicUsize::new(0);
+        let skip_calls = AtomicUsize::new(0);
+        let local_calls = AtomicUsize::new(0);
+
+        let outcome = fetch_items_grouped_by_env(
+            &bots,
+            true,
+            false,
+            &mut backoff,
+            t0 + Duration::from_secs(5),
+            |bot, timeout| match bot.environment.as_str() {
+                "local" => {
+                    assert_eq!(timeout, CLI_TIMEOUT);
+                    local_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(1usize)
+                }
+                "env-dead" => {
+                    assert_eq!(timeout, REMOTE_CLI_TIMEOUT);
+                    dead_calls.fetch_add(1, Ordering::SeqCst);
+                    Err(RunError::Timeout)
+                }
+                "env-skipped" => {
+                    skip_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(0usize)
+                }
+                _ => unreachable!(),
+            },
+        );
+
+        assert_eq!(local_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(dead_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(skip_calls.load(Ordering::SeqCst), 0);
+        assert!(outcome.queried_remote);
+        assert!(outcome.failed_remote_envs.contains("env-dead"));
+        assert!(outcome.had_backed_off_remote);
+        assert!(!outcome.skipped_remote_for_idle);
+        assert!(backoff.should_skip("env-dead", t0 + Duration::from_secs(10)));
+        assert_eq!(outcome.results.len(), 2);
+        assert!(outcome
+            .results
+            .iter()
+            .any(|(b, res)| b.id == "local-1" && matches!(res, Ok(1))));
+        assert!(outcome
+            .results
+            .iter()
+            .any(|(b, res)| b.id == "dead-1" && res.is_err()));
+
+        // Idle/unfocused poll skips remote environments completely and keeps local bots working.
+        let idle_outcome = fetch_items_grouped_by_env(
+            &bots,
+            false,
+            false,
+            &mut backoff,
+            t0 + Duration::from_secs(15),
+            |bot, _| {
+                assert_eq!(bot.environment, "local");
+                Ok(1usize)
+            },
+        );
+        assert!(idle_outcome.skipped_remote_for_idle);
+        assert!(!idle_outcome.queried_remote);
+        assert_eq!(idle_outcome.results.len(), 1);
     }
 }

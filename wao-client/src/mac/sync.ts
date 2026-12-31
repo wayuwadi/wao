@@ -143,7 +143,214 @@ export type Row = {
   // server rev. Preserve the previous local rev only on self-convergence so an
   // editor still holding that local rev is not falsely rejected as a 409 conflict.
   syncedFromRev?: number;
+  // Set on clean snapshots dehydrated by Rust or post-commit slimming to keep
+  // multi-GB SQLite payloads out of WebKit memory until opened on demand.
+  bodyDeferred?: boolean;
+  deferredAssetRefs?: string[];
 };
+
+export const OVERSIZED_NOTE_DEFER_BYTES = 256 * 1024;
+const NOTE_PREVIEW_MAX_CHARS = 500;
+const DEFERRED_ASSET_PATH_RE = /\/api\/(?:images\/[a-zA-Z0-9_-]+\/raw|files\/[a-zA-Z0-9_-]+\/download)/g;
+const BASE64_DATA_URL_RE = /data:[a-zA-Z0-9/+.-]+;base64,[A-Za-z0-9+/=]+/g;
+
+function stripBase64DataUrls(text: string): string {
+  return text.includes(";base64,") ? text.replace(BASE64_DATA_URL_RE, "") : text;
+}
+
+function stripMarkdownCodeForRefs(text: string): string {
+  const withoutFences = text.replace(
+    /(^|\n)[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]{0,3}\2[ \t]*(?=\n|$)|$)/g,
+    "$1",
+  );
+  return withoutFences.replace(/`[^`\n]+`/g, "");
+}
+
+function collectDeferredAssetStrings(value: unknown, found: Set<string>) {
+  if (typeof value === "string") {
+    for (const match of value.match(DEFERRED_ASSET_PATH_RE) || []) found.add(match);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectDeferredAssetStrings(item, found);
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const entry of Object.values(value as Record<string, unknown>)) {
+      collectDeferredAssetStrings(entry, found);
+    }
+  }
+}
+
+function collectDeferredAssetDoc(node: unknown, found: Set<string>) {
+  if (Array.isArray(node)) {
+    for (const child of node) collectDeferredAssetDoc(child, found);
+    return;
+  }
+  if (!node || typeof node !== "object") return;
+  const current = node as {
+    type?: unknown;
+    attrs?: unknown;
+    marks?: Array<{ type?: unknown; attrs?: unknown }>;
+    text?: unknown;
+    content?: unknown;
+  };
+  if (current.type === "codeBlock") return;
+  if (Array.isArray(current.marks) && current.marks.some((m) => m?.type === "code")) return;
+  if (current.attrs) collectDeferredAssetStrings(current.attrs, found);
+  if (Array.isArray(current.marks)) {
+    for (const mark of current.marks) {
+      if (mark?.attrs) collectDeferredAssetStrings(mark.attrs, found);
+    }
+  }
+  if (typeof current.text === "string") {
+    for (const match of stripMarkdownCodeForRefs(current.text).match(DEFERRED_ASSET_PATH_RE) || []) {
+      found.add(match);
+    }
+  }
+  if (current.content) collectDeferredAssetDoc(current.content, found);
+}
+
+function extractDeferredAssetRefs(row: Row): string[] {
+  const found = new Set<string>();
+  if (typeof row.value.body === "string" && row.value.body) {
+    for (const match of stripMarkdownCodeForRefs(row.value.body).match(DEFERRED_ASSET_PATH_RE) || []) {
+      found.add(match);
+    }
+  }
+  if (typeof row.value.rich?.markdown === "string" && row.value.rich.markdown) {
+    for (const match of stripMarkdownCodeForRefs(row.value.rich.markdown).match(DEFERRED_ASSET_PATH_RE) || []) {
+      found.add(match);
+    }
+  }
+  if (row.value.rich?.document) {
+    collectDeferredAssetDoc(row.value.rich.document, found);
+  }
+  for (const f of row.files || []) {
+    if (f?.path) found.add(f.path);
+  }
+  return [...found].sort().slice(0, 500);
+}
+
+function extractPlainPreviewFromDoc(node: unknown, out: string[], remaining: { count: number }) {
+  if (remaining.count <= 0 || !node) return;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      extractPlainPreviewFromDoc(child, out, remaining);
+      if (remaining.count <= 0) break;
+    }
+    return;
+  }
+  if (typeof node !== "object") return;
+  const current = node as { type?: unknown; text?: unknown; content?: unknown };
+  if (typeof current.text === "string") {
+    const clean = stripBase64DataUrls(current.text);
+    const slice = clean.slice(0, remaining.count);
+    out.push(slice);
+    remaining.count -= slice.length;
+    return;
+  }
+  if (current.type === "hardBreak") {
+    out.push("\n");
+    remaining.count -= 1;
+    return;
+  }
+  if (current.content) {
+    extractPlainPreviewFromDoc(current.content, out, remaining);
+    if (
+      remaining.count > 0 &&
+      (current.type === "paragraph" || current.type === "heading" || current.type === "listItem")
+    ) {
+      out.push("\n");
+      remaining.count -= 1;
+    }
+  }
+}
+
+function estimateRowHeavyBytes(row: Row): number {
+  let total = (row.value.body?.length ?? 0) + (row.base?.body?.length ?? 0);
+  if (row.value.rich) total += JSON.stringify(row.value.rich).length;
+  if (row.web?.content) total += JSON.stringify(row.web.content).length;
+  if (Array.isArray(row.web?.blocks) && row.web.blocks.length) {
+    total += JSON.stringify(row.web.blocks).length;
+  }
+  if (typeof row.web?.sceneJson === "string") total += row.web.sceneJson.length;
+  return total;
+}
+
+export function dehydrateCleanRow(row: Row): Row {
+  if (row.bodyDeferred) return row;
+  if (
+    row.dirty ||
+    row.deleted ||
+    row.purge ||
+    row.flight ||
+    row.taskFlight ||
+    row.conflict ||
+    row.blocked ||
+    (row.copies?.length ?? 0) > 0
+  ) {
+    return row;
+  }
+  const kind = row.value.kind;
+  if (kind !== "doc" && kind !== "drawing" && kind !== "note") return row;
+  const hasHeavyPayload =
+    Boolean(row.value.body) ||
+    row.value.rich != null ||
+    row.web?.content != null ||
+    (Array.isArray(row.web?.blocks) && row.web.blocks.length > 0) ||
+    Boolean(row.web?.sceneJson) ||
+    Boolean(row.base?.body) ||
+    row.base?.rich != null;
+  if (!hasHeavyPayload) return row;
+  if (kind === "note" && estimateRowHeavyBytes(row) <= OVERSIZED_NOTE_DEFER_BYTES) {
+    return row;
+  }
+
+  let nextBody = "";
+  let nextEngine = row.value.engine;
+  let nextWeb = row.web ? { ...row.web } : undefined;
+  if (kind === "drawing") {
+    nextEngine = normalizeDrawingEngine(row.web?.engine ?? row.value.engine, row.value.body ?? row.web?.sceneJson);
+    if (nextWeb) nextWeb.engine = nextEngine;
+  } else if (kind === "note") {
+    const parts: string[] = [];
+    if (row.value.rich?.document) {
+      extractPlainPreviewFromDoc(row.value.rich.document, parts, { count: NOTE_PREVIEW_MAX_CHARS });
+    }
+    const rawPreview = parts.join("").trim() || stripBase64DataUrls(row.value.rich?.markdown || row.value.body || "");
+    nextBody = rawPreview.slice(0, NOTE_PREVIEW_MAX_CHARS);
+  }
+
+  if (nextWeb) {
+    delete nextWeb.content;
+    delete nextWeb.blocks;
+    delete nextWeb.sceneJson;
+  }
+  const deferredAssetRefs = kind === "drawing" ? [] : extractDeferredAssetRefs(row);
+  const nextValue: Item = {
+    ...row.value,
+    body: nextBody,
+    rich: null,
+    ...(kind === "drawing" && nextEngine ? { engine: nextEngine } : {}),
+  };
+  const nextBase = row.base
+    ? {
+        ...row.base,
+        body: "",
+        rich: null,
+        ...(kind === "drawing" && nextEngine ? { engine: nextEngine } : {}),
+      }
+    : undefined;
+  return {
+    ...row,
+    value: nextValue,
+    ...(nextBase ? { base: nextBase } : {}),
+    ...(nextWeb ? { web: nextWeb } : {}),
+    bodyDeferred: true,
+    ...(deferredAssetRefs.length ? { deferredAssetRefs } : {}),
+  };
+}
 type LocalCopy = Pick<Row, "value" | "web" | "files" | "deleted"> & { savedAt: number };
 export type Page = {
   web?: Record<string, Record<string, any>>;

@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::Mutex,
+    sync::{Condvar, Mutex},
     time::{Duration, Instant},
 };
 use tauri::Manager;
@@ -14,11 +14,12 @@ use super::orca_bridge::{
     CommandOutput, RunError,
 };
 use super::orca_monitor::{
-    self, discover_bots_with_runner, now_millis, run_bounded_pool, CachedBot, CLI_TIMEOUT,
-    MAX_CONCURRENT_ITEM_LISTS,
+    self, discover_bots_with_runner, now_millis, run_bounded_pool, CachedBot,
+    RemoteEnvBackoffTracker, CLI_TIMEOUT, MAX_CONCURRENT_ITEM_LISTS, REMOTE_CLI_TIMEOUT,
 };
 
 const REGIA_CACHE_TTL: Duration = Duration::from_secs(5);
+const REGIA_INACTIVE_CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_BOTS: usize = 20;
 const MAX_WORKERS_PER_BOT: usize = 6;
 const MAX_WORKERS_TOTAL: usize = 40;
@@ -108,32 +109,89 @@ impl RegiaSnapshotDto {
 struct RegiaCacheEntry {
     fetched_instant: Option<Instant>,
     snapshot: Option<RegiaSnapshotDto>,
+    in_flight: bool,
+    generation: u64,
 }
 
 #[derive(Default)]
 pub(super) struct RegiaSnapshotCacheState {
     inner: Mutex<RegiaCacheEntry>,
+    cv: Condvar,
+}
+
+struct RegiaFlightResetGuard<'a> {
+    state: &'a RegiaSnapshotCacheState,
+}
+
+impl Drop for RegiaFlightResetGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = match self.state.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.in_flight = false;
+        self.state.cv.notify_all();
+    }
 }
 
 impl RegiaSnapshotCacheState {
+    #[cfg(test)]
     fn get_or_fetch_at<F>(&self, force: bool, now: Instant, fetcher: F) -> RegiaSnapshotDto
     where
         F: FnOnce() -> RegiaSnapshotDto,
     {
-        if !force {
-            if let Ok(guard) = self.inner.lock() {
+        self.get_or_fetch_with_ttl(force, now, REGIA_CACHE_TTL, fetcher)
+    }
+
+    fn get_or_fetch_with_ttl<F>(
+        &self,
+        force: bool,
+        now: Instant,
+        ttl: Duration,
+        fetcher: F,
+    ) -> RegiaSnapshotDto
+    where
+        F: FnOnce() -> RegiaSnapshotDto,
+    {
+        loop {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if !force {
                 if let (Some(at), Some(snap)) = (guard.fetched_instant, guard.snapshot.as_ref()) {
-                    if now.saturating_duration_since(at) < REGIA_CACHE_TTL {
+                    if now.saturating_duration_since(at) < ttl {
                         return snap.clone();
                     }
                 }
             }
+            if guard.in_flight {
+                let waiting_gen = guard.generation;
+                while guard.in_flight && guard.generation == waiting_gen {
+                    guard = match self.cv.wait(guard) {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                }
+                // After the in-flight leader completes, reuse its fresh snapshot (even if we waited with force=true).
+                if let Some(snap) = guard.snapshot.as_ref() {
+                    return snap.clone();
+                }
+                continue;
+            }
+            guard.in_flight = true;
+            guard.generation += 1;
+            break;
         }
+
+        let _reset = RegiaFlightResetGuard { state: self };
         let fresh = fetcher();
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.fetched_instant = Some(now);
-            guard.snapshot = Some(fresh.clone());
-        }
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.fetched_instant = Some(now);
+        guard.snapshot = Some(fresh.clone());
         fresh
     }
 }
@@ -637,18 +695,15 @@ fn assemble_regia_snapshot(
     }
 }
 
-fn fetch_open_items_with_runner<F>(
+fn fetch_open_items_with_runner_timeout<F>(
     bot: &CachedBot,
+    timeout: Duration,
     run_cli: F,
 ) -> std::result::Result<(Vec<RawRegiaItem>, bool), RunError>
 where
     F: Fn(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
 {
-    let env_selector = if bot.environment.trim().is_empty() {
-        "local"
-    } else {
-        bot.environment.trim()
-    };
+    let env_selector = RemoteEnvBackoffTracker::normalize_env_key(&bot.environment);
     let bot_selector = if orca_bridge::is_valid_bot_name(&bot.name) {
         bot.name.clone()
     } else {
@@ -666,7 +721,7 @@ where
         MAX_ITEMS.to_string(),
         "--json".to_owned(),
     ];
-    let out = run_cli(&args, CLI_TIMEOUT)?;
+    let out = run_cli(&args, timeout)?;
     if !out.success {
         let lower = format!("{} {}", out.stdout, out.stderr).to_lowercase();
         if lower.contains("not_found") || lower.contains("no bot named") {
@@ -678,9 +733,32 @@ where
         .map_err(|_| RunError::Spawn("解析 Orca 事项列表失败".to_owned()))
 }
 
+#[cfg(test)]
 fn collect_snapshot_with_runner<F>(
     cached_bots: Option<Vec<CachedBot>>,
     local_hosted_ids: &HashSet<String>,
+    run_cli: F,
+) -> RegiaSnapshotDto
+where
+    F: Fn(&[String], Duration) -> std::result::Result<CommandOutput, RunError> + Sync,
+{
+    let mut backoff = RemoteEnvBackoffTracker::default();
+    collect_snapshot_with_runner_and_backoff(
+        cached_bots,
+        local_hosted_ids,
+        true,
+        &mut backoff,
+        Instant::now(),
+        run_cli,
+    )
+}
+
+fn collect_snapshot_with_runner_and_backoff<F>(
+    cached_bots: Option<Vec<CachedBot>>,
+    local_hosted_ids: &HashSet<String>,
+    force_remote: bool,
+    backoff: &mut RemoteEnvBackoffTracker,
+    now: Instant,
     run_cli: F,
 ) -> RegiaSnapshotDto
 where
@@ -694,15 +772,20 @@ where
         },
     };
 
-    let item_results = run_bounded_pool(&bots, MAX_CONCURRENT_ITEM_LISTS, |bot| {
-        (bot.clone(), fetch_open_items_with_runner(bot, &run_cli))
-    });
+    let grouped = orca_monitor::fetch_items_grouped_by_env(
+        &bots,
+        true,
+        force_remote,
+        backoff,
+        now,
+        |bot, timeout| fetch_open_items_with_runner_timeout(bot, timeout, &run_cli),
+    );
 
     let mut local_total = 0usize;
     let mut local_failed = 0usize;
     let mut any_ok = false;
     let mut raw_items = Vec::new();
-    for (bot, res) in item_results {
+    for (bot, res) in grouped.results {
         let is_local = bot.server_name.is_none();
         if is_local {
             local_total += 1;
@@ -729,16 +812,18 @@ where
     let mut envs: Vec<String> = Vec::new();
     let mut bot_id_by_env_name: HashMap<String, HashMap<String, String>> = HashMap::new();
     for bot in &bots {
-        let env_sel = if bot.environment.trim().is_empty() {
-            "local".to_owned()
-        } else {
-            bot.environment.trim().to_owned()
-        };
-        if !envs.iter().any(|e| e == &env_sel) {
-            envs.push(env_sel.clone());
+        let env_sel = RemoteEnvBackoffTracker::normalize_env_key(&bot.environment);
+        if env_sel != "local"
+            && (grouped.failed_remote_envs.contains(env_sel)
+                || (!force_remote && backoff.should_skip(env_sel, now)))
+        {
+            continue;
+        }
+        if !envs.iter().any(|e| e == env_sel) {
+            envs.push(env_sel.to_owned());
         }
         bot_id_by_env_name
-            .entry(env_sel)
+            .entry(env_sel.to_owned())
             .or_default()
             .insert(bot.name.clone(), bot.id.clone());
     }
@@ -754,30 +839,42 @@ where
             env_sel.clone(),
             "--json".to_owned(),
         ];
+        let timeout = if env_sel == "local" {
+            CLI_TIMEOUT
+        } else {
+            REMOTE_CLI_TIMEOUT
+        };
         let name_map = bot_id_by_env_name.get(env_sel);
-        let parsed = run_cli(&args, CLI_TIMEOUT)
+        let parsed = run_cli(&args, timeout)
             .ok()
             .filter(|out| out.success)
             .and_then(|out| name_map.and_then(|m| parse_regia_worktrees(&out.stdout, m)));
-        parsed
+        (env_sel.clone(), parsed)
     });
 
     let mut worktree_summaries: HashMap<String, BotWorktreeSummary> = HashMap::new();
     let mut raw_workers: Vec<RegiaWorkerDto> = Vec::new();
-    for parsed in wt_results.into_iter().flatten() {
-        for (bot_id, st) in parsed.by_bot_id {
-            let entry = worktree_summaries.entry(bot_id).or_default();
-            entry.working |= st.working;
-            if st.last_activity_at >= entry.last_activity_at {
-                entry.last_activity_at = st.last_activity_at;
-                if st.current_task.is_some() {
+    for (env_sel, parsed_opt) in wt_results {
+        if let Some(parsed) = parsed_opt {
+            if env_sel != "local" {
+                backoff.record_success(&env_sel);
+            }
+            for (bot_id, st) in parsed.by_bot_id {
+                let entry = worktree_summaries.entry(bot_id).or_default();
+                entry.working |= st.working;
+                if st.last_activity_at >= entry.last_activity_at {
+                    entry.last_activity_at = st.last_activity_at;
+                    if st.current_task.is_some() {
+                        entry.current_task = st.current_task;
+                    }
+                } else if entry.current_task.is_none() && st.current_task.is_some() {
                     entry.current_task = st.current_task;
                 }
-            } else if entry.current_task.is_none() && st.current_task.is_some() {
-                entry.current_task = st.current_task;
             }
+            raw_workers.extend(parsed.workers);
+        } else if env_sel != "local" {
+            backoff.record_failure(&env_sel, now);
         }
-        raw_workers.extend(parsed.workers);
     }
 
     assemble_regia_snapshot(
@@ -801,9 +898,46 @@ fn collect_snapshot_live(app: &tauri::AppHandle, home: &Path, force: bool) -> Re
         orca_monitor::cached_fresh_bots(app)
     };
     let local_hosted_ids = orca_bridge::read_local_hosted_bot_ids(home);
-    collect_snapshot_with_runner(cached_bots, &local_hosted_ids, |args, timeout| {
-        run_orca_command(&exe, home, args, timeout)
-    })
+    let bots = match cached_bots {
+        Some(list) if !list.is_empty() => list,
+        _ => match discover_bots_with_runner(&local_hosted_ids, |args, timeout| {
+            run_orca_command(&exe, home, args, timeout)
+        }) {
+            Ok((list, _)) => list,
+            Err(message) => return RegiaSnapshotDto::fallback(true, message),
+        },
+    };
+    let now = Instant::now();
+    let mut backoff = RemoteEnvBackoffTracker::default();
+    if !force {
+        for bot in &bots {
+            let env_key = RemoteEnvBackoffTracker::normalize_env_key(&bot.environment);
+            if env_key != "local" && orca_monitor::should_skip_remote_env(app, env_key) {
+                backoff.record_failure(env_key, now);
+            }
+        }
+    }
+    let probed_envs: HashSet<String> = bots
+        .iter()
+        .map(|b| RemoteEnvBackoffTracker::normalize_env_key(&b.environment).to_owned())
+        .filter(|e| e != "local" && (force || !backoff.should_skip(e, now)))
+        .collect();
+    let snap = collect_snapshot_with_runner_and_backoff(
+        Some(bots),
+        &local_hosted_ids,
+        force,
+        &mut backoff,
+        now,
+        |args, timeout| run_orca_command(&exe, home, args, timeout),
+    );
+    for env in probed_envs {
+        if backoff.should_skip(&env, now) {
+            orca_monitor::record_remote_env_failure(app, &env);
+        } else {
+            orca_monitor::record_remote_env_success(app, &env);
+        }
+    }
+    snap
 }
 
 #[tauri::command]
@@ -812,6 +946,18 @@ pub(super) async fn orca_regia_snapshot(
     force: Option<bool>,
 ) -> RegiaSnapshotDto {
     let force = force.unwrap_or(false);
+    let main_active = app
+        .get_webview_window("main")
+        .is_some_and(|w| {
+            w.is_visible().unwrap_or(false)
+                && !w.is_minimized().unwrap_or(false)
+                && w.is_focused().unwrap_or(false)
+        });
+    let ttl = if main_active {
+        REGIA_CACHE_TTL
+    } else {
+        REGIA_INACTIVE_CACHE_TTL
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let Ok(home) = app.path().home_dir() else {
             return RegiaSnapshotDto::fallback(false, "无法获取用户目录");
@@ -819,7 +965,7 @@ pub(super) async fn orca_regia_snapshot(
         let Some(cache) = app.try_state::<RegiaSnapshotCacheState>() else {
             return collect_snapshot_live(&app, &home, force);
         };
-        cache.get_or_fetch_at(force, Instant::now(), || {
+        cache.get_or_fetch_with_ttl(force, Instant::now(), ttl, || {
             collect_snapshot_live(&app, &home, force)
         })
     })
@@ -1185,5 +1331,130 @@ mod tests {
         assert_eq!(v_healthy["running"], true);
         assert!(v_healthy.get("error").is_none());
         assert!(v_healthy["bots"][0].get("currentTask").is_none());
+    }
+
+    #[test]
+    fn single_flight_coalesces_concurrent_fetches_and_respects_inactive_ttl() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let cache = Arc::new(RegiaSnapshotCacheState::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let t0 = Instant::now();
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let cache = Arc::clone(&cache);
+            let calls = Arc::clone(&calls);
+            handles.push(thread::spawn(move || {
+                cache.get_or_fetch_with_ttl(false, t0, REGIA_CACHE_TTL, || {
+                    let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    thread::sleep(Duration::from_millis(60));
+                    RegiaSnapshotDto {
+                        fetched_at: n as i64,
+                        installed: true,
+                        running: true,
+                        error: None,
+                        summary: RegiaSummaryDto::default(),
+                        bots: Vec::new(),
+                        workers: Vec::new(),
+                        items: Vec::new(),
+                    }
+                })
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.join().unwrap().fetched_at, 1);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Inactive window uses 60s TTL: cache hit at +30s, refresh past +60s.
+        let hit = cache.get_or_fetch_with_ttl(
+            false,
+            t0 + Duration::from_secs(30),
+            REGIA_INACTIVE_CACHE_TTL,
+            || panic!("inactive TTL should hit cached snapshot"),
+        );
+        assert_eq!(hit.fetched_at, 1);
+        let refreshed = cache.get_or_fetch_with_ttl(
+            false,
+            t0 + Duration::from_secs(61),
+            REGIA_INACTIVE_CACHE_TTL,
+            || RegiaSnapshotDto {
+                fetched_at: 2,
+                installed: true,
+                running: true,
+                error: None,
+                summary: RegiaSummaryDto::default(),
+                bots: Vec::new(),
+                workers: Vec::new(),
+                items: Vec::new(),
+            },
+        );
+        assert_eq!(refreshed.fetched_at, 2);
+    }
+
+    #[test]
+    fn collect_snapshot_skips_backed_off_and_failed_remote_envs_for_items_and_worktrees() {
+        use std::sync::Mutex;
+
+        let local_bot = make_cached_bot("bot-local", "Local", false);
+        let mut dead_bot_1 = make_cached_bot("bot-dead-1", "Dead1", false);
+        dead_bot_1.environment = "env-dead".to_owned();
+        dead_bot_1.server_name = Some("DeadSrv".to_owned());
+        dead_bot_1.is_local_hosted = false;
+        let mut dead_bot_2 = make_cached_bot("bot-dead-2", "Dead2", false);
+        dead_bot_2.environment = "env-dead".to_owned();
+        dead_bot_2.server_name = Some("DeadSrv".to_owned());
+        dead_bot_2.is_local_hosted = false;
+        let mut skipped_bot = make_cached_bot("bot-skip", "Skip", false);
+        skipped_bot.environment = "env-skip".to_owned();
+        skipped_bot.server_name = Some("SkipSrv".to_owned());
+        skipped_bot.is_local_hosted = false;
+
+        let mut backoff = RemoteEnvBackoffTracker::default();
+        let t0 = Instant::now();
+        backoff.record_failure("env-skip", t0);
+
+        let calls = Mutex::new(Vec::<String>::new());
+        let snap = collect_snapshot_with_runner_and_backoff(
+            Some(vec![local_bot, dead_bot_1, dead_bot_2, skipped_bot]),
+            &HashSet::new(),
+            false,
+            &mut backoff,
+            t0 + Duration::from_secs(5),
+            |args, _timeout| {
+                let joined = args.join(" ");
+                calls.lock().unwrap().push(joined.clone());
+                if joined.contains("env-dead") {
+                    return Err(RunError::Timeout);
+                }
+                if joined.contains("worktree ps") {
+                    return Ok(CommandOutput {
+                        success: true,
+                        stdout: r#"{"ok":true,"result":{"worktrees":[]}}"#.to_owned(),
+                        stderr: String::new(),
+                    });
+                }
+                Ok(CommandOutput {
+                    success: true,
+                    stdout: r#"{"ok":true,"result":{"items":[]}}"#.to_owned(),
+                    stderr: String::new(),
+                })
+            },
+        );
+        assert!(snap.installed);
+        assert!(snap.running);
+        let recorded = calls.into_inner().unwrap();
+        assert_eq!(recorded.iter().filter(|c| c.contains("env-dead")).count(), 1);
+        assert_eq!(recorded.iter().filter(|c| c.contains("env-skip")).count(), 0);
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|c| c.contains("worktree ps") && c.contains("local"))
+                .count(),
+            1
+        );
+        assert!(backoff.should_skip("env-dead", t0 + Duration::from_secs(10)));
     }
 }

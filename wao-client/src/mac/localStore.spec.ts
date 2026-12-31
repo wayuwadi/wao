@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createLocalStore, type LocalStoreBridge, type OutboxItem } from "./localStore";
 
 function memoryBridge() {
@@ -263,5 +263,42 @@ describe("localStore", () => {
     expect(remaining.map((r) => r.path)).toEqual(["/api/kb-groups/g1", "/api/calendar/agenda/ev1"]);
     expect(remaining[0].lastError).toBe("名称冲突");
     expect(remaining[1].lastError).toBe("network timeout");
+  });
+
+  it("getUpdatedAt 返回时间戳且 setManyIfChanged 跳过未变化载荷的 IPC 写入", async () => {
+    const { bridge } = memoryBridge();
+    const putCache = vi.spyOn(bridge, "putCache");
+    const store = createLocalStore(bridge);
+    store.hydrate(
+      {
+        "kb-groups": { payload: [{ id: "g1", name: "常用" }], updatedAt: 100 },
+        areas: { payload: [{ id: "a1", name: "工作" }], updatedAt: 100 },
+      },
+      [],
+    );
+
+    expect(store.getUpdatedAt("kb-groups")).toBe(100);
+    expect(store.getUpdatedAt("missing")).toBeUndefined();
+
+    // 载荷完全相同：不触发 putCache IPC，但更新内存 updatedAt
+    const unchangedCount = await store.setManyIfChanged([
+      { key: "kb-groups", payload: [{ id: "g1", name: "常用" }], updatedAt: 250 },
+      { key: "areas", payload: [{ id: "a1", name: "工作" }], updatedAt: 250 },
+    ]);
+    expect(unchangedCount).toBe(0);
+    expect(putCache).not.toHaveBeenCalled();
+    expect(store.getUpdatedAt("kb-groups")).toBe(250);
+
+    // 仅变化项触发 putCache IPC
+    const changedCount = await store.setManyIfChanged([
+      { key: "kb-groups", payload: [{ id: "g1", name: "常用" }], updatedAt: 300 },
+      { key: "areas", payload: [{ id: "a1", name: "生活" }], updatedAt: 300 },
+    ]);
+    expect(changedCount).toBe(1);
+    expect(putCache).toHaveBeenCalledTimes(1);
+    expect(putCache).toHaveBeenCalledWith([
+      { key: "areas", payload: [{ id: "a1", name: "生活" }], updatedAt: 300 },
+    ]);
+    expect(store.getUpdatedAt("areas")).toBe(300);
   });
 });

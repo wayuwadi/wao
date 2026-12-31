@@ -204,6 +204,7 @@ extern "C" fn on_mac_power_event(event_kind: libc::c_int) {
         2 => {
             app.state::<State>().reset_presence_offline_dedup();
             orca_relay::notify_system_wake();
+            orca_monitor::notify_system_wake(app);
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.eval(
                     "if (!document.hidden && navigator.onLine) { \
@@ -972,6 +973,12 @@ fn connect(path: &Path, key: &str, readonly: bool) -> Result<Connection> {
                 byte_size INTEGER NOT NULL,
                 sha256 TEXT NOT NULL,
                 last_accessed INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS asset_refs(
+                path TEXT NOT NULL,
+                record_id TEXT NOT NULL,
+                hash TEXT NOT NULL,
+                PRIMARY KEY(path, record_id)
             );",
         )?;
     }
@@ -990,25 +997,617 @@ fn set(db: &Connection, key: &str, val: &str) -> Result<()> {
     db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, val))?;
     Ok(())
 }
+const OVERSIZED_NOTE_DEFER_BYTES: usize = 256 * 1024;
+const NOTE_PREVIEW_MAX_CHARS: usize = 500;
+const MAX_DEFERRED_ASSET_REFS: usize = 500;
+
+fn strip_base64_data_urls(input: &str) -> String {
+    if !input.contains(";base64,") {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("data:") {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        let Some(marker) = tail.find(";base64,") else {
+            out.push_str("data:");
+            rest = &tail["data:".len()..];
+            continue;
+        };
+        let header = &tail["data:".len()..marker];
+        let valid_header = !header.is_empty()
+            && header
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'+' | b'.' | b'-'));
+        if !valid_header {
+            out.push_str("data:");
+            rest = &tail["data:".len()..];
+            continue;
+        }
+        let after_marker = &tail[marker + ";base64,".len()..];
+        let end = after_marker
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')))
+            .unwrap_or(after_marker.len());
+        rest = &after_marker[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_markdown_code_for_refs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence: Option<(char, usize)> = None;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if let Some((fc, flen)) = in_fence {
+            let count = trimmed.chars().take_while(|&c| c == fc).count();
+            if count >= flen && trimmed[count..].trim().is_empty() {
+                in_fence = None;
+            }
+            continue;
+        }
+        let fence_char = trimmed.chars().next();
+        if matches!(fence_char, Some('`' | '~')) {
+            let fc = fence_char.unwrap();
+            let count = trimmed.chars().take_while(|&c| c == fc).count();
+            let lead_ws = line.len() - trimmed.len();
+            if lead_ws <= 3 && count >= 3 {
+                in_fence = Some((fc, count));
+                continue;
+            }
+        }
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '`' {
+                let mut closed = false;
+                let mut buf = String::new();
+                while let Some(nc) = chars.next() {
+                    if nc == '`' {
+                        closed = true;
+                        break;
+                    }
+                    buf.push(nc);
+                }
+                if !closed {
+                    out.push('`');
+                    out.push_str(&buf);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+fn collect_asset_paths_in_text(text: &str, found: &mut std::collections::BTreeSet<String>) {
+    let mut rest = text;
+    while let Some(pos) = rest.find("/api/") {
+        let candidate = &rest[pos..];
+        let end = candidate
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-')))
+            .unwrap_or(candidate.len());
+        let token = &candidate[..end];
+        if web_protocol::is_legacy_asset_path(token) {
+            found.insert(token.to_owned());
+        }
+        rest = &candidate[end.max(5)..];
+    }
+}
+
+fn collect_asset_paths_in_value(value: &Value, found: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::String(s) => collect_asset_paths_in_text(s, found),
+        Value::Array(arr) => {
+            for item in arr {
+                collect_asset_paths_in_value(item, found);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                collect_asset_paths_in_value(v, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_asset_paths_in_tiptap(node: &Value, found: &mut std::collections::BTreeSet<String>) {
+    match node {
+        Value::Array(arr) => {
+            for child in arr {
+                collect_asset_paths_in_tiptap(child, found);
+            }
+        }
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("codeBlock") {
+                return;
+            }
+            if map
+                .get("marks")
+                .and_then(Value::as_array)
+                .is_some_and(|marks| {
+                    marks
+                        .iter()
+                        .any(|m| m.get("type").and_then(Value::as_str) == Some("code"))
+                })
+            {
+                return;
+            }
+            if let Some(attrs) = map.get("attrs") {
+                collect_asset_paths_in_value(attrs, found);
+            }
+            if let Some(marks) = map.get("marks").and_then(Value::as_array) {
+                for mark in marks {
+                    if let Some(attrs) = mark.get("attrs") {
+                        collect_asset_paths_in_value(attrs, found);
+                    }
+                }
+            }
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                let stripped = strip_markdown_code_for_refs(text);
+                collect_asset_paths_in_text(&stripped, found);
+            }
+            if let Some(content) = map.get("content") {
+                collect_asset_paths_in_tiptap(content, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_asset_refs_from_row(row: &Value) -> Vec<String> {
+    let mut found = std::collections::BTreeSet::new();
+    if let Some(body) = row["value"]["body"].as_str() {
+        if !body.is_empty() {
+            let stripped = strip_markdown_code_for_refs(body);
+            collect_asset_paths_in_text(&stripped, &mut found);
+        }
+    }
+    if let Some(md) = row["value"]["rich"]["markdown"].as_str() {
+        if !md.is_empty() {
+            let stripped = strip_markdown_code_for_refs(md);
+            collect_asset_paths_in_text(&stripped, &mut found);
+        }
+    }
+    if let Some(doc) = row["value"]["rich"].get("document") {
+        collect_asset_paths_in_tiptap(doc, &mut found);
+    }
+    if let Some(files) = row["files"].as_array() {
+        for f in files {
+            if let Some(path) = f["path"].as_str() {
+                if !path.is_empty() {
+                    found.insert(path.to_owned());
+                }
+            }
+        }
+    }
+    found.into_iter().take(MAX_DEFERRED_ASSET_REFS).collect()
+}
+
+fn infer_drawing_engine(row: &Value) -> &'static str {
+    let candidate = row["web"]["engine"]
+        .as_str()
+        .or_else(|| row["value"]["engine"].as_str());
+    match candidate {
+        Some("drawio") => return "drawio",
+        Some("excalidraw") => return "excalidraw",
+        _ => {}
+    }
+    let scene = row["value"]["body"]
+        .as_str()
+        .or_else(|| row["web"]["sceneJson"].as_str());
+    if let Some(s) = scene {
+        if s.contains("\"wao-drawio\"") {
+            if let Ok(parsed) = serde_json::from_str::<Value>(s) {
+                if parsed["type"].as_str() == Some("wao-drawio") {
+                    return "drawio";
+                }
+            }
+        }
+    }
+    "excalidraw"
+}
+
+fn extract_plain_text_from_tiptap(node: &Value, out: &mut String, limit: Option<usize>) {
+    if let Some(max) = limit {
+        if out.chars().count() >= max {
+            return;
+        }
+    }
+    match node {
+        Value::Array(arr) => {
+            for child in arr {
+                extract_plain_text_from_tiptap(child, out, limit);
+                if let Some(max) = limit {
+                    if out.chars().count() >= max {
+                        break;
+                    }
+                }
+            }
+        }
+        Value::Object(map) => {
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                let clean = strip_base64_data_urls(text);
+                if let Some(max) = limit {
+                    let rem = max.saturating_sub(out.chars().count());
+                    out.extend(clean.chars().take(rem));
+                } else {
+                    out.push_str(&clean);
+                }
+                return;
+            }
+            let kind = map.get("type").and_then(Value::as_str);
+            if kind == Some("hardBreak") {
+                out.push('\n');
+                return;
+            }
+            if let Some(content) = map.get("content") {
+                extract_plain_text_from_tiptap(content, out, limit);
+                let within_limit = limit.is_none_or(|max| out.chars().count() < max);
+                if within_limit
+                    && matches!(kind, Some("paragraph" | "heading" | "listItem"))
+                {
+                    out.push('\n');
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn json_len_hint(v: &Value) -> usize {
+    match v {
+        Value::Null => 0,
+        Value::String(s) => s.len(),
+        _ => v.to_string().len(),
+    }
+}
+
+fn estimate_row_heavy_bytes(row: &Value) -> usize {
+    row["value"]["body"].as_str().map_or(0, str::len)
+        + row["base"]["body"].as_str().map_or(0, str::len)
+        + json_len_hint(&row["value"]["rich"])
+        + json_len_hint(&row["web"]["content"])
+        + row["web"]["blocks"]
+            .as_array()
+            .filter(|b| !b.is_empty())
+            .map_or(0, |b| Value::Array(b.clone()).to_string().len())
+        + row["web"]["sceneJson"].as_str().map_or(0, str::len)
+}
+
+fn is_clean_deferrable_row(row: &Value) -> bool {
+    if row["bodyDeferred"] == true
+        || row["dirty"] == true
+        || row["deleted"] == true
+        || row["purge"] == true
+        || row.get("flight").is_some_and(|v| !v.is_null())
+        || row.get("taskFlight").is_some_and(|v| !v.is_null())
+        || row.get("conflict").is_some_and(|v| !v.is_null())
+        || row.get("blocked").is_some_and(|v| !v.is_null())
+        || row["copies"].as_array().is_some_and(|c| !c.is_empty())
+    {
+        return false;
+    }
+    matches!(
+        row["value"]["kind"].as_str(),
+        Some("doc" | "drawing" | "note")
+    )
+}
+
+fn slim_record_for_snapshot(row: &Value) -> Option<Value> {
+    if !is_clean_deferrable_row(row) {
+        return None;
+    }
+    let kind = row["value"]["kind"].as_str()?;
+    let has_heavy = row["value"]["body"].as_str().is_some_and(|s| !s.is_empty())
+        || row["value"].get("rich").is_some_and(|v| !v.is_null())
+        || row["web"].get("content").is_some_and(|v| !v.is_null())
+        || row["web"]["blocks"]
+            .as_array()
+            .is_some_and(|b| !b.is_empty())
+        || row["web"]["sceneJson"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        || row["base"]["body"].as_str().is_some_and(|s| !s.is_empty())
+        || row["base"].get("rich").is_some_and(|v| !v.is_null());
+    if !has_heavy {
+        return None;
+    }
+    if kind == "note" && estimate_row_heavy_bytes(row) <= OVERSIZED_NOTE_DEFER_BYTES {
+        return None;
+    }
+
+    let mut slim = row.clone();
+    let drawing_engine = (kind == "drawing").then(|| infer_drawing_engine(row));
+    let note_preview = if kind == "note" {
+        let mut preview = String::new();
+        if let Some(doc) = row["value"]["rich"].get("document") {
+            if !doc.is_null() {
+                extract_plain_text_from_tiptap(doc, &mut preview, Some(NOTE_PREVIEW_MAX_CHARS));
+            }
+        }
+        let trimmed = preview.trim().to_owned();
+        if !trimmed.is_empty() {
+            trimmed
+        } else {
+            let fallback = row["value"]["rich"]["markdown"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| row["value"]["body"].as_str())
+                .unwrap_or("");
+            strip_base64_data_urls(fallback)
+                .chars()
+                .take(NOTE_PREVIEW_MAX_CHARS)
+                .collect()
+        }
+    } else {
+        String::new()
+    };
+
+    if let Some(val) = slim.get_mut("value").and_then(Value::as_object_mut) {
+        val.insert("body".into(), json!(note_preview));
+        val.insert("rich".into(), Value::Null);
+        if let Some(engine) = drawing_engine {
+            val.insert("engine".into(), json!(engine));
+        }
+    }
+    if let Some(base) = slim.get_mut("base").and_then(Value::as_object_mut) {
+        base.insert("body".into(), json!(""));
+        base.insert("rich".into(), Value::Null);
+        if let Some(engine) = drawing_engine {
+            base.insert("engine".into(), json!(engine));
+        }
+    }
+    if let Some(web) = slim.get_mut("web").and_then(Value::as_object_mut) {
+        web.remove("content");
+        web.remove("blocks");
+        web.remove("sceneJson");
+        if let Some(engine) = drawing_engine {
+            web.insert("engine".into(), json!(engine));
+        }
+    }
+    let refs = if kind == "drawing" {
+        Vec::new()
+    } else {
+        extract_asset_refs_from_row(row)
+    };
+    if let Some(obj) = slim.as_object_mut() {
+        obj.insert("bodyDeferred".into(), json!(true));
+        if refs.is_empty() {
+            obj.remove("deferredAssetRefs");
+        } else {
+            obj.insert("deferredAssetRefs".into(), json!(refs));
+        }
+    }
+    Some(slim)
+}
+
+fn merge_deferred_row(incoming: &Value, existing: &Value) -> Value {
+    let mut merged = incoming.clone();
+    if let (Some(dst), Some(src)) = (
+        merged.get_mut("value").and_then(Value::as_object_mut),
+        existing.get("value").and_then(Value::as_object),
+    ) {
+        if let Some(body) = src.get("body") {
+            dst.insert("body".into(), body.clone());
+        }
+        if let Some(rich) = src.get("rich") {
+            dst.insert("rich".into(), rich.clone());
+        }
+        if !dst.contains_key("engine") {
+            if let Some(engine) = src.get("engine") {
+                dst.insert("engine".into(), engine.clone());
+            }
+        }
+    }
+    if let (Some(dst), Some(src)) = (
+        merged.get_mut("base").and_then(Value::as_object_mut),
+        existing.get("base").and_then(Value::as_object),
+    ) {
+        if let Some(body) = src.get("body") {
+            dst.insert("body".into(), body.clone());
+        }
+        if let Some(rich) = src.get("rich") {
+            dst.insert("rich".into(), rich.clone());
+        }
+        if !dst.contains_key("engine") {
+            if let Some(engine) = src.get("engine") {
+                dst.insert("engine".into(), engine.clone());
+            }
+        }
+    }
+    if let (Some(dst), Some(src)) = (
+        merged.get_mut("web").and_then(Value::as_object_mut),
+        existing.get("web").and_then(Value::as_object),
+    ) {
+        for field in ["content", "blocks", "sceneJson"] {
+            if !dst.contains_key(field) {
+                if let Some(val) = src.get(field) {
+                    dst.insert(field.into(), val.clone());
+                }
+            }
+        }
+    }
+    if let Some(obj) = merged.as_object_mut() {
+        obj.remove("bodyDeferred");
+        obj.remove("deferredAssetRefs");
+    }
+    merged
+}
+
+fn sync_asset_refs(tx: &rusqlite::Transaction<'_>, id: &str, row: &Value) -> Result<()> {
+    tx.execute("DELETE FROM asset_refs WHERE record_id=?", [id])?;
+    if row["deleted"] == true || row["deadline"].as_i64().unwrap_or(0) < 0 {
+        return Ok(());
+    }
+    if let Some(files) = row["files"].as_array() {
+        for f in files {
+            if let (Some(path), Some(h)) = (f["path"].as_str(), f["hash"].as_str()) {
+                if !path.is_empty() && !h.is_empty() {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO asset_refs (path, record_id, hash) VALUES (?,?,?)",
+                        params![path, id, h],
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn record_get(db: &Connection, key: &str) -> Result<Value> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT payload FROM records WHERE id=? AND (deadline=0 OR deadline>?)",
+            params![key, now()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match raw {
+        Some(payload) => Ok(serde_json::from_str(&payload)?),
+        None => Ok(Value::Null),
+    }
+}
+
+fn search_docs_snapshot(db: &Connection) -> Result<Vec<Value>> {
+    let mut stmt = db.prepare(
+        "SELECT payload FROM records WHERE deadline=0 OR deadline>? ORDER BY rowid DESC",
+    )?;
+    let mut rows = stmt.query([now()])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let raw = r.get_ref(0)?.as_str()?;
+        if !raw.contains("\"doc\"") && !raw.contains("\"note\"") {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        if row["deleted"] == true {
+            continue;
+        }
+        let kind = row["value"]["kind"].as_str().unwrap_or("");
+        if kind != "doc" && kind != "note" {
+            continue;
+        }
+        if row["web"]["archived"] == true {
+            continue;
+        }
+        let v = &row["value"];
+        let raw_web = &row["web"];
+        let mut plain = String::new();
+        if let Some(doc) = v["rich"].get("document") {
+            if !doc.is_null() {
+                extract_plain_text_from_tiptap(doc, &mut plain, None);
+            }
+        }
+        let body = if !plain.trim().is_empty() {
+            plain
+        } else {
+            let fallback = v["rich"]["markdown"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| v["body"].as_str())
+                .unwrap_or("");
+            strip_base64_data_urls(fallback)
+        };
+        let kb_id = if kind == "note" {
+            json!("kb-notes")
+        } else {
+            v["parent"].clone()
+        };
+        let folder_id = if let Some(folder) = v["folder"].as_str().filter(|s| !s.is_empty()) {
+            json!(folder)
+        } else if kind == "note" {
+            json!("kb-notes-f")
+        } else {
+            json!(format!("f-{}", v["parent"].as_str().unwrap_or("")))
+        };
+        let updated = raw_web["updated"].as_str().unwrap_or("");
+        let created = raw_web["created"].as_str().unwrap_or(updated);
+        let rev = raw_web["rev"]
+            .as_i64()
+            .or_else(|| {
+                v["version"]
+                    .as_str()
+                    .and_then(|s| s.split(':').next())
+                    .and_then(|s| s.parse::<i64>().ok())
+            })
+            .unwrap_or(1);
+        let mut item = json!({
+            "id": v["id"],
+            "title": v["title"].as_str().unwrap_or(""),
+            "kbId": kb_id,
+            "folderId": folder_id,
+            "author": raw_web["author"].as_str().unwrap_or(""),
+            "created": created,
+            "updated": updated,
+            "rev": rev,
+            "tags": raw_web["tags"].as_array().cloned().unwrap_or_default(),
+            "links": raw_web["links"].as_array().cloned().unwrap_or_default(),
+            "backlinks": raw_web["backlinks"].as_array().cloned().unwrap_or_default(),
+            "archived": false,
+            "blocks": [],
+            "content": { "version": 1, "document": null, "markdown": body },
+            "bodyLoaded": true,
+            "detailLoaded": false,
+        });
+        if let Some(obj) = item.as_object_mut() {
+            if let Some(page_type) = raw_web.get("pageType") {
+                obj.insert("pageType".into(), page_type.clone());
+            }
+            if let Some(drawing_id) = raw_web.get("drawingId") {
+                obj.insert("drawingId".into(), drawing_id.clone());
+            }
+        }
+        out.push(item);
+    }
+    Ok(out)
+}
+
 fn commit(db: &mut Connection, rows: &Value) -> Result<()> {
     let tx = db.transaction()?;
     for row in rows.as_array().ok_or("资料格式错误")? {
         let id = text(row, "key")?;
-        tx.execute("DELETE FROM search WHERE id=?", [id])?;
-        tx.execute("DELETE FROM records WHERE id=?", [id])?;
         if row["purge"] == true {
+            tx.execute("DELETE FROM search WHERE id=?", [id])?;
+            tx.execute("DELETE FROM records WHERE id=?", [id])?;
+            tx.execute("DELETE FROM asset_refs WHERE record_id=?", [id])?;
             continue;
         }
-        let v = &row["value"];
-        let deadline = row["deadline"].as_i64().unwrap_or(0);
+        let existing_raw: Option<String> = if row["bodyDeferred"] == true {
+            tx.query_row("SELECT payload FROM records WHERE id=?", [id], |r| r.get(0))
+                .optional()?
+        } else {
+            None
+        };
+        let owned_row = if let Some(raw) = existing_raw {
+            let existing: Value = serde_json::from_str(&raw)?;
+            merge_deferred_row(row, &existing)
+        } else if row["bodyDeferred"] == true {
+            let mut stripped = row.clone();
+            if let Some(obj) = stripped.as_object_mut() {
+                obj.remove("bodyDeferred");
+                obj.remove("deferredAssetRefs");
+            }
+            stripped
+        } else {
+            row.clone()
+        };
+        let v = &owned_row["value"];
+        let deadline = owned_row["deadline"].as_i64().unwrap_or(0);
         if v["shared"] == true && deadline == 0 {
             return Err("缺少共享授权".into());
         }
+        tx.execute("DELETE FROM search WHERE id=?", [id])?;
+        tx.execute("DELETE FROM records WHERE id=?", [id])?;
         tx.execute(
             "INSERT INTO records VALUES (?,?,?)",
-            params![id, row.to_string(), deadline],
+            params![id, owned_row.to_string(), deadline],
         )?;
-        if row["deleted"] != true && deadline >= 0 {
+        if owned_row["deleted"] != true && deadline >= 0 {
             let content = format!(
                 "{}\n{}",
                 text(v, "title")?,
@@ -1020,6 +1619,7 @@ fn commit(db: &mut Connection, rows: &Value) -> Result<()> {
             );
             tx.execute("INSERT INTO search VALUES (?,?)", (id, content))?;
         }
+        sync_asset_refs(&tx, id, &owned_row)?;
     }
     tx.commit()?;
     Ok(())
@@ -1793,6 +2393,8 @@ fn handle(v: &mut Vault, online: bool, action: &str, a: &Value) -> Result<Value>
             return Ok(Value::Null);
         }
         "list" => return Ok(json!(list(db, a["query"].as_str().unwrap_or(""))?)),
+        "record_get" => return record_get(db, text(a, "key")?),
+        "search_docs_snapshot" => return Ok(json!(search_docs_snapshot(db)?)),
         "commit" => commit(db, &a["rows"])?,
         "export" => {
             let name = text(a, "name")?.replace(['/', ':', '\\'], "-");
@@ -1988,8 +2590,8 @@ async fn prepare_update(app: &tauri::AppHandle, state: &State, profile: &str) ->
     v.prepared = Some(PreparedUpdate::Server(Box::new(update), bytes));
     Ok(meta)
 }
-// Records are serialized once by commit(). Avoid parsing, cloning and encoding every
-// rich document again on unlock. Only the main window may read the current profile.
+// Records are serialized once by commit(). Defer clean heavy doc/drawing/oversized-note
+// bodies on unlock so multi-GB SQLite payloads stay out of WebKit memory until opened.
 fn workspace_bytes(db: &Connection) -> Result<Vec<u8>> {
     let mut query = db.prepare(
         "SELECT payload FROM records WHERE deadline=0 OR deadline>? ORDER BY rowid DESC",
@@ -2000,7 +2602,19 @@ fn workspace_bytes(db: &Connection) -> Result<Vec<u8>> {
         if bytes.len() > 1 {
             bytes.push(b',');
         }
-        bytes.extend_from_slice(row.get_ref(0)?.as_str()?.as_bytes());
+        let raw = row.get_ref(0)?.as_str()?;
+        let might_defer = raw.contains("\"doc\"")
+            || raw.contains("\"drawing\"")
+            || (raw.contains("\"note\"") && raw.len() > OVERSIZED_NOTE_DEFER_BYTES);
+        if might_defer {
+            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                if let Some(slim) = slim_record_for_snapshot(&parsed) {
+                    bytes.extend_from_slice(slim.to_string().as_bytes());
+                    continue;
+                }
+            }
+        }
+        bytes.extend_from_slice(raw.as_bytes());
     }
     bytes.push(b']');
     Ok(bytes)
@@ -3680,6 +4294,10 @@ pub fn run() {
         })
         .on_window_event(|w, e| {
             #[cfg(target_os = "macos")]
+            if w.label() == "main" && matches!(e, tauri::WindowEvent::Focused(true)) {
+                orca_monitor::notify_window_activity(w.app_handle());
+            }
+            #[cfg(target_os = "macos")]
             if matches!(e, tauri::WindowEvent::Focused(false)) {
                 if let Some(webview) = w.app_handle().get_webview_window(w.label()) {
                     if w.label().starts_with("quick-note-") {
@@ -4527,6 +5145,220 @@ mod tests {
         );
         state.clear_http_and_avatars()?;
         assert_eq!(state.presence.cached_device_id(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_snapshot_defers_heavy_rows_merges_losslessly_and_serves_search() -> Result<()> {
+        let dir = std::env::temp_dir().join(random()?);
+        fs::create_dir(&dir)?;
+        let file = dir.join("defer.db");
+        let mut db = connect(&file, &random()?, false)?;
+
+        let huge_text = "x".repeat(OVERSIZED_NOTE_DEFER_BYTES + 2048);
+        let doc_row = json!({
+            "key": "doc-k",
+            "deadline": 0,
+            "files": [{"name": "pic.png", "hash": "h1", "path": "/api/images/img9/raw"}],
+            "value": {
+                "id": "doc-1",
+                "kind": "doc",
+                "title": "架构文档",
+                "body": "正文内容包含检索关键词",
+                "parent": "kb-1",
+                "folder": "f-1",
+                "shared": false,
+                "version": "3:false:f-1",
+                "rich": {
+                    "version": 1,
+                    "document": {
+                        "type": "doc",
+                        "content": [{"type": "paragraph", "content": [{"type": "text", "text": "正文内容包含检索关键词 data:image/png;base64,AAAA=="}]}]
+                    },
+                    "markdown": "正文内容包含检索关键词 /api/images/inline1/raw `/api/images/code1/raw`"
+                }
+            },
+            "base": {
+                "id": "doc-1",
+                "kind": "doc",
+                "title": "架构文档",
+                "body": "正文内容包含检索关键词",
+                "parent": "kb-1",
+                "folder": "f-1",
+                "shared": false,
+                "version": "3:false:f-1",
+                "rich": {"version": 1, "document": null, "markdown": "正文内容包含检索关键词"}
+            },
+            "web": {
+                "id": "doc-1",
+                "rev": 3,
+                "content": {"version": 1, "document": null, "markdown": "正文内容包含检索关键词"},
+                "blocks": [{"p": "正文内容包含检索关键词"}],
+                "tags": ["arch"]
+            }
+        });
+        let drawing_row = json!({
+            "key": "drw-k",
+            "deadline": 0,
+            "files": [],
+            "value": {
+                "id": "drw-1",
+                "kind": "drawing",
+                "title": "流程图",
+                "body": "{\"type\":\"wao-drawio\",\"xml\":\"<mxfile/>\"}",
+                "shared": false,
+                "engine": "drawio",
+                "version": "2:false:"
+            },
+            "base": {
+                "id": "drw-1",
+                "kind": "drawing",
+                "title": "流程图",
+                "body": "{\"type\":\"wao-drawio\",\"xml\":\"<mxfile/>\"}",
+                "shared": false,
+                "engine": "drawio",
+                "version": "2:false:"
+            },
+            "web": {
+                "id": "drw-1",
+                "engine": "drawio",
+                "revision": 2,
+                "sceneJson": "{\"type\":\"wao-drawio\",\"xml\":\"<mxfile/>\"}"
+            }
+        });
+        let big_note = json!({
+            "key": "note-big",
+            "deadline": 0,
+            "files": [],
+            "value": {
+                "id": "n-big",
+                "kind": "note",
+                "title": "超大笔记",
+                "body": format!("data:image/png;base64,BBBB== {huge_text}"),
+                "shared": false,
+                "version": "1:false:"
+            },
+            "web": {"id": "n-big", "rev": 1}
+        });
+        let small_note = json!({
+            "key": "note-small",
+            "deadline": 0,
+            "files": [],
+            "value": {
+                "id": "n-small",
+                "kind": "note",
+                "title": "普通小记",
+                "body": "保留完整正文",
+                "shared": false,
+                "version": "1:false:"
+            },
+            "web": {"id": "n-small", "rev": 1}
+        });
+        let dirty_doc = json!({
+            "key": "doc-dirty",
+            "deadline": 0,
+            "dirty": true,
+            "files": [],
+            "value": {
+                "id": "doc-2",
+                "kind": "doc",
+                "title": "未保存文档",
+                "body": "草稿正文",
+                "parent": "kb-1",
+                "shared": false
+            }
+        });
+        commit(
+            &mut db,
+            &json!([doc_row, drawing_row, big_note, small_note, dirty_doc]),
+        )?;
+
+        let snap: Vec<Value> = serde_json::from_slice(&workspace_bytes(&db)?)?;
+        let by_key: std::collections::HashMap<_, _> = snap
+            .iter()
+            .map(|r| (r["key"].as_str().unwrap(), r))
+            .collect();
+
+        // Clean doc is deferred with refs (ignoring inline code) and base version preserved.
+        let s_doc = by_key["doc-k"];
+        assert_eq!(s_doc["bodyDeferred"], true);
+        assert_eq!(s_doc["value"]["body"], "");
+        assert!(s_doc["value"]["rich"].is_null());
+        assert_eq!(s_doc["base"]["version"], "3:false:f-1");
+        assert!(s_doc["web"].get("content").is_none());
+        assert!(s_doc["web"].get("blocks").is_none());
+        let refs: Vec<&str> = s_doc["deferredAssetRefs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(refs, vec!["/api/images/img9/raw", "/api/images/inline1/raw"]);
+
+        // Clean drawing is deferred with engine preserved.
+        let s_drw = by_key["drw-k"];
+        assert_eq!(s_drw["bodyDeferred"], true);
+        assert_eq!(s_drw["value"]["engine"], "drawio");
+        assert_eq!(s_drw["value"]["body"], "");
+        assert!(s_drw["web"].get("sceneJson").is_none());
+
+        // Oversized note is deferred with <= 500 char base64-stripped preview.
+        let s_big = by_key["note-big"];
+        assert_eq!(s_big["bodyDeferred"], true);
+        let preview = s_big["value"]["body"].as_str().unwrap();
+        assert!(preview.chars().count() <= NOTE_PREVIEW_MAX_CHARS);
+        assert!(!preview.contains(";base64,"));
+
+        // Normal note and dirty doc stay intact.
+        assert!(by_key["note-small"].get("bodyDeferred").is_none());
+        assert_eq!(by_key["note-small"]["value"]["body"], "保留完整正文");
+        assert!(by_key["doc-dirty"].get("bodyDeferred").is_none());
+        assert_eq!(by_key["doc-dirty"]["value"]["body"], "草稿正文");
+
+        // Lossless commit merge restores heavy body, FTS5 search, and asset_refs.
+        let mut metadata_update = s_doc.clone();
+        metadata_update["value"]["title"] = json!("架构文档-重命名");
+        metadata_update["web"]["archived"] = json!(false);
+        commit(&mut db, &json!([metadata_update]))?;
+
+        let full_doc = record_get(&db, "doc-k")?;
+        assert!(full_doc.get("bodyDeferred").is_none());
+        assert_eq!(full_doc["value"]["title"], "架构文档-重命名");
+        assert_eq!(full_doc["value"]["body"], "正文内容包含检索关键词");
+        assert!(full_doc["web"]["content"].is_object());
+        assert_eq!(list(&db, "检索关键词")?.len(), 1);
+        let ref_count: i64 = db.query_row(
+            "SELECT COUNT(*) FROM asset_refs WHERE record_id='doc-k' AND path='/api/images/img9/raw'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(ref_count, 1);
+
+        // Missing record returns Null.
+        assert!(record_get(&db, "nonexistent")?.is_null());
+
+        // search_docs_snapshot returns plain text without base64 blobs or drawings.
+        let search_docs = search_docs_snapshot(&db)?;
+        let search_doc = search_docs.iter().find(|d| d["id"] == "doc-1").unwrap();
+        assert_eq!(search_doc["bodyLoaded"], true);
+        assert_eq!(search_doc["detailLoaded"], false);
+        assert!(!search_doc["content"]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains(";base64,"));
+        assert!(search_docs.iter().all(|d| d["id"] != "drw-1"));
+
+        // Purge cleans asset_refs.
+        commit(&mut db, &json!([{"key": "doc-k", "purge": true}]))?;
+        let remaining_refs: i64 = db.query_row(
+            "SELECT COUNT(*) FROM asset_refs WHERE record_id='doc-k'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(remaining_refs, 0);
+
+        drop(db);
+        fs::remove_dir_all(dir)?;
         Ok(())
     }
 }

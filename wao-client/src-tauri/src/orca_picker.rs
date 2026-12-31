@@ -299,6 +299,12 @@ pub(super) fn hide(app: &tauri::AppHandle) {
     }
 }
 
+pub(super) fn is_visible(app: &tauri::AppHandle) -> bool {
+    app.try_state::<OrcaPickerState>()
+        .and_then(|state| state.controller.lock().ok().map(|ctrl| ctrl.visible))
+        .unwrap_or(false)
+}
+
 pub(super) fn clear(app: &tauri::AppHandle) {
     let generation = app
         .try_state::<OrcaPickerState>()

@@ -60,6 +60,10 @@ function collectFromDocument(node: unknown, found: Set<string>) {
 // Sync replaces snapshots on commit. Never cache a mutable draft or the set of downloaded files.
 const paths = new WeakMap<Row["value"], string[]>();
 export function references(row: Row) {
+  if (row.bodyDeferred) {
+    const present = new Set(row.files.map((f) => f.path));
+    return (row.deferredAssetRefs || []).filter((path) => !present.has(path));
+  }
   const cacheable = row.base?.version === row.value.version && !!row.value.version && !row.dirty;
   let links = cacheable ? paths.get(row.value) : undefined;
   if (!links) {
