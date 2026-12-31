@@ -23,10 +23,22 @@ import cn.wayuwa.wao.dto.AssistantChatRequest;
 import cn.wayuwa.wao.dto.CompleteAiAssistantRunRequest;
 import cn.wayuwa.wao.mapper.AiAssistantRunMapper;
 import cn.wayuwa.wao.mapper.AiRunnerNodeMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class AiAssistantServiceTest {
+
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, AiAssistantRunEntity.class);
+        TableInfoHelper.initTableInfo(assistant, AiRunnerNodeEntity.class);
+    }
 
     @Test void connectionWaitTimeoutNeverFailsAQueuedOrRunningJob() {
         org.springframework.test.util.ReflectionTestUtils.setField(service, "streamWaitTimeout", Duration.ofMillis(1));
@@ -934,5 +946,159 @@ class AiAssistantServiceTest {
                 .isInstanceOf(cn.wayuwa.wao.common.BadRequestException.class)
                 .hasMessageContaining("本机 Codex 不可用")
                 .hasMessageContaining("模型 API 账号");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void claimCandidateQueryUsesMinimalProjectionWithoutLobColumns() {
+        AiRunnerNodeEntity local = runner("Linux 6.8", "codex");
+        AiAssistantRunEntity candidate = new AiAssistantRunEntity();
+        candidate.setId("ac-proj");
+        candidate.setStatus("secure_queued");
+        candidate.setUsagePurpose("BACKGROUND");
+        candidate.setAiCapabilityId("local-codex");
+
+        AiAssistantRunEntity fullClaimed = readOnlyRun("secure_running");
+        fullClaimed.setId("ac-proj");
+        fullClaimed.setPromptText("完整只读正文");
+        fullClaimed.setRequestedModel("gpt-6-astra");
+
+        when(mapper.selectList(any())).thenReturn(List.of(), List.of(candidate));
+        when(aiRunService.authenticateRunner("token")).thenReturn(local);
+        when(mapper.claimQueued(eq("ac-proj"), eq("rn1"), anyString(), eq("secure_queued"), eq("secure_running")))
+                .thenReturn(1);
+        when(mapper.selectById("ac-proj")).thenReturn(fullClaimed);
+
+        AiAssistantClaimDto claim = service.claim("token");
+
+        assertThat(claim).isNotNull();
+        assertThat(claim.runId()).isEqualTo("ac-proj");
+        assertThat(claim.prompt()).isEqualTo("完整只读正文");
+        assertThat(claim.mode()).isEqualTo("READ_ONLY");
+        verify(mapper).selectById("ac-proj");
+
+        ArgumentCaptor<LambdaQueryWrapper<AiAssistantRunEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(mapper, org.mockito.Mockito.times(2)).selectList(captor.capture());
+
+        String staleSqlSelect = captor.getAllValues().get(0).getSqlSelect();
+        assertThat(staleSqlSelect).isEqualTo("id,runner_id");
+        assertThat(List.of(staleSqlSelect.split(",")))
+                .doesNotContain("prompt_text", "response_text", "web_context", "error_text");
+
+        String candidateSqlSelect = captor.getAllValues().get(1).getSqlSelect();
+        assertThat(candidateSqlSelect).isEqualTo("id,status,usage_purpose,ai_capability_id");
+        assertThat(List.of(candidateSqlSelect.split(",")))
+                .doesNotContain("prompt_text", "response_text", "web_context", "error_text", "reference_image_ids");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void recoverStaleRunsBatchLoadsRunnersWithoutSelectByIdAndRequeuesOfflineOwners() {
+        AiRunnerNodeEntity local = runner("Linux 6.8", "codex");
+        when(aiRunService.authenticateRunner("token")).thenReturn(local);
+
+        AiAssistantRunEntity alive1 = new AiAssistantRunEntity();
+        alive1.setId("run-alive-1");
+        alive1.setRunnerId("rn-alive");
+        AiAssistantRunEntity alive2 = new AiAssistantRunEntity();
+        alive2.setId("run-alive-2");
+        alive2.setRunnerId("rn-alive");
+        AiAssistantRunEntity offline = new AiAssistantRunEntity();
+        offline.setId("run-offline");
+        offline.setRunnerId("rn-offline");
+        AiAssistantRunEntity noRunner = new AiAssistantRunEntity();
+        noRunner.setId("run-no-runner");
+        noRunner.setRunnerId(null);
+        AiAssistantRunEntity deletedRunner = new AiAssistantRunEntity();
+        deletedRunner.setId("run-deleted");
+        deletedRunner.setRunnerId("rn-deleted");
+
+        AiRunnerNodeEntity aliveNode = new AiRunnerNodeEntity();
+        aliveNode.setId("rn-alive");
+        aliveNode.setLastSeenAt(LocalDateTime.now());
+        AiRunnerNodeEntity offlineNode = new AiRunnerNodeEntity();
+        offlineNode.setId("rn-offline");
+        offlineNode.setLastSeenAt(LocalDateTime.now().minusMinutes(10));
+
+        when(mapper.selectList(any())).thenReturn(
+                List.of(alive1, alive2, offline, noRunner, deletedRunner),
+                List.of());
+        when(runnerMapper.selectList(any())).thenReturn(List.of(aliveNode, offlineNode));
+
+        assertThat(service.claim("token")).isNull();
+
+        verify(runnerMapper, never()).selectById(any());
+        ArgumentCaptor<LambdaQueryWrapper<AiRunnerNodeEntity>> runnerCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(runnerMapper, org.mockito.Mockito.times(1)).selectList(runnerCaptor.capture());
+        String runnerSqlSelect = runnerCaptor.getValue().getSqlSelect();
+        assertThat(runnerSqlSelect).isEqualTo("id,last_seen_at");
+        assertThat(List.of(runnerSqlSelect.split(",")))
+                .doesNotContain("log_tail", "token_hash", "cpu_cores", "memory_total_bytes");
+
+        verify(mapper, never()).requeueStale(eq("run-alive-1"), any());
+        verify(mapper, never()).requeueStale(eq("run-alive-2"), any());
+        verify(mapper).requeueStale(eq("run-offline"), any());
+        verify(mapper).requeueStale(eq("run-no-runner"), any());
+        verify(mapper).requeueStale(eq("run-deleted"), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void recoverStaleRunsSkipsEmptyRunnerIdsAndChunksOver500Runners() {
+        AiAssistantRunEntity blankRunnerRun = new AiAssistantRunEntity();
+        blankRunnerRun.setId("run-blank");
+        blankRunnerRun.setRunnerId("   ");
+        when(mapper.selectList(any())).thenReturn(List.of(blankRunnerRun));
+
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "recoverStaleRuns");
+
+        verify(runnerMapper, never()).selectList(any());
+        verify(runnerMapper, never()).selectById(any());
+        verify(mapper).requeueStale(eq("run-blank"), any());
+
+        java.util.List<AiAssistantRunEntity> manyStaleRuns = java.util.stream.IntStream.range(0, 505)
+                .mapToObj(i -> {
+                    AiAssistantRunEntity run = new AiAssistantRunEntity();
+                    run.setId("run-" + i);
+                    run.setRunnerId("rn-" + i);
+                    return run;
+                })
+                .toList();
+        when(mapper.selectList(any())).thenReturn(manyStaleRuns);
+        when(runnerMapper.selectList(any())).thenReturn(List.of());
+
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "recoverStaleRuns");
+
+        verify(runnerMapper, never()).selectById(any());
+        ArgumentCaptor<LambdaQueryWrapper<AiRunnerNodeEntity>> chunkCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(runnerMapper, org.mockito.Mockito.times(2)).selectList(chunkCaptor.capture());
+        assertThat(chunkCaptor.getAllValues())
+                .allSatisfy(wrapper -> assertThat(wrapper.getSqlSelect()).isEqualTo("id,last_seen_at"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void onlineCodexRunnersUsesMinimalColumnProjection() {
+        AiRunnerNodeEntity codex = runner("Linux 6.8", "codex,claude");
+        AiRunnerNodeEntity claudeOnly = runner("Linux 6.8", "claude");
+        claudeOnly.setId("rn2");
+        when(runnerMapper.selectList(any())).thenReturn(List.of(codex, claudeOnly));
+
+        java.util.stream.Stream<AiRunnerNodeEntity> stream =
+                org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "onlineCodexRunners");
+        assertThat(stream).isNotNull();
+        List<AiRunnerNodeEntity> matched = stream.toList();
+        assertThat(matched).extracting(AiRunnerNodeEntity::getId).containsExactly("rn1");
+
+        ArgumentCaptor<LambdaQueryWrapper<AiRunnerNodeEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(runnerMapper).selectList(captor.capture());
+        String sqlSelect = captor.getValue().getSqlSelect();
+        assertThat(sqlSelect).isEqualTo("id,engines,script_hash,platform,last_seen_at");
+        assertThat(List.of(sqlSelect.split(",")))
+                .doesNotContain("log_tail", "token_hash", "cpu_cores", "memory_total_bytes");
     }
 }

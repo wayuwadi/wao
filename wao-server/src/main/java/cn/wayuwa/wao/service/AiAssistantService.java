@@ -2,7 +2,9 @@ package cn.wayuwa.wao.service;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -57,6 +59,7 @@ public class AiAssistantService {
     private static final int RESULT_LIMIT = 30_000;
     private static final int WEB_CONTEXT_LIMIT = 20_000;
     private static final int WEB_SEARCH_RUNTIME_SECONDS = 180;
+    private static final int CHUNK_SIZE = 500;
     public static final String ARTICLE_IMAGE_PURPOSE = "ARTICLE_IMAGE";
     private static final long WAIT_TIMEOUT_MILLIS = 300_000L;
     @org.springframework.beans.factory.annotation.Value("${wao.ai.stream.wait-timeout:PT5M}")
@@ -1026,6 +1029,10 @@ public class AiAssistantService {
         AiRunnerNodeEntity runner = aiRunService.authenticateRunner(token);
         if (!supportsSecureAssistant(runner)) return null;
         List<AiAssistantRunEntity> candidates = mapper.selectList(new LambdaQueryWrapper<AiAssistantRunEntity>()
+                .select(AiAssistantRunEntity::getId,
+                        AiAssistantRunEntity::getStatus,
+                        AiAssistantRunEntity::getUsagePurpose,
+                        AiAssistantRunEntity::getAiCapabilityId)
                 .in(AiAssistantRunEntity::getStatus, List.of(
                         QUEUED, SECURE_QUEUED, WEB_SEARCH_QUEUED))
                 .orderByAsc(AiAssistantRunEntity::getCreatedAt)
@@ -1397,19 +1404,52 @@ public class AiAssistantService {
 
     private void recoverStaleRuns() {
         LocalDateTime stale = LocalDateTime.now().minusMinutes(3);
-        for (AiAssistantRunEntity run : mapper.selectList(new LambdaQueryWrapper<AiAssistantRunEntity>()
+        List<AiAssistantRunEntity> staleRuns = mapper.selectList(new LambdaQueryWrapper<AiAssistantRunEntity>()
                 // 节点失联后重新排队；数据库硬超时仍限制每次排队和执行的期限。
+                .select(AiAssistantRunEntity::getId, AiAssistantRunEntity::getRunnerId)
                 .in(AiAssistantRunEntity::getStatus, List.of(RUNNING, SECURE_RUNNING, WEB_SEARCH_RUNNING))
-                .lt(AiAssistantRunEntity::getUpdatedAt, stale))) {
+                .lt(AiAssistantRunEntity::getUpdatedAt, stale));
+        if (staleRuns == null || staleRuns.isEmpty()) return;
+        List<String> runnerIds = staleRuns.stream()
+                .map(AiAssistantRunEntity::getRunnerId)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        Map<String, AiRunnerNodeEntity> runnersById = loadRunnerLastSeenByIds(runnerIds);
+        for (AiAssistantRunEntity run : staleRuns) {
             AiRunnerNodeEntity owner = StringUtils.hasText(run.getRunnerId())
-                    ? runnerMapper.selectById(run.getRunnerId()) : null;
+                    ? runnersById.get(run.getRunnerId()) : null;
             if (owner != null && owner.getLastSeenAt() != null && owner.getLastSeenAt().isAfter(stale)) continue;
             mapper.requeueStale(run.getId(), stale);
         }
     }
 
+    private Map<String, AiRunnerNodeEntity> loadRunnerLastSeenByIds(List<String> runnerIds) {
+        if (runnerIds.isEmpty()) return Map.of();
+        Map<String, AiRunnerNodeEntity> runnersById = new HashMap<>(runnerIds.size());
+        for (int start = 0; start < runnerIds.size(); start += CHUNK_SIZE) {
+            List<String> chunk = runnerIds.subList(start, Math.min(start + CHUNK_SIZE, runnerIds.size()));
+            List<AiRunnerNodeEntity> rows = runnerMapper.selectList(new LambdaQueryWrapper<AiRunnerNodeEntity>()
+                    .select(AiRunnerNodeEntity::getId, AiRunnerNodeEntity::getLastSeenAt)
+                    .in(AiRunnerNodeEntity::getId, chunk));
+            if (rows != null) {
+                for (AiRunnerNodeEntity row : rows) {
+                    if (row != null && StringUtils.hasText(row.getId())) {
+                        runnersById.put(row.getId(), row);
+                    }
+                }
+            }
+        }
+        return runnersById;
+    }
+
     private java.util.stream.Stream<AiRunnerNodeEntity> onlineCodexRunners() {
         return runnerMapper.selectList(new LambdaQueryWrapper<AiRunnerNodeEntity>()
+                .select(AiRunnerNodeEntity::getId,
+                        AiRunnerNodeEntity::getEngines,
+                        AiRunnerNodeEntity::getScriptHash,
+                        AiRunnerNodeEntity::getPlatform,
+                        AiRunnerNodeEntity::getLastSeenAt)
                 .apply("last_seen_at >= DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 2 MINUTE)"))
                 .stream().filter(this::isCodexRunner);
     }
