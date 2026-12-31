@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import type { Backlink, Doc, RichDocNode, Task } from '@/types'
 import { blocksToText } from '@/utils/doc'
 import { parseWaoInternalUrl, type WaoInternalLinkType } from '@/utils/contentLinks'
@@ -28,7 +29,45 @@ export interface WikiLinkCandidate {
   kbId?: string
 }
 
+export interface WikiBacklinkIndexOptions {
+  noteKbIds?: ReadonlySet<string>
+  archivedIds?: ReadonlySet<string>
+}
+
+export interface WikiBacklinkIndex {
+  getBacklinks(
+    targetType: WaoInternalLinkType,
+    targetId: string,
+    serverBacklinks?: ReadonlyArray<Backlink>,
+    resolveTitle?: (link: Backlink) => string,
+  ): WikiBacklinkItem[]
+}
+
 const MARKDOWN_WAO_LINK_RE = /\[([^\]]+)\]\((wao:\/\/(?:doc|note|task)\/[A-Za-z0-9._-]+)\)/gi
+const TEXT_BLOCK_TYPES = new Set(['paragraph', 'heading', 'blockquote', 'tableCell', 'tableHeader'])
+const EMPTY_PARSED_LINKS: readonly ParsedWaoLink[] = Object.freeze([])
+const EMPTY_BACKLINKS: readonly WikiBacklinkItem[] = Object.freeze([])
+
+function unwrap<T>(value: T): T {
+  return value && typeof value === 'object' ? toRaw(value) : value
+}
+
+function valueContainsWaoScheme(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes('wao://')
+  if (!value || typeof value !== 'object') return false
+  const raw = toRaw(value)
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i++) {
+      if (valueContainsWaoScheme(raw[i])) return true
+    }
+    return false
+  }
+  const record = raw as Record<string, unknown>
+  for (const key in record) {
+    if (valueContainsWaoScheme(record[key])) return true
+  }
+  return false
+}
 
 function compactSnippet(raw: string, maxLength = 88): string {
   const cleaned = raw
@@ -65,57 +104,103 @@ export function extractWaoLinksFromText(markdown: string): ParsedWaoLink[] {
 }
 
 function collectPlainText(node: RichDocNode | null | undefined): string {
-  if (!node) return ''
-  if (node.type === 'text') return node.text ?? ''
-  if (!node.content?.length) return ''
-  return node.content.map(collectPlainText).join('')
+  const raw = unwrap(node)
+  if (!raw) return ''
+  if (raw.type === 'text') return raw.text ?? ''
+  const children = unwrap(raw.content)
+  if (!children?.length) return ''
+  let out = ''
+  for (let i = 0; i < children.length; i++) {
+    out += collectPlainText(children[i])
+  }
+  return out
 }
 
 /** 从 Tiptap JSON 文档树中提取所有 wao://(doc|note|task)/<id> 引用及所在段落摘录。 */
 export function extractWaoLinksFromRichDoc(root: RichDocNode | null | undefined): ParsedWaoLink[] {
-  if (!root) return []
-  const result: ParsedWaoLink[] = []
+  const rawRoot = unwrap(root)
+  if (!rawRoot) return []
+  let result: ParsedWaoLink[] | null = null
+  let cachedBlock: RichDocNode | null = null
+  let cachedSnippet = ''
 
-  const walk = (node: RichDocNode, blockSnippet: string) => {
-    const isTextBlock = node.type === 'paragraph' || node.type === 'heading' || node.type === 'blockquote' || node.type === 'tableCell' || node.type === 'tableHeader'
-    const currentSnippet = isTextBlock ? compactSnippet(collectPlainText(node)) : blockSnippet
-    if (node.type === 'text' && node.marks?.length) {
-      for (const mark of node.marks) {
-        if (mark.type !== 'link') continue
-        const href = typeof mark.attrs?.href === 'string' ? mark.attrs.href : ''
+  const walk = (node: RichDocNode, blockNode: RichDocNode | null) => {
+    const raw = unwrap(node)
+    if (!raw) return
+    const nextBlock = TEXT_BLOCK_TYPES.has(raw.type) ? raw : blockNode
+    if (raw.type === 'text') {
+      const marks = unwrap(raw.marks)
+      if (!marks?.length) return
+      for (let i = 0; i < marks.length; i++) {
+        const mark = unwrap(marks[i])
+        if (!mark || mark.type !== 'link') continue
+        const attrs = unwrap(mark.attrs)
+        const href = typeof attrs?.href === 'string' ? attrs.href : ''
+        if (!href || !href.includes('wao://')) continue
         const parsed = parseWaoInternalUrl(href)
         if (!parsed) continue
+        let snippet = ''
+        if (nextBlock) {
+          if (cachedBlock !== nextBlock) {
+            cachedBlock = nextBlock
+            cachedSnippet = compactSnippet(collectPlainText(nextBlock))
+          }
+          snippet = cachedSnippet
+        }
+        if (!result) result = []
         result.push({
           type: parsed.type,
           id: parsed.id,
-          label: (node.text ?? '').trim(),
-          snippet: currentSnippet || compactSnippet(node.text ?? ''),
+          label: (raw.text ?? '').trim(),
+          snippet: snippet || compactSnippet(raw.text ?? ''),
         })
       }
       return
     }
-    if (!node.content?.length) return
-    for (const child of node.content) {
-      walk(child, currentSnippet)
+    const children = unwrap(raw.content)
+    if (!children?.length) return
+    for (let i = 0; i < children.length; i++) {
+      walk(children[i]!, nextBlock)
     }
   }
 
-  walk(root, '')
-  return result
+  walk(rawRoot, null)
+  return result ?? []
 }
 
 /** 提取单篇文档或小记中的所有站内 wao:// 引用（兼容富文本 JSON、Markdown 与旧 blocks）。 */
 export function extractWaoLinksFromDoc(doc: Doc): ParsedWaoLink[] {
-  const collected: ParsedWaoLink[] = []
-  if (doc.content?.document) {
-    collected.push(...extractWaoLinksFromRichDoc(doc.content.document))
+  const rawDoc = unwrap(doc)
+  if (!rawDoc) return []
+  const rawContent = unwrap(rawDoc.content)
+  const rawMarkdown = typeof rawContent?.markdown === 'string' ? rawContent.markdown : ''
+  const rawDocument = unwrap(rawContent?.document)
+  const rawBlocks = unwrap(rawDoc.blocks)
+
+  const markdownHasScheme = rawMarkdown.includes('wao://')
+  if (!rawDocument && !markdownHasScheme) {
+    if (!rawBlocks?.length || !valueContainsWaoScheme(rawBlocks)) return []
   }
-  if (doc.content?.markdown) {
-    collected.push(...extractWaoLinksFromText(doc.content.markdown))
+
+  let collected: ParsedWaoLink[] | null = null
+  if (rawDocument) {
+    const richLinks = extractWaoLinksFromRichDoc(rawDocument)
+    if (richLinks.length) collected = richLinks
   }
-  if (!collected.length && doc.blocks?.length) {
-    collected.push(...extractWaoLinksFromText(blocksToText(doc.blocks)))
+  if (markdownHasScheme) {
+    const mdLinks = extractWaoLinksFromText(rawMarkdown)
+    if (mdLinks.length) {
+      if (collected) collected.push(...mdLinks)
+      else collected = mdLinks
+    }
   }
+  if (!collected?.length && rawBlocks?.length && valueContainsWaoScheme(rawBlocks)) {
+    const blockLinks = extractWaoLinksFromText(blocksToText(rawBlocks))
+    if (blockLinks.length) collected = blockLinks
+  }
+  if (!collected?.length) return []
+  if (collected.length === 1) return collected
+
   const byKey = new Map<string, ParsedWaoLink>()
   for (const item of collected) {
     const key = `${item.type}:${item.id}`
@@ -128,15 +213,208 @@ export function extractWaoLinksFromDoc(doc: Doc): ParsedWaoLink[] {
 }
 
 function isNoteDoc(doc: Doc, noteKbIds?: ReadonlySet<string>): boolean {
-  return doc.kbId === 'kb-notes' || Boolean(doc.kbId && noteKbIds?.has(doc.kbId))
+  const raw = unwrap(doc)
+  return raw.kbId === 'kb-notes' || Boolean(raw.kbId && noteKbIds?.has(raw.kbId))
 }
 
 function fallbackDocTitle(doc: Doc, isNote: boolean): string {
-  const title = doc.title?.trim()
+  const rawDoc = unwrap(doc)
+  const title = rawDoc.title?.trim()
   if (title) return title
-  const raw = doc.content?.markdown || (doc.content?.document ? collectPlainText(doc.content.document) : '')
+  const rawContent = unwrap(rawDoc.content)
+  const raw = rawContent?.markdown || (rawContent?.document ? collectPlainText(rawContent.document) : '')
   const firstLine = compactSnippet(raw.split(/\r?\n/).find(line => line.trim()) ?? '', 36)
   return firstLine || (isNote ? '无标题小记' : '未命名文档')
+}
+
+interface CachedDocExtraction {
+  rev: number | undefined
+  updated: string | undefined
+  title: string | undefined
+  kbId: string | undefined
+  contentRef: Doc['content'] | undefined
+  markdown: string | undefined
+  documentRef: RichDocNode | null | undefined
+  documentChildCount: number
+  blocksRef: Doc['blocks'] | undefined
+  blocksLen: number
+  links: readonly ParsedWaoLink[]
+}
+
+const docExtractionCache = new WeakMap<Doc, CachedDocExtraction>()
+
+function getCachedDocLinks(rawDoc: Doc): readonly ParsedWaoLink[] {
+  const rawContent = unwrap(rawDoc.content)
+  const rawDocument = unwrap(rawContent?.document)
+  const rawBlocks = unwrap(rawDoc.blocks)
+  const markdown = typeof rawContent?.markdown === 'string' ? rawContent.markdown : undefined
+  const documentChildCount = Array.isArray(unwrap(rawDocument?.content))
+    ? unwrap(rawDocument!.content)!.length
+    : 0
+  const blocksLen = Array.isArray(rawBlocks) ? rawBlocks.length : 0
+
+  const cached = docExtractionCache.get(rawDoc)
+  if (
+    cached &&
+    cached.rev === rawDoc.rev &&
+    cached.updated === rawDoc.updated &&
+    cached.title === rawDoc.title &&
+    cached.kbId === rawDoc.kbId &&
+    cached.contentRef === rawContent &&
+    cached.markdown === markdown &&
+    cached.documentRef === rawDocument &&
+    cached.documentChildCount === documentChildCount &&
+    cached.blocksRef === rawBlocks &&
+    cached.blocksLen === blocksLen
+  ) {
+    return cached.links
+  }
+
+  const extracted = extractWaoLinksFromDoc(rawDoc)
+  const links = extracted.length ? extracted : EMPTY_PARSED_LINKS
+  docExtractionCache.set(rawDoc, {
+    rev: rawDoc.rev,
+    updated: rawDoc.updated,
+    title: rawDoc.title,
+    kbId: rawDoc.kbId,
+    contentRef: rawContent,
+    markdown,
+    documentRef: rawDocument,
+    documentChildCount,
+    blocksRef: rawBlocks,
+    blocksLen,
+    links,
+  })
+  return links
+}
+
+/**
+ * 仅读取每篇文档的浅层版本/标题/正文引用字段以建立最小响应式依赖，
+ * 绝不触碰深层 RichDocNode 树，杜绝 Vue 3 深层 Proxy 创建与 targetMap 追踪。
+ */
+export function touchWikiDocsShallow(docs: Record<string, Doc>): number {
+  let count = 0
+  for (const key in docs) {
+    const doc = docs[key]
+    if (!doc) continue
+    void doc.id
+    void doc.rev
+    void doc.updated
+    void doc.title
+    void doc.kbId
+    const content = doc.content
+    if (content) {
+      void content.markdown
+    }
+    void doc.blocks
+    count++
+  }
+  return count
+}
+
+function iterateRawDocs(docs: Iterable<Doc> | Record<string, Doc>): Iterable<Doc> {
+  const raw = unwrap(docs)
+  if (raw && typeof (raw as Iterable<Doc>)[Symbol.iterator] === 'function') {
+    return raw as Iterable<Doc>
+  }
+  return raw ? Object.values(raw as Record<string, Doc>) : []
+}
+
+function mergeServerBacklinks(
+  targetId: string,
+  indexed: readonly WikiBacklinkItem[],
+  serverBacklinks: ReadonlyArray<Backlink> | undefined,
+  resolveTitle?: (link: Backlink) => string,
+): WikiBacklinkItem[] {
+  const rawServer = unwrap(serverBacklinks)
+  if (!rawServer?.length) {
+    return indexed.length ? indexed.slice() : []
+  }
+  const bySource = new Map<string, WikiBacklinkItem>()
+  for (let i = 0; i < indexed.length; i++) {
+    const item = indexed[i]!
+    bySource.set(item.sourceId, item)
+  }
+  for (let i = 0; i < rawServer.length; i++) {
+    const bl = unwrap(rawServer[i])
+    if (!bl?.id || bl.id === targetId) continue
+    if (bl.type !== 'doc') continue
+    const existing = bySource.get(bl.id)
+    if (existing) {
+      if (!existing.snippet && bl.snippet) {
+        bySource.set(bl.id, { ...existing, snippet: compactSnippet(bl.snippet) })
+      }
+      continue
+    }
+    bySource.set(bl.id, {
+      sourceId: bl.id,
+      sourceType: 'doc',
+      title: resolveTitle?.(bl) || '关联文档',
+      snippet: compactSnippet(bl.snippet ?? ''),
+      fromServer: true,
+    })
+  }
+  return [...bySource.values()]
+}
+
+/**
+ * 基于 toRaw 解包与单篇提取缓存一次性构建倒排双链索引，
+ * 支持按目标 id 执行 O(1) 反向链接查表。
+ */
+export function buildWikiBacklinkIndex(
+  docs: Iterable<Doc> | Record<string, Doc>,
+  options: WikiBacklinkIndexOptions = {},
+): WikiBacklinkIndex {
+  const byDocOrNoteId = new Map<string, WikiBacklinkItem[]>()
+  const byTaskId = new Map<string, WikiBacklinkItem[]>()
+  const noteKbIds = options.noteKbIds ? unwrap(options.noteKbIds) : undefined
+  const archivedIds = options.archivedIds ? unwrap(options.archivedIds) : undefined
+
+  for (const doc of iterateRawDocs(docs)) {
+    const rawDoc = unwrap(doc)
+    if (!rawDoc?.id || archivedIds?.has(rawDoc.id)) continue
+    const links = getCachedDocLinks(rawDoc)
+    if (!links.length) continue
+
+    const note = isNoteDoc(rawDoc, noteKbIds)
+    const title = fallbackDocTitle(rawDoc, note)
+    const sourceType: 'doc' | 'note' = note ? 'note' : 'doc'
+    const seenDocTargets = links.length > 1 ? new Set<string>() : null
+    const seenTaskTargets = links.length > 1 ? new Set<string>() : null
+
+    for (let i = 0; i < links.length; i++) {
+      const link = links[i]!
+      if (!link.id || link.id === rawDoc.id) continue
+      const isTask = link.type === 'task'
+      const seen = isTask ? seenTaskTargets : seenDocTargets
+      if (seen) {
+        if (seen.has(link.id)) continue
+        seen.add(link.id)
+      }
+      const bucketMap = isTask ? byTaskId : byDocOrNoteId
+      let bucket = bucketMap.get(link.id)
+      if (!bucket) {
+        bucket = []
+        bucketMap.set(link.id, bucket)
+      }
+      bucket.push({
+        sourceId: rawDoc.id,
+        sourceType,
+        sourceKbId: rawDoc.kbId,
+        title,
+        snippet: link.snippet || link.label,
+        fromServer: false,
+      })
+    }
+  }
+
+  return {
+    getBacklinks(targetType, targetId, serverBacklinks, resolveTitle) {
+      if (!targetId) return []
+      const indexed = (targetType === 'task' ? byTaskId.get(targetId) : byDocOrNoteId.get(targetId)) ?? EMPTY_BACKLINKS
+      return mergeServerBacklinks(targetId, indexed, serverBacklinks, resolveTitle)
+    },
+  }
 }
 
 /**
@@ -151,41 +429,28 @@ export function collectWikiBacklinks(
 ): WikiBacklinkItem[] {
   if (!targetId) return []
   const bySource = new Map<string, WikiBacklinkItem>()
+  const noteKbIds = options.noteKbIds ? unwrap(options.noteKbIds) : undefined
+  const archivedIds = options.archivedIds ? unwrap(options.archivedIds) : undefined
 
-  for (const doc of docs) {
-    if (!doc || doc.id === targetId || options.archivedIds?.has(doc.id)) continue
-    const links = extractWaoLinksFromDoc(doc)
+  for (const doc of iterateRawDocs(docs)) {
+    const rawDoc = unwrap(doc)
+    if (!rawDoc || rawDoc.id === targetId || archivedIds?.has(rawDoc.id)) continue
+    const links = getCachedDocLinks(rawDoc)
+    if (!links.length) continue
     const hit = links.find(link => link.id === targetId && (link.type === targetType || (targetType !== 'task' && (link.type === 'doc' || link.type === 'note'))))
     if (!hit) continue
-    const note = isNoteDoc(doc, options.noteKbIds)
-    bySource.set(doc.id, {
-      sourceId: doc.id,
+    const note = isNoteDoc(rawDoc, noteKbIds)
+    bySource.set(rawDoc.id, {
+      sourceId: rawDoc.id,
       sourceType: note ? 'note' : 'doc',
-      sourceKbId: doc.kbId,
-      title: fallbackDocTitle(doc, note),
+      sourceKbId: rawDoc.kbId,
+      title: fallbackDocTitle(rawDoc, note),
       snippet: hit.snippet || hit.label,
       fromServer: false,
     })
   }
 
-  for (const bl of serverBacklinks) {
-    if (!bl?.id || bl.id === targetId) continue
-    if (bl.type !== 'doc') continue
-    const existing = bySource.get(bl.id)
-    if (existing) {
-      if (!existing.snippet && bl.snippet) existing.snippet = compactSnippet(bl.snippet)
-      continue
-    }
-    bySource.set(bl.id, {
-      sourceId: bl.id,
-      sourceType: 'doc',
-      title: options.resolveTitle?.(bl) || '关联文档',
-      snippet: compactSnippet(bl.snippet ?? ''),
-      fromServer: true,
-    })
-  }
-
-  return [...bySource.values()]
+  return mergeServerBacklinks(targetId, [...bySource.values()], serverBacklinks, options.resolveTitle)
 }
 
 function fuzzyScore(text: string, query: string): number {
@@ -221,32 +486,36 @@ export function searchWikiLinkCandidates(
   const limit = sources.limit ?? 24
   const scored: Array<{ score: number; order: number; candidate: WikiLinkCandidate }> = []
   let order = 0
+  const noteKbIds = sources.noteKbIds ? unwrap(sources.noteKbIds) : undefined
+  const archivedIds = sources.archivedIds ? unwrap(sources.archivedIds) : undefined
 
-  for (const doc of sources.docs) {
-    if (!doc?.id || doc.id === sources.excludeId || sources.archivedIds?.has(doc.id)) continue
-    if (doc.pageType === 'spreadsheet' || doc.pageType === 'drawing') continue
-    const note = isNoteDoc(doc, sources.noteKbIds)
-    const title = fallbackDocTitle(doc, note)
-    const subtitle = note ? '小记' : (doc.kbId ? sources.kbNames?.get(doc.kbId) : '') || '知识库文档'
+  for (const doc of iterateRawDocs(sources.docs)) {
+    const rawDoc = unwrap(doc)
+    if (!rawDoc?.id || rawDoc.id === sources.excludeId || archivedIds?.has(rawDoc.id)) continue
+    if (rawDoc.pageType === 'spreadsheet' || rawDoc.pageType === 'drawing') continue
+    const note = isNoteDoc(rawDoc, noteKbIds)
+    const title = fallbackDocTitle(rawDoc, note)
+    const subtitle = note ? '小记' : (rawDoc.kbId ? sources.kbNames?.get(rawDoc.kbId) : '') || '知识库文档'
     const score = Math.max(fuzzyScore(title, normalized), normalized ? fuzzyScore(subtitle, normalized) * 0.5 : 0)
     if (score <= 0) continue
     scored.push({
       score: score + (note ? 0.2 : 0.3),
       order: order++,
-      candidate: { type: note ? 'note' : 'doc', id: doc.id, title, subtitle, kbId: doc.kbId },
+      candidate: { type: note ? 'note' : 'doc', id: rawDoc.id, title, subtitle, kbId: rawDoc.kbId },
     })
   }
 
-  for (const task of sources.tasks) {
-    if (!task?.id || task.id === sources.excludeId || task.status === '已放弃') continue
-    const title = task.title?.trim() || '未命名待办'
-    const subtitle = (task.project ? sources.projectNames?.get(task.project) : '') || '收集箱'
+  for (const task of unwrap(sources.tasks)) {
+    const rawTask = unwrap(task)
+    if (!rawTask?.id || rawTask.id === sources.excludeId || rawTask.status === '已放弃') continue
+    const title = rawTask.title?.trim() || '未命名待办'
+    const subtitle = (rawTask.project ? sources.projectNames?.get(rawTask.project) : '') || '收集箱'
     const score = Math.max(fuzzyScore(title, normalized), normalized ? fuzzyScore(subtitle, normalized) * 0.4 : 0)
     if (score <= 0) continue
     scored.push({
       score,
       order: order++,
-      candidate: { type: 'task', id: task.id, title, subtitle },
+      candidate: { type: 'task', id: rawTask.id, title, subtitle },
     })
   }
 

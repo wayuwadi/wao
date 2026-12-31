@@ -208,6 +208,40 @@ describe('Batch 4 轮询瘦身：ETag/304 零抖动、不写 IDB 与任务增量
     expect(close).toHaveBeenCalledOnce()
   })
 
+  it('connectTaskChanges 在原生桌面协议（tauri:/wao:/waochat:）下不创建 EventSource 且关闭幂等', () => {
+    const ctorSpy = vi.fn()
+    vi.stubGlobal(
+      'EventSource',
+      class {
+        constructor(url: string) {
+          ctorSpy(url)
+        }
+        addEventListener() {}
+        close() {}
+      },
+    )
+    const originalLocation = window.location
+    try {
+      for (const protocol of ['tauri:', 'wao:', 'waochat:']) {
+        Object.defineProperty(window, 'location', {
+          configurable: true,
+          value: { ...originalLocation, protocol },
+        })
+        const stop = connectTaskChanges(vi.fn())
+        expect(ctorSpy).not.toHaveBeenCalled()
+        expect(() => {
+          stop()
+          stop()
+        }).not.toThrow()
+      }
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
+
   it('stores/data.ts 消费增量 taskId 仅拉单任务并合并，不触发整库全量拉取', async () => {
     const data = seedDataStore()
     data.apiLive = true

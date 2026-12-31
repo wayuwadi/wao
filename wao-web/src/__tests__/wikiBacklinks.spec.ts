@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
+import { computed, isProxy, reactive, toRaw } from 'vue'
 import { isWaoInternalUrl, normalizedLinkUrl, parseWaoInternalUrl, sanitizeContentHtml } from '@/utils/contentLinks'
 import {
+  buildWikiBacklinkIndex,
   collectWikiBacklinks,
   extractWaoLinksFromDoc,
   extractWaoLinksFromRichDoc,
   extractWaoLinksFromText,
   searchWikiLinkCandidates,
+  touchWikiDocsShallow,
 } from '@/utils/wikiBacklinks'
-import type { Doc, Task } from '@/types'
+import type { Doc, RichDocNode, Task } from '@/types'
 
 const makeDoc = (patch: Partial<Doc> & { id: string }): Doc => ({
   kbId: 'kb-main',
@@ -134,5 +137,133 @@ describe('wikiBacklinks 扫描、合并去重与候选搜索', () => {
       'note:n-1',
       'task:t-1',
     ])
+  })
+
+  it('200+ 响应式文档下基于 toRaw 构建倒排索引，不追踪深层 RichDocNode、支持 wao:// 快路径与 O(1) 动态刷新', () => {
+    const richNodeTargets = new Set<object>()
+    const makeDeepRichDoc = (idx: number, withLinkTarget?: string): RichDocNode => {
+      const paragraphs: RichDocNode[] = Array.from({ length: 12 }, (_, p) => {
+        const textNode: RichDocNode = withLinkTarget && p === 0
+          ? {
+              type: 'text',
+              text: '核心目标小记',
+              marks: [{ type: 'link', attrs: { href: `wao://note/${withLinkTarget}` } }],
+            }
+          : { type: 'text', text: `第 ${idx}-${p} 段普通正文内容，不含站内双链协议。` }
+        const para: RichDocNode = { type: 'paragraph', content: [textNode] }
+        richNodeTargets.add(textNode)
+        richNodeTargets.add(para)
+        return para
+      })
+      const root: RichDocNode = { type: 'doc', content: paragraphs }
+      richNodeTargets.add(root)
+      return root
+    }
+
+    const rawDocsMap: Record<string, Doc> = {}
+    rawDocsMap['note-target'] = makeDoc({
+      id: 'note-target',
+      kbId: 'kb-notes',
+      title: '目标小记',
+      rev: 1,
+      updated: '2026-12-31T08:00:00+08:00',
+      content: { version: 1, markdown: '普通小记正文', document: makeDeepRichDoc(0) },
+    })
+    for (let i = 1; i <= 220; i++) {
+      const linksTarget = i === 15 ? 'note-target' : undefined
+      rawDocsMap[`doc-${i}`] = makeDoc({
+        id: `doc-${i}`,
+        kbId: i % 2 === 0 ? 'kb-notes' : 'kb-main',
+        title: `文档 ${i}`,
+        rev: 1,
+        updated: '2026-12-31T08:00:00+08:00',
+        content: {
+          version: 1,
+          markdown: linksTarget ? `引用 [核心目标小记](wao://note/${linksTarget})` : `普通正文 ${i}`,
+          document: makeDeepRichDoc(i, linksTarget),
+        },
+      })
+    }
+
+    const reactiveDocs = reactive(rawDocsMap)
+    const trackedTargets = new Set<object>()
+    const index = computed(
+      () => {
+        touchWikiDocsShallow(reactiveDocs)
+        return buildWikiBacklinkIndex(reactiveDocs, { noteKbIds: new Set(['kb-notes']) })
+      },
+      {
+        onTrack(event) {
+          if (event.target && typeof event.target === 'object') {
+            trackedTargets.add(toRaw(event.target))
+          }
+        },
+      },
+    )
+
+    // 1. 首次构建索引：不得追踪任何 RichDocNode，且不得把 RichDocNode 包进 Vue Proxy
+    const initialBacklinks = index.value.getBacklinks('note', 'note-target')
+    expect(initialBacklinks).toHaveLength(1)
+    expect(initialBacklinks[0]).toMatchObject({
+      sourceId: 'doc-15',
+      sourceType: 'doc',
+      title: '文档 15',
+    })
+    for (const node of richNodeTargets) {
+      expect(trackedTargets.has(node)).toBe(false)
+      expect(isProxy(node)).toBe(false)
+    }
+
+    // 2. O(1) 多次查表结果一致且支持服务端 backlinks 合并去重
+    const merged = index.value.getBacklinks(
+      'note',
+      'note-target',
+      [
+        { type: 'doc', id: 'doc-15', snippet: '重复服务端条目' },
+        { type: 'doc', id: 'doc-server', snippet: '服务端历史引用' },
+      ],
+      (link) => `文档 · ${link.id}`,
+    )
+    expect(merged.map((item) => item.sourceId)).toEqual(['doc-15', 'doc-server'])
+    expect(merged[1]).toMatchObject({ fromServer: true, title: '文档 · doc-server' })
+
+    // 3. 动态新增含 wao:// 双链的小记与编辑已有文档后，倒排索引正确刷新
+    reactiveDocs['note-new-ref'] = makeDoc({
+      id: 'note-new-ref',
+      kbId: 'kb-notes',
+      title: '新增引用小记',
+      rev: 1,
+      updated: '2026-12-31T09:00:00+08:00',
+      content: { version: 1, markdown: '新增指向 [目标小记](wao://note/note-target)', document: null },
+    })
+    expect(index.value.getBacklinks('note', 'note-target').map((item) => item.sourceId)).toEqual([
+      'doc-15',
+      'note-new-ref',
+    ])
+
+    // 编辑 doc-15 移除引用并递增 rev
+    reactiveDocs['doc-15']!.rev = 2
+    reactiveDocs['doc-15']!.updated = '2026-12-31T09:10:00+08:00'
+    reactiveDocs['doc-15']!.content = { version: 1, markdown: '已移除双链', document: null }
+    expect(index.value.getBacklinks('note', 'note-target').map((item) => item.sourceId)).toEqual([
+      'note-new-ref',
+    ])
+
+    // 4. collectWikiBacklinks 直接传入响应式文档数组也不触发深层 RichDocNode 追踪
+    trackedTargets.clear()
+    const directComputed = computed(
+      () => collectWikiBacklinks('note', 'note-target', Object.values(toRaw(reactiveDocs))),
+      {
+        onTrack(event) {
+          if (event.target && typeof event.target === 'object') {
+            trackedTargets.add(toRaw(event.target))
+          }
+        },
+      },
+    )
+    expect(directComputed.value.map((item) => item.sourceId)).toEqual(['note-new-ref'])
+    for (const node of richNodeTargets) {
+      expect(trackedTargets.has(node)).toBe(false)
+    }
   })
 })

@@ -40,9 +40,6 @@ import { useSpeechBlockHighlight } from '@/composables/useSpeechBlockHighlight'
 import { buildDocumentSpeechSegments } from '@/utils/speechSegments'
 const weread = useWeReadStore()
 const speech = useSpeechReaderStore()
-watch(() => session.readOwner, () => {
-  void weread.loadBinding()
-}, { immediate: true })
 const chatNoteId = ref('')
 function chatActions(note: Doc) {
   return note.author === session.currentUser.id ? [{
@@ -74,7 +71,7 @@ import { useDataStore } from '@/stores/data'
 import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
 import { useSessionStore } from '@/stores/session'
 import { resolvedRichContent } from '@/utils/richDoc'
-import { collectWikiBacklinks, type WikiBacklinkItem } from '@/utils/wikiBacklinks'
+import { buildWikiBacklinkIndex, touchWikiDocsShallow, type WikiBacklinkItem } from '@/utils/wikiBacklinks'
 import { notePreviewImages, notePreviewSource, type NotePreviewImage } from '@/utils/notePreviewImages'
 import type { Doc, RichDocContent } from '@/types'
 import ImageCopyMenu from '@/components/ui/ImageCopyMenu.vue'
@@ -237,6 +234,9 @@ const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/Markdo
 const data = useDataStore()
 const pagePreferences = usePreferenceStore()
 const session = useSessionStore()
+watch(() => session.readOwner, () => {
+  void weread.loadBinding()
+}, { immediate: true })
 watch(() => session.userId, () => { collectNote.value = undefined })
 const now = useNow()
 type NoteEditorHandle = { focusSearch?: (text: string) => Promise<void>; copyFormatted: () => Promise<void>; positionAtPoint: (left: number, top: number) => { position: number; viewportTop: number } | null; focusImageReference: (index: number) => boolean }
@@ -819,7 +819,12 @@ const readerNotes = computed(() => readerIds.value.map(id => notes.value.find(no
 const readingIndex = computed(() => readerNotes.value.findIndex(note => note.id === readingId.value))
 const readingNote = computed(() => readerNotes.value.find(note => note.id === readingId.value) ?? null)
 const noteKbIds = computed(() => new Set(data.kbs.filter(kb => kb.notes).map(kb => kb.id)))
-const allLoadedDocs = computed(() => Object.values(data.docs))
+const wikiBacklinkIndex = computed(() => {
+  touchWikiDocsShallow(data.docs)
+  return buildWikiBacklinkIndex(data.docs, {
+    noteKbIds: noteKbIds.value,
+  })
+})
 const readerBacklinksOpen = ref(true)
 const collapsedCardBacklinks = ref<Record<string, boolean>>({})
 function isCardBacklinksOpen(noteId: string): boolean {
@@ -832,9 +837,7 @@ function toggleCardBacklinks(noteId: string) {
   }
 }
 function backlinksForNote(note: Doc): WikiBacklinkItem[] {
-  return collectWikiBacklinks('note', note.id, allLoadedDocs.value, note.backlinks ?? [], {
-    noteKbIds: noteKbIds.value,
-  })
+  return wikiBacklinkIndex.value.getBacklinks('note', note.id, note.backlinks ?? [])
 }
 const readingBacklinks = computed(() => readingNote.value ? backlinksForNote(readingNote.value) : [])
 function openNoteBacklink(item: WikiBacklinkItem) {
@@ -1375,6 +1378,15 @@ const visible = computed(() => {
   return located ? [located, ...list.filter(note => note.id !== located.id)] : list
 })
 const notePreviews = computed(() => new Map(visible.value.map(note => [note.id, cardImages(note)])))
+const visibleNoteBacklinks = computed(() => {
+  const index = wikiBacklinkIndex.value
+  const map = new Map<string, WikiBacklinkItem[]>()
+  for (const note of visible.value) {
+    const items = index.getBacklinks('note', note.id, note.backlinks)
+    if (items.length) map.set(note.id, items)
+  }
+  return map
+})
 const masonryColumnCount = ref(props.gallery ? 2 : 1)
 function updateMasonryColumnCount() {
   if (!props.gallery) { masonryColumnCount.value = 1; return }
@@ -1783,19 +1795,19 @@ onMounted(() => { void loadPins(); void loadTagColors() })
           </div>
           <div class="note-card-footer">
             <button v-if="focusSummaries.get(note.id) && !expandedIds.includes(note.id) && !editingIds.includes(note.id)" type="button" class="note-card-text-action" @click.stop="expandedIds.push(note.id)">查看完整记录</button><p v-if="!editingIds.includes(note.id) && (noteDrafts[note.id] || progressVisible(note.id))" :title="workflowMessage(note.id)" class="workflow-status compact-workflow" role="status"><template v-if="noteDrafts[note.id]">草稿已保护 · 有修改待保存</template><button v-else type="button" @click.stop="selectCompanion(note.id)">{{ workflowMessage(note.id) || (serverFailed(note.id) ? '整理未完成 · 查看并重试' : '整理中 · 查看进度') }}</button></p><div v-if="displayedTags(note).length" class="card-tags"><button v-for="tag in displayedTags(note)" :key="tag" :aria-pressed="selectedTag === tag" @click.stop="toggleTagFilter(tag)"><TaskLabelChip :tag="tag" /></button></div><div v-if="isNotePreviewExpandable(note.id)" class="note-read-guide"><button class="note-read-action" type="button" :aria-expanded="isNotePreviewExpanded(note.id)" @click.stop="toggleNotePreview(note.id)"><i :class="isNotePreviewExpanded(note.id) ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true"></i>{{ isNotePreviewExpanded(note.id) ? '收起全文' : '展开全文' }}</button></div></div>
-          <section v-if="backlinksForNote(note).length" class="note-card-backlinks" aria-label="反向链接">
+          <section v-if="visibleNoteBacklinks.get(note.id)?.length" class="note-card-backlinks" aria-label="反向链接">
             <button
               type="button"
               class="reader-bl-toggle"
               :aria-expanded="isCardBacklinksOpen(note.id)"
               @click.stop="toggleCardBacklinks(note.id)"
             >
-              <span class="note-bl-heading"><i class="ri-arrow-go-back-line" aria-hidden="true" /><span>反向链接 · 被 {{ backlinksForNote(note).length }} 处引用</span></span>
+              <span class="note-bl-heading"><i class="ri-arrow-go-back-line" aria-hidden="true" /><span>反向链接 · 被 {{ visibleNoteBacklinks.get(note.id)?.length ?? 0 }} 处引用</span></span>
               <i :class="isCardBacklinksOpen(note.id) ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" class="note-bl-chev" aria-hidden="true" />
             </button>
             <div v-if="isCardBacklinksOpen(note.id)" class="reader-bl-list">
               <button
-                v-for="bl in backlinksForNote(note)"
+                v-for="bl in visibleNoteBacklinks.get(note.id)"
                 :key="bl.sourceId"
                 type="button"
                 class="note-bl-item"
