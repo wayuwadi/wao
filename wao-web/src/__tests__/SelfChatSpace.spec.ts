@@ -149,7 +149,7 @@ describe('B1-2 自我对话空间', () => {
     expect(im.groupBots).toHaveBeenCalledWith('self-1')
   })
 
-  it('自我空间隐藏双人 DirectRhythmBar 并可在空态一键打开我的数字分身抽屉', async () => {
+  it('自我空间隐藏双人 DirectRhythmBar 并可在空态一键打开紧凑数字分身弹窗（零大抽屉）', async () => {
     const session = useSessionStore()
     session.account = { accountId: 'acc-1', member: { id: 'me', name: '林晨' } } as AuthSession
     const store = useConversations()
@@ -179,7 +179,9 @@ describe('B1-2 自我对话空间', () => {
     await guide.find('button').trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('.im-drawer').exists()).toBe(true)
-    expect(wrapper.find('.im-drawer').text()).toContain('我的数字分身')
+    expect(wrapper.find('.im-drawer').exists()).toBe(false)
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.textContent).toContain('我的数字分身')
   })
 })

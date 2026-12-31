@@ -8,6 +8,7 @@ import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import * as imApi from '@/api/conversations'
 import * as orcaApi from '@/api/orcaRelay'
+import * as systemApi from '@/api/system'
 
 let wrapper: VueWrapper | undefined
 
@@ -248,14 +249,17 @@ describe('WAO 双人私聊原生支持 @数字分身', () => {
     expect(wrapper.find('[data-testid="direct-presence-pill"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="direct-rhythm-bar"]').exists()).toBe(true)
 
-    // 2. 顶栏更多（...）抽屉包含「数字分身」入口
+    // 2. 顶栏更多（...）改为 <= 220px 极简下拉菜单，绝不展开右侧大抽屉，包含「数字分身配置…」入口
     await wrapper.get('button[aria-label="会话设置"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('button[aria-label="数字分身"]').exists()).toBe(true)
-    await wrapper.get('button[aria-label="收起"]').trigger('click')
+    expect(wrapper.find('.im-drawer').exists()).toBe(false)
+    const popover = wrapper.get('.im-dm-popover')
+    expect(parseFloat(popover.attributes('style')?.match(/width:\s*(\d+(?:\.\d+)?)px/)?.[1] ?? '999')).toBeLessThanOrEqual(220)
+    expect(wrapper.find('button[aria-label="数字分身配置"]').exists()).toBe(true)
+    await wrapper.get('button[aria-label="会话设置"]').trigger('click')
     await flushPromises()
 
-    // 3. 无分身时输入 @ -> 底栏附带「+ 接入我的 Orca 数字分身」快捷入口，点击直达接入弹窗
+    // 3. 无分身时输入 @ -> 底栏附带「+ 接入我的 Orca 数字分身」快捷入口，点击直达紧凑数字分身小弹窗（零大抽屉）
     const textarea = wrapper.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
     await textarea.setValue('@')
     textarea.element.setSelectionRange(1, 1)
@@ -268,9 +272,10 @@ describe('WAO 双人私聊原生支持 @数字分身', () => {
     await guideBtn.trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('.im-drawer').exists()).toBe(true)
-    expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
-    expect(wrapper.get('[role="dialog"]').text()).toContain('接入我的 Orca 数字分身')
+    expect(wrapper.find('.im-drawer').exists()).toBe(false)
+    const dialogs = wrapper.findAll('[role="dialog"]')
+    expect(dialogs.length).toBeGreaterThanOrEqual(1)
+    expect(dialogs.some((d) => d.text().includes('接入我的 Orca 数字分身'))).toBe(true)
     wrapper.unmount()
 
     // 4. 接入分身后：@ 补全展示当前会话分身且隐藏快捷引导；授权分身引用展示免 @ 续聊提示，未授权分身引用静默不提示
@@ -435,5 +440,320 @@ describe('WAO 双人私聊原生支持 @数字分身', () => {
     await wrapper.get('[data-seq="12"] button.im-quick-reply').trigger('click')
     await flushPromises()
     expect(wrapper.find('.im-quote-twin-hint').exists()).toBe(false)
+  })
+
+  it('双人私聊（wg/wd）零右侧大抽屉：<=220px 下拉菜单、置顶/免打扰 Switch、懒挂载小弹窗与 / 指令更新', async () => {
+    const pinia = setupSession('wg', '娃哥')
+    const conversations = useConversations()
+    const emptyPage: imApi.Page = { messages: [], reactions: [], attachments: [], conversions: [], aiAsks: [] }
+    vi.spyOn(conversations, 'recentPage').mockReturnValue({ page: emptyPage } as never)
+    vi.spyOn(conversations, 'fetchLatestPage').mockResolvedValue(emptyPage)
+    vi.spyOn(conversations, 'warmRoomImages').mockResolvedValue(undefined)
+    vi.spyOn(conversations, 'refresh').mockResolvedValue(undefined)
+    vi.spyOn(imApi, 'messages').mockResolvedValue(emptyPage)
+    vi.spyOn(imApi, 'groupBots').mockResolvedValue([])
+    const configureSpy = vi.spyOn(imApi, 'configure').mockResolvedValue(undefined as never)
+    const archiveFetchSpy = vi.spyOn(systemApi, 'fetchConversationDailyArchive').mockResolvedValue({
+      enabled: false,
+      schedulerEnabled: true,
+      configured: true,
+      timezone: 'Asia/Shanghai',
+      schedule: '0 0 0 * * *',
+      nextRunAt: null,
+      kbId: 'kb-pair',
+      latestRun: null,
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/communication', name: 'communication', component: { template: '<div />' } }],
+    })
+    await router.push('/communication')
+
+    const pairRoom: imApi.Room = {
+      ...makeDirectRoom(),
+      id: 'dm_wg_wd',
+      ownerId: 'wg',
+    }
+    const pairPeople: imApi.Participant[] = [
+      { roomId: 'dm_wg_wd', memberId: 'wg', name: '娃哥', joinedSeq: 0, readSeq: 12 },
+      { roomId: 'dm_wg_wd', memberId: 'wd', name: '娃弟', joinedSeq: 0, readSeq: 12 },
+    ]
+
+    wrapper = mount(RoomThread, {
+      props: {
+        room: pairRoom,
+        people: pairPeople,
+        contacts: [],
+        title: '娃弟',
+        visible: true,
+      },
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          Teleport: true,
+          ContextActionMenu: { template: '<div />', methods: { close() {}, openAt() {} } },
+          ChatAvatarImage: true,
+          ChatRichEditor: true,
+          GroupConversationTabs: true,
+          GroupMembers: true,
+          GroupProfile: true,
+          GroupAvatar: true,
+          WaterMessageEffect: true,
+          DirectPresencePill: true,
+          DirectRhythmBar: true,
+          WaoTimeStatusPill: true,
+          MessageReadReceipt: true,
+          ChatHistoryPanel: true,
+          ChatEmojiPicker: true,
+          ChatImageViewer: true,
+          ChatShareDialog: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    // 懒挂载校验：未点击子入口前，不挂载数字分身与自动备份弹窗，也不触发 archive API
+    expect(wrapper.find('.im-drawer').exists()).toBe(false)
+    expect(wrapper.find('.daily-archive').exists()).toBe(false)
+    expect(archiveFetchSpy).not.toHaveBeenCalled()
+
+    // 打开右上角「...」极简下拉菜单
+    await wrapper.get('button[aria-label="会话设置"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.im-drawer').exists()).toBe(false)
+    const popover = wrapper.get('.im-dm-popover')
+    const widthPx = parseFloat(popover.attributes('style')?.match(/width:\s*(\d+(?:\.\d+)?)px/)?.[1] ?? '999')
+    expect(widthPx).toBeGreaterThan(0)
+    expect(widthPx).toBeLessThanOrEqual(220)
+
+    const switches = wrapper.findAll('.im-dm-menu button[role="switch"]')
+    expect(switches).toHaveLength(2)
+    expect(switches[0]!.text()).toContain('置顶会话')
+    expect(switches[0]!.attributes('aria-checked')).toBe('false')
+    expect(switches[1]!.text()).toContain('消息免打扰')
+    expect(switches[1]!.attributes('aria-checked')).toBe('false')
+
+    // 点击置顶与免打扰复用 settings({ pinned / muted })
+    await switches[0]!.trigger('click')
+    await flushPromises()
+    expect(configureSpy).toHaveBeenCalledWith('dm_wg_wd', { pinned: true })
+
+    await switches[1]!.trigger('click')
+    await flushPromises()
+    expect(configureSpy).toHaveBeenCalledWith('dm_wg_wd', { muted: true })
+
+    // 菜单严格包含 3 个静默入口：数字分身配置… / 私聊自动备份… / 另建群聊
+    const menuItems = wrapper.findAll('.im-dm-menu button[role="menuitem"]')
+    expect(menuItems.map((el) => el.text().trim())).toEqual([
+      '数字分身配置…',
+      '私聊自动备份…',
+      '另建群聊',
+    ])
+
+    // 点击「另建群聊」触发 emit('group') 并关闭下拉菜单
+    await menuItems[2]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('group')).toHaveLength(1)
+    expect(wrapper.find('.im-dm-popover').exists()).toBe(false)
+
+    // 再次打开并点「数字分身配置…」-> 懒挂载紧凑弹窗，零大抽屉
+    await wrapper.get('button[aria-label="会话设置"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('button[aria-label="数字分身配置"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.im-drawer').exists()).toBe(false)
+    expect(wrapper.find('.settings-dialog-shell.compact').exists()).toBe(true)
+    expect(wrapper.get('.settings-dialog-shell').text()).toContain('数字分身配置')
+    await wrapper.get('button[aria-label="关闭数字分身配置"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.settings-dialog-shell').exists()).toBe(false)
+
+    // 再次打开并点「私聊自动备份…」-> 懒挂载紧凑自动备份弹窗，此时才请求 archive API
+    await wrapper.get('button[aria-label="会话设置"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('button[aria-label="私聊自动备份"]').trigger('click')
+    await flushPromises()
+    expect(archiveFetchSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.daily-archive').exists()).toBe(true)
+    expect(wrapper.find('.im-drawer').exists()).toBe(false)
+    await wrapper.get('button[aria-label="关闭自动备份配置"]').trigger('click')
+    await flushPromises()
+
+    // /twin 斜杠提示已同步更新为「可在右上角更多菜单中配置数字分身」
+    const ta = wrapper.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
+    await ta.setValue('/tw')
+    ta.element.setSelectionRange(3, 3)
+    await ta.trigger('input')
+    await flushPromises()
+    expect(wrapper.get('.im-slash-menu').text()).toContain('可在右上角更多菜单中配置数字分身')
+  })
+
+  it('自我对话（isSelfChat）极简下拉菜单隐藏「另建群聊」且零右侧大抽屉', async () => {
+    const pinia = setupSession('wg', '娃哥')
+    const conversations = useConversations()
+    const emptyPage: imApi.Page = { messages: [], reactions: [], attachments: [], conversions: [], aiAsks: [] }
+    vi.spyOn(conversations, 'recentPage').mockReturnValue({ page: emptyPage } as never)
+    vi.spyOn(conversations, 'fetchLatestPage').mockResolvedValue(emptyPage)
+    vi.spyOn(conversations, 'warmRoomImages').mockResolvedValue(undefined)
+    vi.spyOn(imApi, 'messages').mockResolvedValue(emptyPage)
+    vi.spyOn(imApi, 'groupBots').mockResolvedValue([])
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/communication', name: 'communication', component: { template: '<div />' } }],
+    })
+    await router.push('/communication')
+
+    const selfRoom: imApi.Room = {
+      ...makeDirectRoom(),
+      id: 'self_wg',
+      direct: true,
+      isSelfChat: true,
+      ownerId: 'wg',
+    }
+    const selfPeople: imApi.Participant[] = [
+      { roomId: 'self_wg', memberId: 'wg', name: '娃哥', joinedSeq: 0, readSeq: 0 },
+    ]
+
+    wrapper = mount(RoomThread, {
+      props: {
+        room: selfRoom,
+        people: selfPeople,
+        contacts: [],
+        title: '娃哥',
+        visible: true,
+      },
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          Teleport: true,
+          ContextActionMenu: { template: '<div />', methods: { close() {}, openAt() {} } },
+          ChatAvatarImage: true,
+          ChatRichEditor: true,
+          GroupConversationTabs: true,
+          GroupMembers: true,
+          GroupProfile: true,
+          GroupAvatar: true,
+          GroupBots: true,
+          ConversationDailyArchiveSettings: true,
+          WaterMessageEffect: true,
+          DirectPresencePill: true,
+          DirectRhythmBar: true,
+          WaoTimeStatusPill: true,
+          MessageReadReceipt: true,
+          ChatHistoryPanel: true,
+          ChatEmojiPicker: true,
+          ChatImageViewer: true,
+          ChatShareDialog: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('button[aria-label="会话设置"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.im-drawer').exists()).toBe(false)
+    expect(wrapper.find('.im-dm-popover').exists()).toBe(true)
+    const menuTexts = wrapper.findAll('.im-dm-menu button').map((b) => b.text().trim())
+    expect(menuTexts).toContain('置顶会话')
+    expect(menuTexts).toContain('消息免打扰')
+    expect(menuTexts).toContain('数字分身配置…')
+    expect(menuTexts).toContain('私聊自动备份…')
+    expect(menuTexts).not.toContain('另建群聊')
+  })
+
+  it('群聊右侧抽屉保留高频群控并将自动备份收敛为单行「自动备份配置 ›」懒挂载弹窗', async () => {
+    const pinia = setupSession('wg', '娃哥')
+    const conversations = useConversations()
+    const emptyPage: imApi.Page = { messages: [], reactions: [], attachments: [], conversions: [], aiAsks: [] }
+    vi.spyOn(conversations, 'recentPage').mockReturnValue({ page: emptyPage } as never)
+    vi.spyOn(conversations, 'fetchLatestPage').mockResolvedValue(emptyPage)
+    vi.spyOn(conversations, 'warmRoomImages').mockResolvedValue(undefined)
+    vi.spyOn(imApi, 'messages').mockResolvedValue(emptyPage)
+    vi.spyOn(imApi, 'groupBots').mockResolvedValue([])
+    const archiveFetchSpy = vi.spyOn(systemApi, 'fetchConversationDailyArchive').mockResolvedValue({
+      enabled: true,
+      schedulerEnabled: true,
+      configured: true,
+      timezone: 'Asia/Shanghai',
+      schedule: '0 0 0 * * *',
+      nextRunAt: '2026-12-31T00:00:00',
+      kbId: 'kb-pair',
+      latestRun: null,
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/communication', name: 'communication', component: { template: '<div />' } }],
+    })
+    await router.push('/communication')
+
+    const groupRoom: imApi.Room = {
+      ...makeDirectRoom(),
+      id: 'group_dev',
+      direct: false,
+      isSelfChat: false,
+      title: 'WAO 研发群',
+      ownerId: 'wg',
+    }
+    const groupPeople: imApi.Participant[] = [
+      { roomId: 'group_dev', memberId: 'wg', name: '娃哥', joinedSeq: 0, readSeq: 0 },
+      { roomId: 'group_dev', memberId: 'wd', name: '娃弟', joinedSeq: 0, readSeq: 0 },
+    ]
+
+    wrapper = mount(RoomThread, {
+      props: {
+        room: groupRoom,
+        people: groupPeople,
+        contacts: [],
+        title: 'WAO 研发群',
+        visible: true,
+      },
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          Teleport: true,
+          ContextActionMenu: { template: '<div />', methods: { close() {}, openAt() {} } },
+          ChatAvatarImage: true,
+          ChatRichEditor: true,
+          GroupConversationTabs: true,
+          GroupMembers: true,
+          GroupProfile: true,
+          GroupAvatar: true,
+          GroupBots: true,
+          WaterMessageEffect: true,
+          DirectPresencePill: true,
+          DirectRhythmBar: true,
+          WaoTimeStatusPill: true,
+          MessageReadReceipt: true,
+          ChatHistoryPanel: true,
+          ChatEmojiPicker: true,
+          ChatImageViewer: true,
+          ChatShareDialog: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('button[aria-label="会话设置"]').trigger('click')
+    await flushPromises()
+
+    const drawer = wrapper.get('.im-drawer.im-drawer-group-info')
+    expect(drawer.text()).toContain('WAO 研发群')
+    expect(drawer.text()).toContain('置顶会话')
+    expect(drawer.text()).toContain('消息免打扰')
+    expect(drawer.text()).toContain('群机器人')
+    expect(drawer.text()).toContain('自动备份配置')
+    expect(drawer.text()).not.toContain('每天上海 00:00')
+    expect(archiveFetchSpy).not.toHaveBeenCalled()
+
+    await drawer.get('button[aria-label="自动备份配置"]').trigger('click')
+    await flushPromises()
+    expect(archiveFetchSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.settings-dialog-shell.compact').exists()).toBe(true)
+    expect(wrapper.find('.daily-archive').exists()).toBe(true)
   })
 })

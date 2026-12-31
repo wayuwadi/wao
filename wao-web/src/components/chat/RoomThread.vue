@@ -183,15 +183,39 @@ const store = useConversations(),
 const account = session.account?.accountId,
   me = session.userId,
   id = props.room.id
+const canAccessArchive = computed(() => ['wg', 'wd'].includes(me))
 const archivePair = computed(() => props.room.direct && props.people.length === 2 &&
-  ['wg', 'wd'].includes(me) && ['wg', 'wd'].every(id => props.people.some(p => p.memberId === id)))
+  canAccessArchive.value && ['wg', 'wd'].every(id => props.people.some(p => p.memberId === id)))
 const isGroupRoom = computed(() => !props.room.direct)
 const isSelfChat = computed(() =>
   Boolean(props.room.isSelfChat || (props.room.direct && !props.people.some((p) => p.memberId !== me))),
 )
 const isDirectPair = computed(() => Boolean(props.room.direct && !isSelfChat.value))
+const isDirectChat = computed(() => isDirectPair.value || isSelfChat.value)
+const showDirectArchiveEntry = computed(() => archivePair.value || (isSelfChat.value && canAccessArchive.value))
 const supportsOrcaTwins = computed(() => true)
 const groupBotsRef = ref<InstanceType<typeof GroupBots> | null>(null)
+const directGroupBotsRef = ref<InstanceType<typeof GroupBots> | null>(null)
+const archiveSettingsRef = ref<InstanceType<typeof ConversationDailyArchiveSettings> | null>(null)
+const infoMenuTrigger = ref<HTMLButtonElement | null>(null)
+const directMenuOpen = ref(false)
+const directTwinModalOpen = ref(false)
+const archiveModalOpen = ref(false)
+const directTwinScrollEl = ref<HTMLElement | null>(null)
+const directTwinScrollBottom = ref(false)
+const groupDrawerScrollEl = ref<HTMLElement | null>(null)
+const groupDrawerScrollBottom = ref(false)
+function syncScrollFade(el: HTMLElement | null, target: { value: boolean }) {
+  if (!el) {
+    target.value = false
+    return
+  }
+  target.value = el.scrollHeight - el.scrollTop - el.clientHeight > 4
+}
+function syncDrawerScrollFades() {
+  syncScrollFade(directTwinScrollEl.value, directTwinScrollBottom)
+  syncScrollFade(groupDrawerScrollEl.value, groupDrawerScrollBottom)
+}
 const isOwner = computed(() => me === props.room.ownerId)
 const canManage = computed(() => isOwner.value || props.people.some(p => p.memberId === me && p.groupAdmin))
 const outbox = useConversationOutbox()
@@ -995,9 +1019,21 @@ const slashContext = computed<ChatSlashContext>(() => {
     isGroupRoom: isGroupRoom.value,
   }
 })
-const slashCandidates = computed<ChatSlashCommandItem[]>(() =>
-  slash.value ? filterChatSlashCommands(slash.value.query, slashContext.value) : [],
-)
+const slashCandidates = computed<ChatSlashCommandItem[]>(() => {
+  if (!slash.value) return []
+  const items = filterChatSlashCommands(slash.value.query, slashContext.value)
+  if (!isDirectChat.value || slashContext.value.hasTwin) return items
+  return items.map((item) =>
+    item.id === 'twin'
+      ? {
+          ...item,
+          description: '当前会话暂无数字分身，可在右上角更多菜单中配置数字分身',
+          badge: '去配置',
+          unavailable: false,
+        }
+      : item,
+  )
+})
 const slashOption = computed(
   () => slashCandidates.value[slashIndex.value] && slashMenuId + '-' + slashIndex.value,
 )
@@ -1220,10 +1256,10 @@ function executeSlashCommand(item: ChatSlashCommandItem) {
       drawer.value = 'bots'
       toast('可在群机器人中为本群添加数字分身', 'ri-sparkling-2-line')
     } else if (supportsOrcaTwins.value) {
-      drawer.value = 'bots'
-      toast('可在数字分身中为当前会话接入分身', 'ri-sparkling-2-line')
+      openDirectTwinModal()
+      toast('可在右上角更多菜单中配置数字分身', 'ri-sparkling-2-line')
     } else {
-      toast('当前会话暂无数字分身，可在会话设置中添加', 'ri-sparkling-2-line')
+      toast('可在右上角更多菜单中配置数字分身', 'ri-sparkling-2-line')
     }
     return
   }
@@ -1316,8 +1352,31 @@ function mentionCandidate(item: MentionOption) {
   }
   mention.value = undefined
 }
+function openDirectTwinModal(openCreate = false) {
+  directMenuOpen.value = false
+  directTwinModalOpen.value = true
+  void nextTick(() => {
+    syncDrawerScrollFades()
+    if (openCreate) directGroupBotsRef.value?.openCreateTwin()
+  })
+}
+function openArchiveModal() {
+  directMenuOpen.value = false
+  archiveModalOpen.value = true
+}
+async function closeArchiveModal() {
+  if (await archiveSettingsRef.value?.confirmLeave()) archiveModalOpen.value = false
+}
+function triggerCreateGroupFromDirectMenu() {
+  directMenuOpen.value = false
+  emit('group')
+}
 function openDirectTwinGuide() {
   mention.value = undefined
+  if (isDirectChat.value) {
+    openDirectTwinModal(true)
+    return
+  }
   drawer.value = 'bots'
   void nextTick(() => {
     groupBotsRef.value?.openCreateTwin()
@@ -4693,7 +4752,21 @@ function dissolve() {
 function settings(input: im.Settings) {
   void action(() => im.configure(id, input))
 }
+function toggleInfoEntry() {
+  if (isDirectChat.value) {
+    directMenuOpen.value = !directMenuOpen.value
+    messageMenu.value?.close()
+    failure.value = ''
+    return
+  }
+  panel('info')
+}
 function panel(key: string) {
+  if (key === 'info' && isDirectChat.value) {
+    toggleInfoEntry()
+    return
+  }
+  directMenuOpen.value = false
   if (drawer.value === key) {
     drawer.value = ''
   } else {
@@ -5913,10 +5986,15 @@ function updateReadingLock() {
 }
 watch(previewSource, updateReadingLock, { flush: 'post' })
 watch([away, drawer, groupTabActive, expanded, () => props.visible, () => router.currentRoute.value.fullPath], () => {
+  if (!props.visible) directMenuOpen.value = false
   syncStreamVisibility()
   updateReadingLock()
   autoReadVisible()
+  void nextTick(syncDrawerScrollFades)
 }, { flush: 'post' })
+watch([directTwinModalOpen, () => props.people.length, () => roomBots.value.length], () => {
+  void nextTick(syncDrawerScrollFades)
+})
 watch(
   [
     showFormat,
@@ -5981,6 +6059,7 @@ onMounted(() => {
   window.addEventListener('beforeunload', stopTypingBeforeUnload)
   window.addEventListener('pagehide', stopTypingBeforeUnload)
   window.addEventListener('resize', syncEditorSize)
+  window.addEventListener('resize', syncDrawerScrollFades)
   window.addEventListener('keydown', onWindowKeydown)
   nativeTypingPoller.sync()
   const needsAnchorWindowFetch =
@@ -6024,6 +6103,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', stopTypingBeforeUnload)
   window.removeEventListener('pagehide', stopTypingBeforeUnload)
   window.removeEventListener('resize', syncEditorSize)
+  window.removeEventListener('resize', syncDrawerScrollFades)
   window.removeEventListener('keydown', onWindowKeydown)
   draftFilePool.clear()
   draftOrderHint.clear()
@@ -6083,7 +6163,7 @@ onBeforeUnmount(() => {
             {{ title }}
           </button>
         </template>
-        <button v-else type="button" class="im-name im-clip" @click="panel('info')">
+        <button v-else type="button" class="im-name im-clip" @click="toggleInfoEntry">
           {{ title }}
         </button>
         <span v-if="isSelfChat" class="im-self-badge">我</span>
@@ -6137,7 +6217,15 @@ onBeforeUnmount(() => {
         :visible="visible"
       />
       <WaoTimeStatusPill placement="chat-header" />
-      <button class="im-icon" aria-label="会话设置" @click="panel('info')">
+      <button
+        ref="infoMenuTrigger"
+        type="button"
+        class="im-icon"
+        aria-label="会话设置"
+        :aria-expanded="isDirectChat ? directMenuOpen : drawer === 'info'"
+        :aria-haspopup="isDirectChat ? 'menu' : undefined"
+        @click="toggleInfoEntry"
+      >
         <WaoActionIcon icon="ri-more-fill" />
       </button>
     </header>
@@ -6176,7 +6264,7 @@ onBeforeUnmount(() => {
         :name="title"
         :avatar-src="headingAvatar || undefined"
         :twin-count="groupTwins.length"
-        @open-bots="drawer = 'bots'"
+        @open-bots="openDirectTwinModal()"
       />
       <p v-else-if="!timeline.length" class="im-caption">还没有消息，打个招呼吧</p>
       <button v-if="hasOlder" class="im-more" :disabled="older" @click="history">
@@ -6868,7 +6956,11 @@ onBeforeUnmount(() => {
   />
   <ChatHistoryPanel v-else-if="drawer === 'find'" :room="room" :people="people" :rows="rows" :member="me"
     @close="drawer = ''" @locate="locateHistory" />
-  <aside v-else-if="drawer" class="im-drawer" :class="drawer === 'ai' ? 'im-drawer-ai' : 'im-scroll'">
+  <aside
+    v-else-if="drawer && (isGroupRoom || (drawer !== 'info' && drawer !== 'bots' && drawer !== 'profile'))"
+    class="im-drawer"
+    :class="drawer === 'ai' ? 'im-drawer-ai' : drawer === 'info' ? 'im-drawer-group-info' : 'im-scroll'"
+  >
     <header class="im-row">
       <button v-if="drawer==='profile'||drawer==='bots'" class="im-icon" aria-label="返回会话设置" @click="drawer='info'"><i class="ri-arrow-left-s-line"/></button>
       <b class="im-grow">{{
@@ -6878,7 +6970,7 @@ onBeforeUnmount(() => {
               ? '转发文字'
               : drawer === 'thread'
                 ? '引用讨论'
-                : drawer === 'bots' ? (isSelfChat ? '我的数字分身' : isDirectPair ? '数字分身' : '群机器人') : drawer === 'profile' ? '编辑群信息' : '会话设置'
+                : drawer === 'bots' ? '群机器人' : drawer === 'profile' ? '编辑群信息' : '群聊设置'
       }}</b
       ><button class="im-icon" aria-label="收起" @click="drawer = ''">
         <i class="ri-close-line" />
@@ -6917,45 +7009,96 @@ onBeforeUnmount(() => {
     </template>
     <GroupBots
       ref="groupBotsRef"
-      :key="String(canManage) + ':' + String(isSelfChat) + ':' + String(isDirectPair)"
-      v-else-if="drawer==='bots' && supportsOrcaTwins"
+      :key="String(canManage) + ':group'"
+      v-else-if="drawer==='bots' && isGroupRoom && supportsOrcaTwins"
       :room-id="id"
-      :can-manage="isGroupRoom && canManage"
-      :self-chat="isSelfChat"
-      :direct-pair="isDirectPair"
-      :peer-name="peer?.name || title"
+      :can-manage="canManage"
+      :self-chat="false"
+      :direct-pair="false"
+      :peer-name="title"
       :people="people"
       @changed="refreshRoomBots"
     />
     <GroupProfile v-else-if="drawer==='profile' && isGroupRoom" :room="room" :can-manage="canManage" @saved="store.refresh()"/>
-    <template v-else-if="drawer === 'info'">
-      <template v-if="isGroupRoom">
-        <button class="im-profile-link" @click="drawer='profile'"><GroupAvatar :room="room"/><span class="im-grow"><b>{{title}}</b><small>{{canManage?'编辑群信息':'查看群信息'}}</small></span><i class="ri-arrow-right-s-line"/></button>
-        <GroupMembers :room="room" :people="people" :contacts="contacts" :owner="isOwner" :can-manage="canManage" @saved="store.refresh()"/>
-        <button aria-label="群机器人" class="im-profile-link im-pref-section" @click="drawer='bots'"><b class="im-grow">群机器人</b><i class="ri-arrow-right-s-line"/></button>
-      </template>
-      <template v-else-if="isSelfChat">
-        <b>{{ title }}（我）</b>
-        <div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{avatarMonogram(p.name)}}</ChatAvatarImage></span>{{p.name}}</div>
-        <button aria-label="我的数字分身" class="im-profile-link im-pref-section" @click="drawer='bots'"><b class="im-grow">我的数字分身</b><i class="ri-arrow-right-s-line"/></button>
-      </template>
-      <template v-else>
-        <b>{{ title }}</b>
-        <div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{avatarMonogram(p.name)}}</ChatAvatarImage></span>{{p.name}}</div>
-        <button aria-label="数字分身" class="im-profile-link im-pref-section" @click="drawer='bots'">
-          <span class="im-grow"><b>数字分身</b><small>{{ groupTwins.length ? `当前会话已接入 ${groupTwins.length} 个` : '接入我的 Orca 数字分身' }}</small></span>
-          <i class="ri-arrow-right-s-line"/>
-        </button>
-        <WaoButton @click="emit('group');drawer=''">另建群聊</WaoButton>
-      </template>
-      <div class="im-setting-options">
-        <button role="switch" :aria-checked="room.pinned" :disabled="busy" @click="settings({ pinned: !room.pinned })">置顶会话<span /></button>
-        <button role="switch" :aria-checked="room.muted" :disabled="busy" @click="settings({ muted: !room.muted })">消息免打扰<span /></button>
+    <div
+      v-else-if="drawer === 'info' && isGroupRoom"
+      class="im-group-drawer-wrap"
+      :class="{ 'has-scroll-bottom': groupDrawerScrollBottom }"
+    >
+      <div
+        ref="groupDrawerScrollEl"
+        class="im-group-drawer-scroll"
+        @scroll="syncDrawerScrollFades"
+      >
+        <div class="im-group-surface">
+          <button type="button" class="im-group-profile-btn" @click="drawer = 'profile'">
+            <GroupAvatar :room="room" />
+            <span class="im-group-profile-meta">
+              <b class="im-clip">{{ title }}</b>
+              <small v-if="room.description" class="im-clip">{{ room.description }}</small>
+            </span>
+            <span class="im-group-profile-action">{{ canManage ? '编辑群信息' : '查看群信息' }}</span>
+            <i class="ri-arrow-right-s-line im-group-chevron" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div class="im-group-surface im-group-members-surface">
+          <GroupMembers :room="room" :people="people" :contacts="contacts" :owner="isOwner" :can-manage="canManage" @saved="store.refresh()"/>
+        </div>
+
+        <div class="im-group-surface im-group-controls-surface">
+          <button
+            type="button"
+            class="im-group-control-row"
+            role="switch"
+            :aria-checked="room.pinned"
+            :disabled="busy"
+            @click="settings({ pinned: !room.pinned })"
+          >
+            <span>置顶会话</span>
+            <span class="im-dm-switch-track" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="im-group-control-row"
+            role="switch"
+            :aria-checked="room.muted"
+            :disabled="busy"
+            @click="settings({ muted: !room.muted })"
+          >
+            <span>消息免打扰</span>
+            <span class="im-dm-switch-track" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="im-group-control-row"
+            aria-label="群机器人"
+            @click="drawer = 'bots'"
+          >
+            <span>群机器人</span>
+            <span class="im-group-row-tail">
+              <span v-if="roomBots.length" class="im-group-row-meta">{{ roomBots.length }}</span>
+              <i class="ri-arrow-right-s-line im-group-chevron" aria-hidden="true" />
+            </span>
+          </button>
+          <button
+            v-if="canAccessArchive"
+            type="button"
+            class="im-group-control-row"
+            aria-label="自动备份配置"
+            @click="openArchiveModal"
+          >
+            <span>自动备份配置</span>
+            <i class="ri-arrow-right-s-line im-group-chevron" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div class="im-group-danger-wrap">
+          <WaoButton v-if="me === room.ownerId" variant="danger" class="im-group-danger-btn" @click="dissolve">解散群组</WaoButton>
+          <WaoButton v-else variant="danger" class="im-group-danger-btn" @click="removeMember(me)">退出群聊</WaoButton>
+        </div>
       </div>
-      <ConversationDailyArchiveSettings v-if="archivePair" />
-      <WaoButton v-if="isGroupRoom && me === room.ownerId" variant="danger" @click="dissolve">解散群组</WaoButton>
-      <WaoButton v-else-if="isGroupRoom" variant="danger" @click="removeMember(me)">退出群聊</WaoButton>
-    </template>
+    </div>
     <template v-else>
       <div class="im-ai-body im-scroll">
         <div class="im-orbit" :class="{ working: thinking }"><i class="ri-sparkling-fill" /></div>
@@ -6995,6 +7138,109 @@ onBeforeUnmount(() => {
       </div>
     </template>
   </aside>
+  <WaoPopover
+    v-if="isDirectChat && directMenuOpen && infoMenuTrigger"
+    :anchor="infoMenuTrigger"
+    width="212px"
+    class="im-dm-popover"
+    aria-label="会话更多菜单"
+    @close="directMenuOpen = false"
+  >
+    <div class="im-dm-menu" role="menu" aria-label="会话设置菜单">
+      <button
+        type="button"
+        class="im-dm-menu-row im-dm-menu-switch"
+        role="switch"
+        :aria-checked="room.pinned"
+        :disabled="busy"
+        @click="settings({ pinned: !room.pinned })"
+      >
+        <span class="im-dm-menu-label">置顶会话</span>
+        <span class="im-dm-switch-track" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        class="im-dm-menu-row im-dm-menu-switch"
+        role="switch"
+        :aria-checked="room.muted"
+        :disabled="busy"
+        @click="settings({ muted: !room.muted })"
+      >
+        <span class="im-dm-menu-label">消息免打扰</span>
+        <span class="im-dm-switch-track" aria-hidden="true" />
+      </button>
+      <div class="im-dm-menu-divider" role="separator" />
+      <button
+        v-if="supportsOrcaTwins"
+        type="button"
+        class="im-dm-menu-row"
+        role="menuitem"
+        aria-label="数字分身配置"
+        @click="openDirectTwinModal()"
+      >
+        <span class="im-dm-menu-label">数字分身配置…</span>
+      </button>
+      <button
+        v-if="showDirectArchiveEntry"
+        type="button"
+        class="im-dm-menu-row"
+        role="menuitem"
+        aria-label="私聊自动备份"
+        @click="openArchiveModal()"
+      >
+        <span class="im-dm-menu-label">私聊自动备份…</span>
+      </button>
+      <button
+        v-if="isDirectPair"
+        type="button"
+        class="im-dm-menu-row im-dm-menu-secondary"
+        role="menuitem"
+        @click="triggerCreateGroupFromDirectMenu"
+      >
+        <span class="im-dm-menu-label">另建群聊</span>
+      </button>
+    </div>
+  </WaoPopover>
+  <SettingsDialogShell
+    v-if="isDirectChat && directTwinModalOpen && supportsOrcaTwins"
+    :title="isSelfChat ? '我的数字分身' : '数字分身配置'"
+    width="520px"
+    height="auto"
+    appearance="compact"
+    :show-icon="false"
+    @close="directTwinModalOpen = false"
+  >
+    <div class="im-modal-scroll-wrap" :class="{ 'has-scroll-bottom': directTwinScrollBottom }">
+      <div
+        ref="directTwinScrollEl"
+        class="im-dm-twin-body im-modal-scroll"
+        @scroll="syncDrawerScrollFades"
+      >
+        <GroupBots
+          ref="directGroupBotsRef"
+          :key="String(canManage) + ':' + String(isSelfChat) + ':' + String(isDirectPair)"
+          :room-id="id"
+          :can-manage="false"
+          :self-chat="isSelfChat"
+          :direct-pair="isDirectPair"
+          :peer-name="peer?.name || title"
+          :people="people"
+          @changed="refreshRoomBots"
+        />
+      </div>
+    </div>
+  </SettingsDialogShell>
+  <SettingsDialogShell
+    v-if="archiveModalOpen"
+    title="自动备份配置"
+    width="480px"
+    height="auto"
+    appearance="compact"
+    :show-icon="false"
+    @close="closeArchiveModal"
+  >
+    <ConversationDailyArchiveSettings ref="archiveSettingsRef" standalone />
+  </SettingsDialogShell>
   <ReactionPalette v-if="reactionAnchor && reactionMessage" :anchor="reactionAnchor" :member="me" :history-scope="emojiHistoryScope"
     :selected="paletteSelected"
     @enter="keepReactions" @leave="leaveReactions" @close="closeReactions" @choose="chooseReaction" />
@@ -7013,3 +7259,310 @@ onBeforeUnmount(() => {
     @cancelled="onOrcaCancelled"
   />
 </template>
+
+<style scoped>
+.im-dm-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.im-dm-menu > button.im-dm-menu-row[type='button'] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.im-dm-menu > button.im-dm-menu-row[type='button']:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.im-dm-menu > button.im-dm-menu-row[type='button']:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: -2px;
+}
+
+.im-dm-menu > button.im-dm-menu-row[type='button']:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.im-dm-menu > button.im-dm-menu-secondary[type='button'] {
+  color: var(--wao-text-3);
+}
+
+.im-dm-menu > button.im-dm-menu-secondary[type='button']:hover:not(:disabled) {
+  color: var(--wao-text);
+}
+
+.im-dm-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.im-dm-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--wao-divider);
+}
+
+.im-dm-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  padding: 2px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-text-weak);
+  transition: background-color 0.15s ease;
+}
+
+.im-dm-switch-track::after {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--wao-bg-card);
+  transition: transform 0.15s ease;
+}
+
+[role='switch'][aria-checked='true'] .im-dm-switch-track {
+  background: var(--wao-primary);
+}
+
+[role='switch'][aria-checked='true'] .im-dm-switch-track::after {
+  transform: translateX(12px);
+  background: var(--wao-on-primary);
+}
+
+.im-modal-scroll-wrap,
+.im-group-drawer-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.im-modal-scroll-wrap::after,
+.im-group-drawer-wrap::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 22px;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(to top, var(--wao-bg-card), transparent);
+  transition: opacity 0.14s ease;
+  z-index: 1;
+}
+
+.im-modal-scroll-wrap.has-scroll-bottom::after,
+.im-group-drawer-wrap.has-scroll-bottom::after {
+  opacity: 1;
+}
+
+.im-modal-scroll {
+  flex: 1;
+  min-height: 0;
+  max-height: min(62dvh, 480px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.im-dm-twin-body {
+  padding: 0 var(--wao-space-3) var(--wao-space-3);
+}
+
+.im-dm-twin-body :deep(.im-pref-section) {
+  border-block-start: 0;
+  padding: 0;
+  gap: 12px;
+}
+
+.im-dm-twin-body :deep(.im-bot-row) {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.im-dm-twin-body :deep(.im-bot-row:hover) {
+  background: var(--wao-bg-hover);
+}
+
+.im-drawer-group-info {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.im-group-drawer-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: var(--wao-space-4);
+}
+
+.im-group-surface {
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  overflow: hidden;
+}
+
+.im-group-surface > button.im-group-profile-btn[type='button'] {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.im-group-surface > button.im-group-profile-btn[type='button']:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.im-group-profile-meta {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.im-group-profile-meta b {
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+
+.im-group-profile-meta small {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+
+.im-group-profile-action {
+  flex: none;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+}
+
+.im-group-members-surface {
+  padding: 12px;
+}
+
+.im-group-members-surface :deep(.im-pref-section) {
+  border-block-start: 0;
+  padding: 0;
+  gap: 10px;
+}
+
+.im-group-controls-surface {
+  display: flex;
+  flex-direction: column;
+}
+
+.im-group-controls-surface > button.im-group-control-row[type='button'] {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.im-group-controls-surface > button.im-group-control-row[type='button'] + button.im-group-control-row[type='button'] {
+  border-top: 1px solid var(--wao-divider);
+}
+
+.im-group-controls-surface > button.im-group-control-row[type='button']:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.im-group-row-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.im-group-row-meta {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+
+.im-group-chevron {
+  flex: none;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-section);
+}
+
+.im-group-danger-wrap {
+  padding-top: 4px;
+}
+
+.im-group-danger-btn {
+  width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .im-dm-switch-track,
+  .im-dm-switch-track::after,
+  .im-modal-scroll-wrap::after,
+  .im-group-drawer-wrap::after {
+    transition: none;
+  }
+}
+</style>
