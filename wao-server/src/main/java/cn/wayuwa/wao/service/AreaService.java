@@ -2,8 +2,10 @@ package cn.wayuwa.wao.service;
 
 import java.util.List;
 
+import cn.wayuwa.wao.domain.AreaEntity;
 import cn.wayuwa.wao.dto.AreaDto;
 import cn.wayuwa.wao.mapper.AreaMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.springframework.stereotype.Service;
 
 /** 人生领域读取服务。 */
@@ -22,7 +24,8 @@ public class AreaService {
      * @return 领域列表
      */
     public List<AreaDto> list() {
-        return areaMapper.selectList(null).stream()
+        return areaMapper.selectList(new LambdaQueryWrapper<AreaEntity>()
+                        .select(AreaEntity::getId, AreaEntity::getName, AreaEntity::getColor)).stream()
                 .map(e -> new AreaDto(e.getId(), e.getName(), e.getColor()))
                 .toList();
     }
