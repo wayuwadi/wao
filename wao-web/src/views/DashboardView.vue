@@ -61,6 +61,15 @@ const officialResetMorningCount = computed(() => quotaHistory.value.officialRese
   .filter((event) => resetTimeMinutes(event.resetAt) < 12 * 60).length)
 const officialResetAfternoonCount = computed(() =>
   quotaHistory.value.officialResets.length - officialResetMorningCount.value)
+const statusNoticeItems = computed(() => {
+  const items: string[] = []
+  if (summary.value?.activeRuns) items.push(`进行中 ${summary.value.activeRuns} 次`)
+  if (summary.value?.failedThisWeek) items.push(`本周失败 ${summary.value.failedThisWeek} 次`)
+  return items
+})
+const showStatusStrip = computed(
+  () => Boolean(summary.value) && (Boolean(loadError.value) || statusNoticeItems.value.length > 0),
+)
 
 const aiChartEl = ref<HTMLElement | null>(null)
 const taskChartEl = ref<HTMLElement | null>(null)
@@ -562,10 +571,9 @@ function goHome() { router.push('/') }
 <template>
   <div ref="dashboard" class="dashboard wao-page-frame">
     <header class="dash-head">
-      <div>
-        <div class="eyebrow">DATA INSIGHTS</div>
+      <div class="dash-title-group">
         <h1>使用统计</h1>
-        <p>每天的 AI 使用频次、真实 Token、额度变化与有证据的使用建议。</p>
+        <span v-if="lastLoadedAt" class="dash-updated">更新于 {{ formatTime(lastLoadedAt) }}</span>
       </div>
       <div class="dash-actions">
         <button class="ghost-btn" :disabled="loading || refreshing" @click="load">
@@ -577,22 +585,23 @@ function goHome() { router.push('/') }
       </div>
     </header>
 
-    <section v-if="summary" class="usage-guidance" aria-label="统计解读与下一步">
-      <h2>先查看运行，再判断消耗</h2>
-      <p>本页读取时间：{{ formatTime(lastLoadedAt) }}。这是系统汇总，不是个人效率评分；各图表的时间范围不同。</p>
-      <div v-if="loadError" class="refresh-error" role="alert"><strong>刷新失败，以下统计仍是上一次结果。</strong><span>{{ loadError }}</span><button class="ghost-btn" :disabled="refreshing" @click="load">重试刷新</button></div>
-      <p v-else-if="refreshing" role="status">正在刷新，暂时保留上一次统计。</p>
-      <ul>
-        <li v-if="summary.activeRuns">当前有 {{ summary.activeRuns }} 次运行排队或执行中，可先查看进度。</li>
-        <li v-if="summary.failedThisWeek">本周创建的运行中，有 {{ summary.failedThisWeek }} 次失败；查看失败原因与已有产物后再决定是否重试。</li>
-        <li v-if="recentRuns > recordedRuns">近 30 天有 {{ recentRuns - recordedRuns }} 次运行尚未回传用量；当前 Token 总量并不完整，不代表这些运行没有消耗。</li>
-        <li v-if="!summary.totalRuns">暂无历史 AI 运行记录。</li>
-      </ul>
-      <div class="guidance-actions"><button class="ghost-btn" @click="goHome">打开首页</button></div>
-      <p>下方建议附有证据；样本不足时先补齐观察，不据此直接调整模型或比较效率。</p>
-    </section>
-
-    <CodexMembershipPanel />
+    <div
+      v-if="showStatusStrip"
+      class="dash-status-strip"
+      :class="{ 'is-error': Boolean(loadError) }"
+      :role="loadError ? 'alert' : 'status'"
+    >
+      <div class="dash-status-text">
+        <i :class="loadError ? 'ri-error-warning-line' : 'ri-information-line'"></i>
+        <template v-if="loadError">
+          <strong>刷新失败，当前显示上次统计</strong>
+          <span class="dash-status-sep">·</span>
+          <span>{{ loadError }}</span>
+        </template>
+        <span v-else>{{ statusNoticeItems.join(' · ') }}</span>
+      </div>
+      <button v-if="loadError" class="ghost-btn compact" :disabled="refreshing" @click="load">重试</button>
+    </div>
 
     <section v-if="loading" class="loading" aria-busy="true"></section>
 
@@ -615,13 +624,13 @@ function goHome() { router.push('/') }
           <i class="ri-computer-line"></i>
           <div class="kpi-num">{{ summary?.onlineRunners ?? 0 }}</div>
           <div class="kpi-label">在线执行电脑</div>
-          <div class="kpi-sub">仅表示近期在线，运行前仍需检查配置</div>
+          <div class="kpi-sub">{{ summary?.onlineRunners ? '近期在线节点' : '暂无在线节点' }}</div>
         </div>
         <div class="kpi">
           <i class="ri-checkbox-circle-line"></i>
           <div class="kpi-num">{{ summary?.completedThisWeek ?? 0 }}</div>
           <div class="kpi-label">本周完成任务</div>
-          <div class="kpi-sub">本周创建的 AI 运行：成功 {{ summary?.succeededThisWeek ?? 0 }} · 失败 {{ summary?.failedThisWeek ?? 0 }}</div>
+          <div class="kpi-sub">本周运行：成功 {{ summary?.succeededThisWeek ?? 0 }} · 失败 {{ summary?.failedThisWeek ?? 0 }}</div>
         </div>
         <div class="kpi">
           <i class="ri-cpu-line"></i>
@@ -811,29 +820,30 @@ function goHome() { router.push('/') }
         </div>
       </section>
     </template>
+
+    <CodexMembershipPanel />
   </div>
 </template>
 
 <style scoped>
-.usage-guidance{padding:18px;margin-bottom:20px;border:1px solid var(--wao-line);border-radius:12px;background:var(--wao-bg-card);color:var(--wao-text)}.usage-guidance h2{font-size:17px;margin:0 0 10px}.usage-guidance p,.usage-guidance li{font-size:13px;line-height:1.7;color:var(--wao-text-2)}.usage-guidance ul{padding-left:20px}.guidance-actions{display:flex;gap:8px;flex-wrap:wrap}.refresh-error{display:flex;align-items:flex-start;flex-direction:column;gap:8px;font-size:13px;color:var(--wao-danger)}.guidance-actions button:focus-visible{outline:2px solid var(--wao-primary);outline-offset:3px}
 .dashboard {
-  padding: 28px 32px 48px;
+  padding: 20px 28px 40px;
   max-width: none;
   margin: 0 auto;
 }
 .dash-head {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
-  gap: 24px;
-  margin-bottom: 24px;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
 }
-.eyebrow {
-  font-size: var(--wao-font-caption);
-  letter-spacing: 0.12em;
-  color: var(--wao-text-weak);
-  text-transform: uppercase;
-  margin-bottom: 4px;
+.dash-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 .dash-head h1 {
   margin: 0;
@@ -842,14 +852,54 @@ function goHome() { router.push('/') }
   color: var(--wao-text);
   line-height: var(--wao-line-heading);
 }
-.dash-head p {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--wao-text-2);
+.dash-updated {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-weak);
+  white-space: nowrap;
 }
 .dash-actions {
   display: flex;
   gap: 8px;
+  flex-shrink: 0;
+}
+.dash-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  line-height: 1.4;
+}
+.dash-status-strip.is-error {
+  border-color: var(--wao-danger-line);
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+}
+.dash-status-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dash-status-text > i {
+  font-size: var(--wao-font-doc);
+  flex-shrink: 0;
+}
+.dash-status-text > strong {
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.dash-status-sep {
+  opacity: 0.6;
   flex-shrink: 0;
 }
 .ghost-btn {
@@ -858,12 +908,18 @@ function goHome() { router.push('/') }
   border: 1px solid var(--wao-line-strong);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
-  border-radius: 8px;
-  font-size: 13px;
+  border-radius: var(--wao-radius-control);
+  font-size: var(--wao-font-help);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+.ghost-btn.compact {
+  height: 26px;
+  padding: 0 10px;
+  font-size: var(--wao-font-caption);
+  flex-shrink: 0;
 }
 .ghost-btn:hover {
   background: var(--wao-bg-hover-2);
@@ -873,18 +929,13 @@ function goHome() { router.push('/') }
   opacity: 0.65;
 }
 .ghost-btn i { font-size: 15px; }
+.ghost-btn i.spin { animation: spin 1s linear infinite; }
 
 .loading {
   padding: 60px 0;
   text-align: center;
   color: var(--wao-text-2);
   font-size: 14px;
-}
-.loading i {
-  font-size: 20px;
-  margin-right: 8px;
-  animation: spin 1s linear infinite;
-  vertical-align: middle;
 }
 .load-error {
   display: flex;
@@ -906,7 +957,7 @@ function goHome() { router.push('/') }
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 .kpi {
   padding: 18px 20px;
@@ -1160,7 +1211,9 @@ function goHome() { router.push('/') }
 @container app-main (max-width: 600px) {
   .dashboard { padding: 16px; }
   .kpi-grid { grid-template-columns: 1fr; }
-  .dash-head { flex-direction: column; }
+  .dash-head { flex-direction: column; align-items: flex-start; }
+  .dash-status-strip { flex-wrap: wrap; }
+  .dash-status-text { white-space: normal; }
   .outcome-metrics { grid-template-columns: 1fr; }
   .advice-grid { grid-template-columns: 1fr; }
 }
