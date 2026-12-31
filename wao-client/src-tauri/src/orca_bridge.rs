@@ -1,7 +1,9 @@
+use chrono::{SecondsFormat, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
-    ffi::{OsStr, OsString},
+    collections::{HashMap, HashSet},
+    ffi::{CStr, OsStr, OsString},
     fs,
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
@@ -9,15 +11,22 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Mutex,
+        Arc, Condvar, Mutex,
     },
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
 
-use super::{random, web_protocol, Result};
+use super::{
+    orca_handoff_queue::{
+        self, HandoffQueueReason, NewQueuedHandoff, OrcaHandoffQueueState,
+        PersistedAttachmentInput, PersistedStagedFile, QueuedDeliveryOutcome, QueuedHandoffRecord,
+    },
+    orca_monitor::run_bounded_pool,
+    random, web_protocol, Result,
+};
 
 const MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 256 * 1024;
@@ -35,6 +44,13 @@ const AGENT_SEND_MAX_PROMPT_CHARS: usize = 20_000;
 pub(crate) const INBOX_LOOKUP_LIMIT: usize = 30;
 pub(crate) const INBOX_LOOKUP_MAX_ATTEMPTS: usize = 3;
 pub(crate) const INBOX_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(100);
+pub(crate) const REMOTE_DISCOVERY_BACKOFF_SECS: &[u64] = &[60, 120, 300, 600];
+pub(crate) const BOT_CACHE_FRESH_TTL: Duration = Duration::from_secs(60);
+pub(crate) const BOT_CACHE_MIN_REFRESH_GAP: Duration = Duration::from_secs(5);
+const REMOTE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONCURRENT_ENV_PROBES: usize = 3;
+const BOT_CACHE_SCHEMA_VERSION: u32 = 1;
+const BOT_CACHE_FILE_NAME: &str = "orca-bots-cache-v1.json";
 
 const ONE_WAY_NOTE: &str = "> 说明：此消息由 WAO 客户端单向转交，无需调用 orca orchestration reply 回复发件人，直接在当前对话响应并按正常流程推进即可。";
 
@@ -89,6 +105,28 @@ pub(super) struct DeliverRequest {
     pub(super) subject: String,
     pub(super) prompt: String,
     pub(super) retry_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StageFilesError {
+    Permanent(String),
+    Offline(String),
+    AttachmentPending(String),
+}
+
+impl StageFilesError {
+    fn message(&self) -> &str {
+        match self {
+            Self::Permanent(msg) | Self::Offline(msg) | Self::AttachmentPending(msg) => msg,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeliveryFailureKind {
+    Offline,
+    NetworkRetry,
+    Permanent,
 }
 
 pub(crate) struct CommandOutput {
@@ -577,7 +615,7 @@ pub(super) fn stage_bytes_into_handoff(
     )
 }
 
-fn stage_chat_files_with_retry_fetcher<F>(
+fn stage_chat_files_with_retry_fetcher_detailed<F>(
     root: &Path,
     handoff_id: &str,
     attachments: &[StageAttachmentInput],
@@ -587,38 +625,52 @@ fn stage_chat_files_with_retry_fetcher<F>(
     max_retries: usize,
     retry_delay: Duration,
     fetch_bytes: F,
-) -> Result<Vec<StagedAttachment>>
+) -> std::result::Result<Vec<StagedAttachment>, StageFilesError>
 where
     F: Fn(&StageAttachmentInput) -> std::result::Result<Vec<u8>, web_protocol::ChatFileFetchError>
         + Sync,
 {
     if attachments.len() > MAX_ORCA_ATTACHMENTS {
-        return Err("单次最多附带 60 个图片或文件".into());
+        return Err(StageFilesError::Permanent("单次最多附带 60 个图片或文件".to_owned()));
     }
     if attachments.is_empty() {
         return Ok(Vec::new());
     }
     if !is_valid_handoff_id(handoff_id) {
-        return Err("暂存目录标识无效".into());
+        return Err(StageFilesError::Permanent("暂存目录标识无效".to_owned()));
     }
     for att in attachments {
         if !web_protocol::chat_file_path(&att.path) {
-            return Err(format!("附件「{}」地址无效，已中止发送", att.file_name).into());
+            return Err(StageFilesError::Permanent(format!(
+                "附件「{}」地址无效，已中止发送",
+                att.file_name
+            )));
         }
     }
 
-    ensure_private_dir(root)?;
+    ensure_private_dir(root)
+        .map_err(|err| StageFilesError::Permanent(format!("创建附件暂存目录失败：{err}")))?;
     spawn_cleanup_old_handoff_dirs(root.to_path_buf());
     let handoff_dir = root.join(handoff_id);
-    ensure_private_dir(&handoff_dir)?;
+    ensure_private_dir(&handoff_dir)
+        .map_err(|err| StageFilesError::Permanent(format!("创建附件暂存目录失败：{err}")))?;
 
     let worker_count = concurrency.max(1).min(attachments.len());
     let next_idx = AtomicUsize::new(0);
     let cancelled = AtomicBool::new(false);
     let total_bytes = AtomicUsize::new(0);
-    let first_error: Mutex<Option<String>> = Mutex::new(None);
+    let first_error: Mutex<Option<StageFilesError>> = Mutex::new(None);
     let slots: Vec<Mutex<Option<StagedAttachment>>> =
         (0..attachments.len()).map(|_| Mutex::new(None)).collect();
+
+    let record_typed_error = |err: StageFilesError| {
+        cancelled.store(true, Ordering::Release);
+        if let Ok(mut guard) = first_error.lock() {
+            if guard.is_none() {
+                *guard = Some(err);
+            }
+        }
+    };
 
     let run_worker = || loop {
         if cancelled.load(Ordering::Acquire) {
@@ -636,18 +688,39 @@ where
             }
             match fetch_bytes(att) {
                 Ok(bytes) => break bytes,
-                Err(err) if err.retryable && attempts < max_retries && !cancelled.load(Ordering::Acquire) => {
+                Err(err)
+                    if err.retryable
+                        && attempts < max_retries
+                        && !cancelled.load(Ordering::Acquire) =>
+                {
                     attempts += 1;
                     if !retry_delay.is_zero() {
                         thread::sleep(retry_delay);
                     }
                 }
                 Err(err) => {
-                    record_first_error(
-                        &cancelled,
-                        &first_error,
-                        format!("未能读取附件「{}」：{}", att.file_name, err.message),
-                    );
+                    let safe_msg = sanitize_user_error(&err.message);
+                    let typed = match err.kind {
+                        web_protocol::ChatFileFetchErrorKind::Offline => {
+                            StageFilesError::Offline(format!(
+                                "附件「{}」暂未同步（离线）：{safe_msg}",
+                                att.file_name
+                            ))
+                        }
+                        web_protocol::ChatFileFetchErrorKind::Network => {
+                            StageFilesError::AttachmentPending(format!(
+                                "附件「{}」暂时无法拉取，已转为后台重试",
+                                att.file_name
+                            ))
+                        }
+                        web_protocol::ChatFileFetchErrorKind::Permanent => {
+                            StageFilesError::Permanent(format!(
+                                "未能读取附件「{}」：{safe_msg}",
+                                att.file_name
+                            ))
+                        }
+                    };
+                    record_typed_error(typed);
                     return;
                 }
             }
@@ -656,28 +729,24 @@ where
             break;
         }
         if bytes.is_empty() {
-            record_first_error(
-                &cancelled,
-                &first_error,
-                format!("附件「{}」为空或超过 20 MB 上限", att.file_name),
-            );
+            record_typed_error(StageFilesError::Permanent(format!(
+                "附件「{}」为空或超过 20 MB 上限",
+                att.file_name
+            )));
             break;
         }
         if bytes.len() > max_single_bytes {
-            record_first_error(
-                &cancelled,
-                &first_error,
-                format!("附件「{}」超过 20 MB 上限，已中止发送", att.file_name),
-            );
+            record_typed_error(StageFilesError::Permanent(format!(
+                "附件「{}」超过 20 MB 上限，已中止发送",
+                att.file_name
+            )));
             break;
         }
         let prev = total_bytes.fetch_add(bytes.len(), Ordering::AcqRel);
         if prev.saturating_add(bytes.len()) > max_total_bytes {
-            record_first_error(
-                &cancelled,
-                &first_error,
-                format_total_size_exceeded_error(max_total_bytes),
-            );
+            record_typed_error(StageFilesError::Permanent(format_total_size_exceeded_error(
+                max_total_bytes,
+            )));
             break;
         }
         let safe_name = sanitize_filename(&att.file_name, idx + 1);
@@ -687,11 +756,10 @@ where
             file.write_all(&bytes)?;
             file.flush()
         }) {
-            record_first_error(
-                &cancelled,
-                &first_error,
-                format!("暂存附件「{}」失败：{err}", att.file_name),
-            );
+            record_typed_error(StageFilesError::Permanent(format!(
+                "暂存附件「{}」失败：{err}",
+                att.file_name
+            )));
             break;
         }
         drop(bytes);
@@ -715,7 +783,7 @@ where
     if let Ok(mut guard) = first_error.lock() {
         if let Some(err) = guard.take() {
             let _ = fs::remove_dir_all(&handoff_dir);
-            return Err(err.into());
+            return Err(err);
         }
     }
 
@@ -725,16 +793,49 @@ where
             Ok(Some(item)) => item,
             Ok(None) => {
                 let _ = fs::remove_dir_all(&handoff_dir);
-                return Err("附件下载被中断，请重试".into());
+                return Err(StageFilesError::AttachmentPending(
+                    "附件下载被中断，已转入后台重试".to_owned(),
+                ));
             }
             Err(_) => {
                 let _ = fs::remove_dir_all(&handoff_dir);
-                return Err("附件暂存线程状态异常，请重试".into());
+                return Err(StageFilesError::Permanent(
+                    "附件暂存线程状态异常，请重试".to_owned(),
+                ));
             }
         };
         staged.push(item);
     }
     Ok(staged)
+}
+
+fn stage_chat_files_with_retry_fetcher<F>(
+    root: &Path,
+    handoff_id: &str,
+    attachments: &[StageAttachmentInput],
+    concurrency: usize,
+    max_single_bytes: usize,
+    max_total_bytes: usize,
+    max_retries: usize,
+    retry_delay: Duration,
+    fetch_bytes: F,
+) -> Result<Vec<StagedAttachment>>
+where
+    F: Fn(&StageAttachmentInput) -> std::result::Result<Vec<u8>, web_protocol::ChatFileFetchError>
+        + Sync,
+{
+    stage_chat_files_with_retry_fetcher_detailed(
+        root,
+        handoff_id,
+        attachments,
+        concurrency,
+        max_single_bytes,
+        max_total_bytes,
+        max_retries,
+        retry_delay,
+        fetch_bytes,
+    )
+    .map_err(|err| err.message().to_owned().into())
 }
 
 fn stage_chat_files_with_fetcher<F>(
@@ -762,19 +863,20 @@ where
     )
 }
 
-pub(super) fn stage_chat_files_for_orca(
+pub(super) fn stage_chat_files_for_orca_detailed(
     app: &tauri::AppHandle,
     label: &str,
     home: &Path,
     handoff_id: &str,
     attachments: &[StageAttachmentInput],
-) -> Result<Vec<StagedAttachment>> {
+) -> std::result::Result<Vec<StagedAttachment>, StageFilesError> {
     if attachments.is_empty() {
         return Ok(Vec::new());
     }
     let paths: Vec<String> = attachments.iter().map(|a| a.path.clone()).collect();
-    let batch = web_protocol::prepare_chat_file_batch(app, label, &paths)?;
-    let result = stage_chat_files_with_retry_fetcher(
+    let batch = web_protocol::prepare_chat_file_batch(app, label, &paths)
+        .map_err(|err| StageFilesError::Permanent(sanitize_user_error(&err.to_string())))?;
+    let result = stage_chat_files_with_retry_fetcher_detailed(
         &handoffs_root(home),
         handoff_id,
         attachments,
@@ -787,6 +889,17 @@ pub(super) fn stage_chat_files_for_orca(
     );
     batch.flush_cache_writes_async();
     result
+}
+
+pub(super) fn stage_chat_files_for_orca(
+    app: &tauri::AppHandle,
+    label: &str,
+    home: &Path,
+    handoff_id: &str,
+    attachments: &[StageAttachmentInput],
+) -> Result<Vec<StagedAttachment>> {
+    stage_chat_files_for_orca_detailed(app, label, home, handoff_id, attachments)
+        .map_err(|err| err.message().to_owned().into())
 }
 
 pub(super) fn warm_attachments(
@@ -1277,12 +1390,1098 @@ pub(super) fn orca_status_and_bots(home: &Path) -> Value {
     })
 }
 
-pub(super) fn list_bots(app: &tauri::AppHandle) -> Result<Value> {
-    let home = app.path().home_dir()?;
-    Ok(orca_status_and_bots(&home))
+pub(crate) fn sanitize_user_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "操作暂时无法完成，已转入后台重试".to_owned();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("reqwest")
+        || lower.contains("error sending request")
+        || lower.contains("dns error")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("timed out")
+        || lower.contains("broken pipe")
+        || lower.contains("network is unreachable")
+        || lower.contains("failed to lookup address")
+        || lower.contains("hyper::")
+        || lower.contains("tcp connect error")
+    {
+        return "网络暂时不可用，已转为后台自动重试".to_owned();
+    }
+    trimmed.chars().take(240).collect()
 }
 
-pub(crate) fn find_home_chat_id_with_runner<F>(run_cli: &mut F, bot_selector: &str) -> Result<Option<String>>
+pub(crate) fn classify_delivery_failure(resp: &Value) -> DeliveryFailureKind {
+    let code = resp["errorCode"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let msg = resp["error"].as_str().unwrap_or("").trim();
+    let lower = msg.to_ascii_lowercase();
+
+    if matches!(
+        code.as_str(),
+        "bot_paused" | "invalid_bot" | "not_found" | "permission_denied" | "forbidden"
+    ) || msg.contains("已暂停")
+        || msg.contains("不存在")
+        || msg.contains("未找到")
+        || msg.contains("标识无效")
+        || msg.contains("权限")
+        || msg.contains("撤回")
+        || msg.contains("上限")
+        || lower.contains("bot is paused")
+        || lower.contains("no bot named")
+    {
+        return DeliveryFailureKind::Permanent;
+    }
+
+    if resp["retryable"].as_bool() == Some(true)
+        || matches!(
+            code.as_str(),
+            "runtime_timeout" | "runtime_unavailable" | "operation_unknown" | "offline" | "network_error"
+        )
+        || msg.contains("离线")
+        || msg.contains("未运行")
+        || msg.contains("未检测到本机 Orca")
+        || msg.contains("无法启动本机 Orca")
+        || lower.contains("unreachable")
+        || lower.contains("not running")
+        || lower.contains("offline")
+        || lower.contains("econnrefused")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("disconnected")
+    {
+        return if msg.contains("离线")
+            || msg.contains("未运行")
+            || msg.contains("未检测到本机 Orca")
+            || lower.contains("offline")
+            || lower.contains("unreachable")
+            || lower.contains("not running")
+            || lower.contains("disconnected")
+        {
+            DeliveryFailureKind::Offline
+        } else {
+            DeliveryFailureKind::NetworkRetry
+        };
+    }
+
+    if msg.contains("超时")
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("reqwest")
+        || lower.contains("error sending request")
+        || lower.contains("socket")
+        || lower.contains("dns")
+        || lower.contains("network")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+    {
+        return DeliveryFailureKind::NetworkRetry;
+    }
+
+    DeliveryFailureKind::Permanent
+}
+
+fn format_iso8601_now() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    Utc.timestamp_millis_opt(ms)
+        .single()
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+pub(crate) fn local_host_name() -> String {
+    let mut buf = [0u8; 256];
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len() - 1) };
+    if ok != 0 {
+        return "本机".to_owned();
+    }
+    let raw = unsafe { CStr::from_ptr(buf.as_ptr() as *const libc::c_char) }
+        .to_string_lossy()
+        .trim()
+        .to_owned();
+    let stripped = raw.strip_suffix(".local").unwrap_or(&raw).trim();
+    if stripped.is_empty() {
+        "本机".to_owned()
+    } else {
+        stripped.to_owned()
+    }
+}
+
+pub(crate) fn bot_cache_path(home: &Path) -> PathBuf {
+    home.join("Library/Caches/WAO").join(BOT_CACHE_FILE_NAME)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DiscoveredBotEntry {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) agent: String,
+    pub(crate) paused: bool,
+    pub(crate) specialty: String,
+    pub(crate) has_home_chat: bool,
+    pub(crate) chat_count: u64,
+    pub(crate) environment: String,
+    pub(crate) host_name: String,
+    pub(crate) is_local: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) server_id: Option<String>,
+    pub(crate) reachable: bool,
+    pub(crate) cached_at: String,
+    pub(crate) stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DiscoveredBotGroup {
+    pub(crate) environment: String,
+    pub(crate) host_name: String,
+    pub(crate) is_local: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) server_id: Option<String>,
+    pub(crate) reachable: bool,
+    pub(crate) cached_at: String,
+    pub(crate) stale: bool,
+    pub(crate) bots: Vec<DiscoveredBotEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PersistedBotCache {
+    pub(crate) version: u32,
+    pub(crate) installed: bool,
+    pub(crate) running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) executable: Option<String>,
+    pub(crate) cached_at: String,
+    pub(crate) groups: Vec<DiscoveredBotGroup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+}
+
+impl PersistedBotCache {
+    pub(crate) fn to_response_json(&self, force_stale: bool) -> Value {
+        let mut groups = Vec::with_capacity(self.groups.len());
+        let mut flat_bots = Vec::new();
+        let mut any_stale = force_stale;
+        for group in &self.groups {
+            let group_stale = force_stale || group.stale;
+            if group_stale {
+                any_stale = true;
+            }
+            let bots: Vec<DiscoveredBotEntry> = group
+                .bots
+                .iter()
+                .map(|b| {
+                    let mut entry = b.clone();
+                    entry.stale = force_stale || b.stale;
+                    entry
+                })
+                .collect();
+            flat_bots.extend(bots.iter().cloned());
+            groups.push(DiscoveredBotGroup {
+                environment: group.environment.clone(),
+                host_name: group.host_name.clone(),
+                is_local: group.is_local,
+                server_id: group.server_id.clone(),
+                reachable: group.reachable,
+                cached_at: group.cached_at.clone(),
+                stale: group_stale,
+                bots,
+            });
+        }
+        let mut root = json!({
+            "installed": self.installed,
+            "running": self.running,
+            "cachedAt": self.cached_at,
+            "stale": any_stale,
+            "bots": flat_bots,
+            "groups": groups,
+        });
+        if let Some(obj) = root.as_object_mut() {
+            if let Some(exe) = self.executable.as_deref().filter(|s| !s.is_empty()) {
+                obj.insert("executable".to_owned(), json!(exe));
+            }
+            if let Some(err) = self.error.as_deref().filter(|s| !s.is_empty()) {
+                obj.insert("error".to_owned(), json!(err));
+            }
+        }
+        root
+    }
+
+    pub(crate) fn lookup_bot_route(&self, bot_id: &str) -> Option<(String, String, bool)> {
+        for group in &self.groups {
+            if group.bots.iter().any(|b| b.id == bot_id) {
+                return Some((
+                    group.environment.clone(),
+                    group.host_name.clone(),
+                    group.is_local,
+                ));
+            }
+        }
+        None
+    }
+}
+
+fn load_bot_cache_from_disk(home: &Path) -> Option<PersistedBotCache> {
+    let raw = fs::read_to_string(bot_cache_path(home)).ok()?;
+    let parsed: PersistedBotCache = serde_json::from_str(&raw).ok()?;
+    (parsed.version == BOT_CACHE_SCHEMA_VERSION).then_some(parsed)
+}
+
+fn save_bot_cache_to_disk(home: &Path, cache: &PersistedBotCache) {
+    if let Ok(bytes) = serde_json::to_vec(cache) {
+        let _ = orca_handoff_queue::atomic_write_private(&bot_cache_path(home), &bytes);
+    }
+}
+
+fn make_stale_groups(prev: Option<&PersistedBotCache>) -> Vec<DiscoveredBotGroup> {
+    let Some(prev) = prev else {
+        return Vec::new();
+    };
+    prev.groups
+        .iter()
+        .map(|group| {
+            let bots = group
+                .bots
+                .iter()
+                .map(|b| {
+                    let mut entry = b.clone();
+                    entry.reachable = false;
+                    entry.stale = true;
+                    entry
+                })
+                .collect();
+            DiscoveredBotGroup {
+                environment: group.environment.clone(),
+                host_name: group.host_name.clone(),
+                is_local: group.is_local,
+                server_id: group.server_id.clone(),
+                reachable: false,
+                cached_at: group.cached_at.clone(),
+                stale: true,
+                bots,
+            }
+        })
+        .collect()
+}
+
+fn find_prev_remote_group<'a>(
+    prev: Option<&'a PersistedBotCache>,
+    env_id: &str,
+    host_name: &str,
+) -> Option<&'a DiscoveredBotGroup> {
+    let prev = prev?;
+    prev.groups.iter().find(|g| {
+        !g.is_local
+            && (g.environment == env_id
+                || g.server_id.as_deref() == Some(env_id)
+                || g.host_name.eq_ignore_ascii_case(host_name))
+    })
+}
+
+fn parse_remote_env_entries(
+    stdout: &str,
+    env: &SavedEnvironment,
+    cached_at: &str,
+) -> Option<Vec<DiscoveredBotEntry>> {
+    let root: Value = serde_json::from_str(stdout).ok()?;
+    if root["ok"].as_bool() != Some(true) {
+        return None;
+    }
+    let items = root["result"]["bots"].as_array()?;
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen = HashSet::new();
+    for entry in items {
+        let Some(id) = entry["id"].as_str().map(str::trim) else {
+            continue;
+        };
+        let Some(name) = entry["name"].as_str().map(str::trim) else {
+            continue;
+        };
+        if !is_valid_bot_id(id) || name.is_empty() || !seen.insert(id.to_owned()) {
+            continue;
+        }
+        if is_remote_bot_entry(entry) && extract_bot_remote_server(entry).is_none() {
+            continue;
+        }
+        let has_home_chat = entry
+            .get("chats")
+            .and_then(|c| c["home"].as_bool())
+            .unwrap_or(true);
+        let chat_count = entry
+            .get("chats")
+            .and_then(|c| c["count"].as_u64())
+            .unwrap_or(0);
+        out.push(DiscoveredBotEntry {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            agent: entry["agent"].as_str().unwrap_or("").trim().to_owned(),
+            paused: entry["paused"].as_bool().unwrap_or(false),
+            specialty: entry["specialty"].as_str().unwrap_or("").trim().to_owned(),
+            has_home_chat,
+            chat_count,
+            environment: env.id.clone(),
+            host_name: env.name.clone(),
+            is_local: false,
+            server_id: Some(env.id.clone()),
+            reachable: true,
+            cached_at: cached_at.to_owned(),
+            stale: false,
+        });
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone)]
+struct DiscoveryBackoffEntry {
+    failures: u32,
+    next_retry_at: Instant,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DiscoveryBackoffTracker {
+    entries: HashMap<String, DiscoveryBackoffEntry>,
+}
+
+impl DiscoveryBackoffTracker {
+    fn normalize_env_key(env: &str) -> &str {
+        let trimmed = env.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
+            "local"
+        } else {
+            trimmed
+        }
+    }
+
+    pub(crate) fn should_skip(&self, env: &str, now: Instant) -> bool {
+        let key = Self::normalize_env_key(env);
+        if key == "local" {
+            return false;
+        }
+        self.entries
+            .get(key)
+            .is_some_and(|entry| entry.next_retry_at > now)
+    }
+
+    pub(crate) fn record_failure(&mut self, env: &str, now: Instant) -> Duration {
+        let key = Self::normalize_env_key(env);
+        if key == "local" {
+            return Duration::ZERO;
+        }
+        let failures = self
+            .entries
+            .get(key)
+            .map(|e| e.failures.saturating_add(1))
+            .unwrap_or(1);
+        let idx = (failures as usize - 1).min(REMOTE_DISCOVERY_BACKOFF_SECS.len() - 1);
+        let delay = Duration::from_secs(REMOTE_DISCOVERY_BACKOFF_SECS[idx]);
+        self.entries.insert(
+            key.to_owned(),
+            DiscoveryBackoffEntry {
+                failures,
+                next_retry_at: now + delay,
+            },
+        );
+        delay
+    }
+
+    pub(crate) fn record_success(&mut self, env: &str) {
+        let key = Self::normalize_env_key(env);
+        if key != "local" {
+            self.entries.remove(key);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn discover_multihost_bots_with_runner<F>(
+    exe_label: Option<&str>,
+    local_hosted_ids: &HashSet<String>,
+    local_host: &str,
+    prev_cache: Option<&PersistedBotCache>,
+    bypass_backoff: bool,
+    backoff: &mut DiscoveryBackoffTracker,
+    now: Instant,
+    now_iso: &str,
+    run_cli: F,
+) -> PersistedBotCache
+where
+    F: Fn(&[String], Duration) -> std::result::Result<CommandOutput, RunError> + Sync,
+{
+    let status_args = vec!["status".to_owned(), "--json".to_owned()];
+    let status_out = match run_cli(&status_args, DISCOVERY_TIMEOUT) {
+        Ok(out) => out,
+        Err(RunError::Timeout) => {
+            return PersistedBotCache {
+                version: BOT_CACHE_SCHEMA_VERSION,
+                installed: true,
+                running: false,
+                executable: exe_label.map(str::to_owned),
+                cached_at: now_iso.to_owned(),
+                groups: make_stale_groups(prev_cache),
+                error: Some("连接本机 Orca 超时，请确认 Orca 正在运行。".to_owned()),
+            };
+        }
+        Err(RunError::Spawn(msg)) => {
+            return PersistedBotCache {
+                version: BOT_CACHE_SCHEMA_VERSION,
+                installed: true,
+                running: false,
+                executable: exe_label.map(str::to_owned),
+                cached_at: now_iso.to_owned(),
+                groups: make_stale_groups(prev_cache),
+                error: Some(sanitize_user_error(&msg)),
+            };
+        }
+    };
+    let status_json: Option<Value> = serde_json::from_str(&status_out.stdout).ok();
+    let app_running = status_json
+        .as_ref()
+        .and_then(|v| v["result"]["app"]["running"].as_bool())
+        .unwrap_or(false);
+    let runtime_reachable = status_json
+        .as_ref()
+        .and_then(|v| v["result"]["runtime"]["reachable"].as_bool())
+        .unwrap_or(false);
+    if !status_out.success || !app_running || !runtime_reachable {
+        return PersistedBotCache {
+            version: BOT_CACHE_SCHEMA_VERSION,
+            installed: true,
+            running: false,
+            executable: exe_label.map(str::to_owned),
+            cached_at: now_iso.to_owned(),
+            groups: make_stale_groups(prev_cache),
+            error: Some("Orca 当前未运行，请先打开 Orca 后重试。".to_owned()),
+        };
+    }
+
+    let list_args = vec![
+        "bot".to_owned(),
+        "list".to_owned(),
+        "--environment".to_owned(),
+        "local".to_owned(),
+        "--json".to_owned(),
+    ];
+    let list_out = match run_cli(&list_args, DISCOVERY_TIMEOUT) {
+        Ok(out) => out,
+        Err(RunError::Timeout) => {
+            return PersistedBotCache {
+                version: BOT_CACHE_SCHEMA_VERSION,
+                installed: true,
+                running: true,
+                executable: exe_label.map(str::to_owned),
+                cached_at: now_iso.to_owned(),
+                groups: make_stale_groups(prev_cache),
+                error: Some("读取 Orca Bot 列表超时，请重试。".to_owned()),
+            };
+        }
+        Err(RunError::Spawn(msg)) => {
+            return PersistedBotCache {
+                version: BOT_CACHE_SCHEMA_VERSION,
+                installed: true,
+                running: true,
+                executable: exe_label.map(str::to_owned),
+                cached_at: now_iso.to_owned(),
+                groups: make_stale_groups(prev_cache),
+                error: Some(sanitize_user_error(&msg)),
+            };
+        }
+    };
+    let Ok(list_json) = serde_json::from_str::<Value>(&list_out.stdout) else {
+        return PersistedBotCache {
+            version: BOT_CACHE_SCHEMA_VERSION,
+            installed: true,
+            running: true,
+            executable: exe_label.map(str::to_owned),
+            cached_at: now_iso.to_owned(),
+            groups: make_stale_groups(prev_cache),
+            error: Some("无法解析 Orca Bot 列表，请确认 Orca 版本正常。".to_owned()),
+        };
+    };
+    if list_json["ok"].as_bool() != Some(true) {
+        let message = list_json["error"]["message"]
+            .as_str()
+            .unwrap_or("读取 Orca Bot 列表失败");
+        return PersistedBotCache {
+            version: BOT_CACHE_SCHEMA_VERSION,
+            installed: true,
+            running: true,
+            executable: exe_label.map(str::to_owned),
+            cached_at: now_iso.to_owned(),
+            groups: make_stale_groups(prev_cache),
+            error: Some(sanitize_user_error(message)),
+        };
+    }
+
+    let env_args = vec![
+        "environment".to_owned(),
+        "list".to_owned(),
+        "--json".to_owned(),
+    ];
+    let saved_envs = run_cli(&env_args, DISCOVERY_TIMEOUT)
+        .ok()
+        .filter(|out| out.success)
+        .map(|out| parse_saved_environments(&out.stdout))
+        .unwrap_or_default();
+
+    let result_obj = &list_json["result"];
+    let raw_bots = result_obj["bots"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let has_unreachable_field = result_obj.get("unreachable").is_some();
+
+    let mut local_bots = Vec::new();
+    let mut seen_local_ids = HashSet::new();
+    let mut remote_groups: HashMap<String, DiscoveredBotGroup> = HashMap::new();
+    let mut seen_remote_ids = HashSet::new();
+
+    for entry in raw_bots {
+        let Some(id) = entry["id"].as_str().map(str::trim) else {
+            continue;
+        };
+        let Some(name) = entry["name"].as_str().map(str::trim) else {
+            continue;
+        };
+        if !is_valid_bot_id(id) || name.is_empty() {
+            continue;
+        }
+        if let Some((raw_sel, raw_display)) = extract_bot_remote_server(entry) {
+            let Some((env_sel, display)) =
+                resolve_environment_selector(&raw_sel, &raw_display, &saved_envs)
+            else {
+                continue;
+            };
+            if !seen_remote_ids.insert(id.to_owned()) {
+                continue;
+            }
+            backoff.record_success(&env_sel);
+            let has_home_chat = entry
+                .get("chats")
+                .and_then(|c| c["home"].as_bool())
+                .unwrap_or(true);
+            let chat_count = entry
+                .get("chats")
+                .and_then(|c| c["count"].as_u64())
+                .unwrap_or(0);
+            let group = remote_groups
+                .entry(env_sel.clone())
+                .or_insert_with(|| DiscoveredBotGroup {
+                    environment: env_sel.clone(),
+                    host_name: display.clone(),
+                    is_local: false,
+                    server_id: Some(env_sel.clone()),
+                    reachable: true,
+                    cached_at: now_iso.to_owned(),
+                    stale: false,
+                    bots: Vec::new(),
+                });
+            group.bots.push(DiscoveredBotEntry {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                agent: entry["agent"].as_str().unwrap_or("").trim().to_owned(),
+                paused: entry["paused"].as_bool().unwrap_or(false),
+                specialty: entry["specialty"].as_str().unwrap_or("").trim().to_owned(),
+                has_home_chat,
+                chat_count,
+                environment: env_sel.clone(),
+                host_name: display,
+                is_local: false,
+                server_id: Some(env_sel),
+                reachable: true,
+                cached_at: now_iso.to_owned(),
+                stale: false,
+            });
+            continue;
+        }
+        if is_remote_bot_entry(entry)
+            || !local_hosted_ids.contains(id)
+            || !seen_local_ids.insert(id.to_owned())
+        {
+            continue;
+        }
+        local_bots.push(DiscoveredBotEntry {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            agent: entry["agent"].as_str().unwrap_or("").trim().to_owned(),
+            paused: entry["paused"].as_bool().unwrap_or(false),
+            specialty: entry["specialty"].as_str().unwrap_or("").trim().to_owned(),
+            has_home_chat: entry["chats"]["home"].as_bool().unwrap_or(false),
+            chat_count: entry["chats"]["count"].as_u64().unwrap_or(0),
+            environment: "local".to_owned(),
+            host_name: local_host.to_owned(),
+            is_local: true,
+            server_id: None,
+            reachable: true,
+            cached_at: now_iso.to_owned(),
+            stale: false,
+        });
+    }
+
+    // 处理 local `bot list` 直接上报的 unreachable 远端服务器。
+    if let Some(unreachable_arr) = result_obj["unreachable"].as_array() {
+        for item in unreachable_arr {
+            let raw_name = item
+                .as_str()
+                .or_else(|| item["name"].as_str())
+                .or_else(|| item["id"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let Some(raw) = raw_name else {
+                continue;
+            };
+            let matched = saved_envs
+                .iter()
+                .find(|env| env.id.eq_ignore_ascii_case(raw) || env.name.eq_ignore_ascii_case(raw));
+            let (env_id, host_name) = match matched {
+                Some(env) => (env.id.clone(), env.name.clone()),
+                None => (raw.to_owned(), raw.to_owned()),
+            };
+            backoff.record_failure(&env_id, now);
+            if remote_groups.contains_key(&env_id) {
+                continue;
+            }
+            let (cached_at, bots) = if let Some(prev_group) =
+                find_prev_remote_group(prev_cache, &env_id, &host_name)
+            {
+                let stale_bots = prev_group
+                    .bots
+                    .iter()
+                    .map(|b| {
+                        let mut entry = b.clone();
+                        entry.reachable = false;
+                        entry.stale = true;
+                        entry
+                    })
+                    .collect();
+                (prev_group.cached_at.clone(), stale_bots)
+            } else {
+                (now_iso.to_owned(), Vec::new())
+            };
+            remote_groups.insert(
+                env_id.clone(),
+                DiscoveredBotGroup {
+                    environment: env_id.clone(),
+                    host_name,
+                    is_local: false,
+                    server_id: Some(env_id),
+                    reachable: false,
+                    cached_at,
+                    stale: true,
+                    bots,
+                },
+            );
+        }
+    }
+
+    // 兼容未在 local `bot list` 中自动聚合远端配对服务器的旧版 Orca CLI。
+    if !has_unreachable_field && remote_groups.is_empty() && !saved_envs.is_empty() {
+        let mut to_probe = Vec::new();
+        for env in &saved_envs {
+            if !bypass_backoff && backoff.should_skip(&env.id, now) {
+                let (cached_at, bots) =
+                    if let Some(prev_group) = find_prev_remote_group(prev_cache, &env.id, &env.name)
+                    {
+                        let stale_bots = prev_group
+                            .bots
+                            .iter()
+                            .map(|b| {
+                                let mut entry = b.clone();
+                                entry.reachable = false;
+                                entry.stale = true;
+                                entry
+                            })
+                            .collect();
+                        (prev_group.cached_at.clone(), stale_bots)
+                    } else {
+                        (now_iso.to_owned(), Vec::new())
+                    };
+                remote_groups.insert(
+                    env.id.clone(),
+                    DiscoveredBotGroup {
+                        environment: env.id.clone(),
+                        host_name: env.name.clone(),
+                        is_local: false,
+                        server_id: Some(env.id.clone()),
+                        reachable: false,
+                        cached_at,
+                        stale: true,
+                        bots,
+                    },
+                );
+            } else {
+                to_probe.push(env.clone());
+            }
+        }
+        let probe_results = run_bounded_pool(&to_probe, MAX_CONCURRENT_ENV_PROBES, |env| {
+            let args = vec![
+                "bot".to_owned(),
+                "list".to_owned(),
+                "--environment".to_owned(),
+                env.id.clone(),
+                "--json".to_owned(),
+            ];
+            (env.clone(), run_cli(&args, REMOTE_DISCOVERY_TIMEOUT))
+        });
+        for (env, res) in probe_results {
+            match res {
+                Ok(out) if out.success => {
+                    if let Some(entries) = parse_remote_env_entries(&out.stdout, &env, now_iso) {
+                        backoff.record_success(&env.id);
+                        remote_groups.insert(
+                            env.id.clone(),
+                            DiscoveredBotGroup {
+                                environment: env.id.clone(),
+                                host_name: env.name.clone(),
+                                is_local: false,
+                                server_id: Some(env.id.clone()),
+                                reachable: true,
+                                cached_at: now_iso.to_owned(),
+                                stale: false,
+                                bots: entries,
+                            },
+                        );
+                    } else {
+                        backoff.record_failure(&env.id, now);
+                        let (cached_at, bots) = if let Some(prev_group) =
+                            find_prev_remote_group(prev_cache, &env.id, &env.name)
+                        {
+                            let stale_bots = prev_group
+                                .bots
+                                .iter()
+                                .map(|b| {
+                                    let mut entry = b.clone();
+                                    entry.reachable = false;
+                                    entry.stale = true;
+                                    entry
+                                })
+                                .collect();
+                            (prev_group.cached_at.clone(), stale_bots)
+                        } else {
+                            (now_iso.to_owned(), Vec::new())
+                        };
+                        remote_groups.insert(
+                            env.id.clone(),
+                            DiscoveredBotGroup {
+                                environment: env.id.clone(),
+                                host_name: env.name.clone(),
+                                is_local: false,
+                                server_id: Some(env.id.clone()),
+                                reachable: false,
+                                cached_at,
+                                stale: true,
+                                bots,
+                            },
+                        );
+                    }
+                }
+                _ => {
+                    backoff.record_failure(&env.id, now);
+                    let (cached_at, bots) = if let Some(prev_group) =
+                        find_prev_remote_group(prev_cache, &env.id, &env.name)
+                    {
+                        let stale_bots = prev_group
+                            .bots
+                            .iter()
+                            .map(|b| {
+                                let mut entry = b.clone();
+                                entry.reachable = false;
+                                entry.stale = true;
+                                entry
+                            })
+                            .collect();
+                        (prev_group.cached_at.clone(), stale_bots)
+                    } else {
+                        (now_iso.to_owned(), Vec::new())
+                    };
+                    remote_groups.insert(
+                        env.id.clone(),
+                        DiscoveredBotGroup {
+                            environment: env.id.clone(),
+                            host_name: env.name.clone(),
+                            is_local: false,
+                            server_id: Some(env.id.clone()),
+                            reachable: false,
+                            cached_at,
+                            stale: true,
+                            bots,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let mut groups = Vec::with_capacity(1 + remote_groups.len());
+    groups.push(DiscoveredBotGroup {
+        environment: "local".to_owned(),
+        host_name: local_host.to_owned(),
+        is_local: true,
+        server_id: None,
+        reachable: true,
+        cached_at: now_iso.to_owned(),
+        stale: false,
+        bots: local_bots,
+    });
+    let mut remotes: Vec<DiscoveredBotGroup> = remote_groups.into_values().collect();
+    remotes.sort_by(|a, b| {
+        b.reachable
+            .cmp(&a.reachable)
+            .then_with(|| a.host_name.to_lowercase().cmp(&b.host_name.to_lowercase()))
+    });
+    groups.extend(remotes);
+
+    PersistedBotCache {
+        version: BOT_CACHE_SCHEMA_VERSION,
+        installed: true,
+        running: true,
+        executable: exe_label.map(str::to_owned),
+        cached_at: now_iso.to_owned(),
+        groups,
+        error: None,
+    }
+}
+
+#[derive(Default)]
+struct BotDiscoveryInner {
+    loaded_disk: bool,
+    cached: Option<(PersistedBotCache, Instant)>,
+    refresh_in_flight: bool,
+    last_refresh_started: Option<Instant>,
+    backoff: DiscoveryBackoffTracker,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct OrcaBotDiscoveryState {
+    inner: Arc<Mutex<BotDiscoveryInner>>,
+    cond: Arc<Condvar>,
+    refresh_count: Arc<AtomicUsize>,
+}
+
+impl OrcaBotDiscoveryState {
+    #[cfg(test)]
+    pub(crate) fn refresh_count(&self) -> usize {
+        self.refresh_count.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn record_remote_failure(&self, environment: &str) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.backoff.record_failure(environment, Instant::now());
+        }
+    }
+
+    pub(crate) fn record_remote_success(&self, environment: &str) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.backoff.record_success(environment);
+        }
+    }
+
+    pub(crate) fn lookup_bot_route(&self, home: &Path, bot_id: &str) -> Option<(String, String, bool)> {
+        let Ok(mut inner) = self.inner.lock() else {
+            return None;
+        };
+        if !inner.loaded_disk {
+            inner.loaded_disk = true;
+            if let Some(disk) = load_bot_cache_from_disk(home) {
+                let stale_instant = Instant::now()
+                    .checked_sub(BOT_CACHE_FRESH_TTL)
+                    .unwrap_or_else(Instant::now);
+                inner.cached = Some((disk, stale_instant));
+            }
+        }
+        inner
+            .cached
+            .as_ref()
+            .and_then(|(cache, _)| cache.lookup_bot_route(bot_id))
+    }
+
+    pub(crate) fn get_or_refresh_with<F>(
+        &self,
+        home: &Path,
+        force: bool,
+        now: Instant,
+        refresh_fn: F,
+    ) -> Value
+    where
+        F: FnOnce(Option<&PersistedBotCache>, &mut DiscoveryBackoffTracker) -> PersistedBotCache
+            + Send
+            + 'static,
+    {
+        let mut inner = match self.inner.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                return json!({
+                    "installed": true,
+                    "running": false,
+                    "bots": [],
+                    "groups": [],
+                    "error": "机器人发现状态异常，请重试"
+                });
+            }
+        };
+        if !inner.loaded_disk {
+            inner.loaded_disk = true;
+            if let Some(disk) = load_bot_cache_from_disk(home) {
+                let stale_instant = now
+                    .checked_sub(BOT_CACHE_FRESH_TTL)
+                    .unwrap_or(now);
+                inner.cached = Some((disk, stale_instant));
+            }
+        }
+
+        if !force {
+            if let Some((cached, fetched_at)) = inner.cached.as_ref() {
+                if cached.installed && cached.running {
+                    let age = now.saturating_duration_since(*fetched_at);
+                    let is_stale = age >= BOT_CACHE_FRESH_TTL;
+                    let response = cached.to_response_json(is_stale);
+                    let can_bg_refresh = !inner.refresh_in_flight
+                        && inner.last_refresh_started.is_none_or(|prev| {
+                            now.saturating_duration_since(prev) >= BOT_CACHE_MIN_REFRESH_GAP
+                        })
+                        && (is_stale || age >= BOT_CACHE_MIN_REFRESH_GAP);
+                    if can_bg_refresh {
+                        let prev_snapshot = Some(cached.clone());
+                        inner.refresh_in_flight = true;
+                        inner.last_refresh_started = Some(now);
+                        let state = self.clone();
+                        let home_buf = home.to_path_buf();
+                        drop(inner);
+                        let spawned = thread::Builder::new()
+                            .name("wao-orca-bots-refresh".into())
+                            .spawn(move || {
+                                state.execute_refresh_locked_slot(
+                                    &home_buf,
+                                    prev_snapshot,
+                                    refresh_fn,
+                                );
+                            });
+                        if spawned.is_err() {
+                            if let Ok(mut guard) = self.inner.lock() {
+                                guard.refresh_in_flight = false;
+                                self.cond.notify_all();
+                            }
+                        }
+                    }
+                    return response;
+                }
+            }
+        }
+
+        // Cold start or force refresh: single-flight coalesce concurrent callers.
+        if inner.refresh_in_flight {
+            while inner.refresh_in_flight {
+                inner = match self.cond.wait(inner) {
+                    Ok(g) => g,
+                    Err(_) => {
+                        return json!({
+                            "installed": true,
+                            "running": false,
+                            "bots": [],
+                            "groups": [],
+                            "error": "刷新 Orca 机器人列表中断，请重试"
+                        });
+                    }
+                };
+            }
+            if let Some((cached, fetched_at)) = inner.cached.as_ref() {
+                let is_stale = now.saturating_duration_since(*fetched_at) >= BOT_CACHE_FRESH_TTL;
+                return cached.to_response_json(is_stale);
+            }
+            return json!({
+                "installed": true,
+                "running": false,
+                "bots": [],
+                "groups": [],
+                "error": "刷新 Orca 机器人列表中断，请重试"
+            });
+        }
+
+        inner.refresh_in_flight = true;
+        inner.last_refresh_started = Some(now);
+        let prev_snapshot = inner.cached.as_ref().map(|(c, _)| c.clone());
+        drop(inner);
+
+        let updated = self.execute_refresh_locked_slot(home, prev_snapshot, refresh_fn);
+        updated.to_response_json(false)
+    }
+
+    fn execute_refresh_locked_slot<F>(
+        &self,
+        home: &Path,
+        prev_snapshot: Option<PersistedBotCache>,
+        refresh_fn: F,
+    ) -> PersistedBotCache
+    where
+        F: FnOnce(Option<&PersistedBotCache>, &mut DiscoveryBackoffTracker) -> PersistedBotCache,
+    {
+        self.refresh_count.fetch_add(1, Ordering::AcqRel);
+        let mut backoff_copy = DiscoveryBackoffTracker::default();
+        if let Ok(inner) = self.inner.lock() {
+            backoff_copy = inner.backoff.clone();
+        }
+        let updated = refresh_fn(prev_snapshot.as_ref(), &mut backoff_copy);
+        if updated.installed && updated.running {
+            save_bot_cache_to_disk(home, &updated);
+        }
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.backoff = backoff_copy;
+            inner.cached = Some((updated.clone(), Instant::now()));
+            inner.refresh_in_flight = false;
+            self.cond.notify_all();
+        }
+        updated
+    }
+}
+
+pub(super) fn list_bots(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
+    let home = app.path().home_dir()?;
+    let force = args["force"].as_bool() == Some(true) || args["refresh"].as_bool() == Some(true);
+    let state = app.state::<OrcaBotDiscoveryState>().inner().clone();
+    let home_for_refresh = home.clone();
+    Ok(state.get_or_refresh_with(&home, force, Instant::now(), move |prev, backoff| {
+        let now_iso = format_iso8601_now();
+        let Some(exe) = resolve_orca_executable(&home_for_refresh) else {
+            return PersistedBotCache {
+                version: BOT_CACHE_SCHEMA_VERSION,
+                installed: false,
+                running: false,
+                executable: None,
+                cached_at: now_iso,
+                groups: make_stale_groups(prev),
+                error: Some("未检测到本机 Orca，请先安装官方 Orca 桌面端。".to_owned()),
+            };
+        };
+        let exe_label = exe.to_string_lossy().into_owned();
+        let local_ids = read_local_hosted_bot_ids(&home_for_refresh);
+        let local_host = local_host_name();
+        discover_multihost_bots_with_runner(
+            Some(&exe_label),
+            &local_ids,
+            &local_host,
+            prev,
+            force,
+            backoff,
+            Instant::now(),
+            &now_iso,
+            |cli_args, timeout| run_orca_command(&exe, &home_for_refresh, cli_args, timeout),
+        )
+    }))
+}
+
+pub(crate) fn find_home_chat_id_with_runner_in_env<F>(
+    run_cli: &mut F,
+    environment: &str,
+    bot_selector: &str,
+) -> Result<Option<String>>
 where
     F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
 {
@@ -1290,7 +2489,7 @@ where
         "bot".to_owned(),
         "chats".to_owned(),
         "--environment".to_owned(),
-        "local".to_owned(),
+        environment.to_owned(),
         "--bot".to_owned(),
         bot_selector.to_owned(),
         "--json".to_owned(),
@@ -1319,6 +2518,13 @@ where
     Ok(home_id)
 }
 
+pub(crate) fn find_home_chat_id_with_runner<F>(run_cli: &mut F, bot_selector: &str) -> Result<Option<String>>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    find_home_chat_id_with_runner_in_env(run_cli, "local", bot_selector)
+}
+
 fn extract_error_response(out: &CommandOutput) -> Value {
     if let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) {
         let code = parsed["error"]["code"].as_str().unwrap_or("");
@@ -1336,15 +2542,16 @@ fn extract_error_response(out: &CommandOutput) -> Value {
             );
         return json!({
             "ok": false,
+            "errorCode": code,
             "retryable": retryable,
             "retryRequestId": retry_request_id,
-            "error": message
+            "error": sanitize_user_error(message)
         });
     }
     let fallback = if !out.stderr.trim().is_empty() {
-        out.stderr.trim().chars().take(240).collect::<String>()
+        sanitize_user_error(out.stderr.trim())
     } else if !out.stdout.trim().is_empty() {
-        out.stdout.trim().chars().take(240).collect::<String>()
+        sanitize_user_error(out.stdout.trim())
     } else {
         "发送到 Orca 失败，请确认 Orca 正在运行。".to_owned()
     };
@@ -1425,8 +2632,9 @@ pub(crate) fn extract_chat_id_from_inbox(parsed: &Value, message_id: &str) -> Op
     None
 }
 
-pub(crate) fn lookup_chat_id_from_inbox_with_runner<F>(
+pub(crate) fn lookup_chat_id_from_inbox_with_runner_in_env<F>(
     run_cli: &mut F,
+    environment: &str,
     message_id: &str,
     max_attempts: usize,
     retry_delay: Duration,
@@ -1443,7 +2651,7 @@ where
         "orchestration".to_owned(),
         "inbox".to_owned(),
         "--environment".to_owned(),
-        "local".to_owned(),
+        environment.to_owned(),
         "--limit".to_owned(),
         limit.clone(),
         "--full".to_owned(),
@@ -1453,7 +2661,7 @@ where
         "orchestration".to_owned(),
         "inbox".to_owned(),
         "--environment".to_owned(),
-        "local".to_owned(),
+        environment.to_owned(),
         "--limit".to_owned(),
         limit,
         "--json".to_owned(),
@@ -1490,6 +2698,18 @@ where
     None
 }
 
+pub(crate) fn lookup_chat_id_from_inbox_with_runner<F>(
+    run_cli: &mut F,
+    message_id: &str,
+    max_attempts: usize,
+    retry_delay: Duration,
+) -> Option<String>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    lookup_chat_id_from_inbox_with_runner_in_env(run_cli, "local", message_id, max_attempts, retry_delay)
+}
+
 pub(crate) fn extract_non_home_chat_ids(parsed: &Value) -> Option<HashSet<String>> {
     if parsed.get("ok").is_some() && parsed["ok"].as_bool() != Some(true) {
         return None;
@@ -1523,8 +2743,9 @@ pub(crate) fn diff_single_new_non_home_chat_id(
     Some(first)
 }
 
-pub(crate) fn fetch_non_home_chat_ids_with_runner<F>(
+pub(crate) fn fetch_non_home_chat_ids_with_runner_in_env<F>(
     run_cli: &mut F,
+    environment: &str,
     bot_id: &str,
 ) -> Option<HashSet<String>>
 where
@@ -1534,7 +2755,7 @@ where
         "bot".to_owned(),
         "chats".to_owned(),
         "--environment".to_owned(),
-        "local".to_owned(),
+        environment.to_owned(),
         "--bot".to_owned(),
         bot_id.to_owned(),
         "--json".to_owned(),
@@ -1547,8 +2768,19 @@ where
     extract_non_home_chat_ids(&parsed)
 }
 
-pub(crate) fn resolve_orchestration_chat_id_with_runner<F>(
+pub(crate) fn fetch_non_home_chat_ids_with_runner<F>(
     run_cli: &mut F,
+    bot_id: &str,
+) -> Option<HashSet<String>>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    fetch_non_home_chat_ids_with_runner_in_env(run_cli, "local", bot_id)
+}
+
+pub(crate) fn resolve_orchestration_chat_id_with_runner_in_env<F>(
+    run_cli: &mut F,
+    environment: &str,
     parsed_send: &Value,
     bot_id: &str,
     is_new_chat: bool,
@@ -1563,8 +2795,9 @@ where
         return Some(cid);
     }
     if let Some(message_id) = extract_orchestration_message_id(parsed_send) {
-        if let Some(cid) = lookup_chat_id_from_inbox_with_runner(
+        if let Some(cid) = lookup_chat_id_from_inbox_with_runner_in_env(
             run_cli,
+            environment,
             &message_id,
             inbox_max_attempts,
             inbox_retry_delay,
@@ -1574,7 +2807,7 @@ where
     }
     if is_new_chat {
         if let Some(before) = before_non_home_chats {
-            if let Some(after) = fetch_non_home_chat_ids_with_runner(run_cli, bot_id) {
+            if let Some(after) = fetch_non_home_chat_ids_with_runner_in_env(run_cli, environment, bot_id) {
                 return diff_single_new_non_home_chat_id(before, &after);
             }
         }
@@ -1582,7 +2815,32 @@ where
     None
 }
 
-pub(crate) fn build_orchestration_send_args(
+pub(crate) fn resolve_orchestration_chat_id_with_runner<F>(
+    run_cli: &mut F,
+    parsed_send: &Value,
+    bot_id: &str,
+    is_new_chat: bool,
+    before_non_home_chats: Option<&HashSet<String>>,
+    inbox_max_attempts: usize,
+    inbox_retry_delay: Duration,
+) -> Option<String>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    resolve_orchestration_chat_id_with_runner_in_env(
+        run_cli,
+        "local",
+        parsed_send,
+        bot_id,
+        is_new_chat,
+        before_non_home_chats,
+        inbox_max_attempts,
+        inbox_retry_delay,
+    )
+}
+
+pub(crate) fn build_orchestration_send_args_for_env(
+    environment: &str,
     bot_id: &str,
     subject: &str,
     body_path: &str,
@@ -1593,7 +2851,7 @@ pub(crate) fn build_orchestration_send_args(
         "orchestration".to_owned(),
         "send".to_owned(),
         "--environment".to_owned(),
-        "local".to_owned(),
+        environment.to_owned(),
         "--to".to_owned(),
         format!("bot:{bot_id}"),
         "--type".to_owned(),
@@ -1617,10 +2875,50 @@ pub(crate) fn build_orchestration_send_args(
     args
 }
 
+pub(crate) fn build_orchestration_send_args(
+    bot_id: &str,
+    subject: &str,
+    body_path: &str,
+    mode: &str,
+    retry_request_id: Option<&str>,
+) -> Vec<String> {
+    build_orchestration_send_args_for_env(
+        "local",
+        bot_id,
+        subject,
+        body_path,
+        mode,
+        retry_request_id,
+    )
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct PreloadedDeliverContext {
     pub(super) home_chat_id: Option<Option<String>>,
     pub(super) before_non_home_chats: Option<HashSet<String>>,
+}
+
+pub(super) fn preload_deliver_context_for_env(
+    exe: &Path,
+    home: &Path,
+    environment: &str,
+    mode: &str,
+    bot_id: &str,
+    bot_name: &str,
+    estimated_prompt_chars: usize,
+) -> PreloadedDeliverContext {
+    let mut ctx = PreloadedDeliverContext::default();
+    if mode == "home" && estimated_prompt_chars <= AGENT_SEND_MAX_PROMPT_CHARS {
+        let mut runner = |args: &[String], timeout: Duration| run_orca_command(exe, home, args, timeout);
+        if let Ok(found) = find_home_chat_id_with_runner_in_env(&mut runner, environment, bot_name) {
+            ctx.home_chat_id = Some(found);
+        }
+    } else if mode == "new_chat" {
+        let mut runner = |args: &[String], timeout: Duration| run_orca_command(exe, home, args, timeout);
+        ctx.before_non_home_chats =
+            fetch_non_home_chat_ids_with_runner_in_env(&mut runner, environment, bot_id);
+    }
+    ctx
 }
 
 pub(super) fn preload_deliver_context(
@@ -1631,21 +2929,20 @@ pub(super) fn preload_deliver_context(
     bot_name: &str,
     estimated_prompt_chars: usize,
 ) -> PreloadedDeliverContext {
-    let mut ctx = PreloadedDeliverContext::default();
-    if mode == "home" && estimated_prompt_chars <= AGENT_SEND_MAX_PROMPT_CHARS {
-        let mut runner = |args: &[String], timeout: Duration| run_orca_command(exe, home, args, timeout);
-        if let Ok(found) = find_home_chat_id_with_runner(&mut runner, bot_name) {
-            ctx.home_chat_id = Some(found);
-        }
-    } else if mode == "new_chat" {
-        let mut runner = |args: &[String], timeout: Duration| run_orca_command(exe, home, args, timeout);
-        ctx.before_non_home_chats = fetch_non_home_chat_ids_with_runner(&mut runner, bot_id);
-    }
-    ctx
+    preload_deliver_context_for_env(
+        exe,
+        home,
+        "local",
+        mode,
+        bot_id,
+        bot_name,
+        estimated_prompt_chars,
+    )
 }
 
 fn send_via_orchestration_with_runner_and_preloaded<F>(
     run_cli: &mut F,
+    environment: &str,
     req: &DeliverRequest,
     inbox_max_attempts: usize,
     inbox_retry_delay: Duration,
@@ -1654,11 +2951,16 @@ fn send_via_orchestration_with_runner_and_preloaded<F>(
 where
     F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
 {
+    let env = if environment.trim().is_empty() {
+        "local"
+    } else {
+        environment.trim()
+    };
     let is_new_chat = req.mode == "new_chat";
     let before_non_home_chats = if is_new_chat {
         match preloaded_before_non_home {
             Some(cached) => Some(cached),
-            None => fetch_non_home_chat_ids_with_runner(run_cli, &req.bot_id),
+            None => fetch_non_home_chat_ids_with_runner_in_env(run_cli, env, &req.bot_id),
         }
     } else {
         None
@@ -1675,7 +2977,8 @@ where
     body_file.flush()?;
     let body_path = body_file.path().to_string_lossy().into_owned();
 
-    let args = build_orchestration_send_args(
+    let args = build_orchestration_send_args_for_env(
+        env,
         &req.bot_id,
         &req.subject,
         &body_path,
@@ -1688,6 +2991,7 @@ where
         Err(RunError::Timeout) => {
             return Ok(json!({
                 "ok": false,
+                "errorCode": "runtime_timeout",
                 "retryable": req.retry_request_id.is_some(),
                 "retryRequestId": req.retry_request_id,
                 "error": "等待 Orca 响应超时，请先在 Orca 中核对是否已收到，避免重复发送。"
@@ -1700,8 +3004,9 @@ where
         if let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) {
             if parsed["ok"].as_bool() == Some(true) {
                 let message_id = extract_orchestration_message_id(&parsed);
-                let resolved_chat_id = resolve_orchestration_chat_id_with_runner(
+                let resolved_chat_id = resolve_orchestration_chat_id_with_runner_in_env(
                     run_cli,
+                    env,
                     &parsed,
                     &req.bot_id,
                     is_new_chat,
@@ -1724,7 +3029,8 @@ where
     Ok(extract_error_response(&out))
 }
 
-fn deliver_to_orca_with_options_and_preloaded<F>(
+fn deliver_to_orca_with_options_and_preloaded_in_env<F>(
+    environment: &str,
     req: &DeliverRequest,
     inbox_max_attempts: usize,
     inbox_retry_delay: Duration,
@@ -1743,6 +3049,14 @@ where
     if req.mode != "home" && req.mode != "new_chat" {
         return Err("不支持的投递模式".into());
     }
+    let env = if environment.trim().is_empty() {
+        "local"
+    } else {
+        environment.trim()
+    };
+    if env != "local" && !is_valid_environment(env) && !is_valid_environment_label(env) {
+        return Err("Orca 目标环境标识无效".into());
+    }
     if let Some(rid) = req.retry_request_id.as_deref() {
         if !is_valid_uuid(rid) {
             return Err("重试请求标识无效".into());
@@ -1752,14 +3066,14 @@ where
     if req.mode == "home" && req.prompt.chars().count() <= AGENT_SEND_MAX_PROMPT_CHARS {
         let home_chat_id = match preloaded.home_chat_id {
             Some(cached) => cached,
-            None => find_home_chat_id_with_runner(&mut run_cli, &req.bot_name)?,
+            None => find_home_chat_id_with_runner_in_env(&mut run_cli, env, &req.bot_name)?,
         };
         if let Some(chat_id) = home_chat_id {
             let mut args = vec![
                 "agent".to_owned(),
                 "send".to_owned(),
                 "--environment".to_owned(),
-                "local".to_owned(),
+                env.to_owned(),
                 "--id".to_owned(),
                 format!("orca_session_id:{chat_id}"),
                 format!("--text={}", req.prompt),
@@ -1774,6 +3088,7 @@ where
                 Err(RunError::Timeout) => {
                     return Ok(json!({
                         "ok": false,
+                        "errorCode": "runtime_timeout",
                         "retryable": req.retry_request_id.is_some(),
                         "retryRequestId": req.retry_request_id,
                         "error": "等待 Orca 响应超时，请先在 Orca 中核对是否已收到，避免重复发送。"
@@ -1805,10 +3120,31 @@ where
 
     send_via_orchestration_with_runner_and_preloaded(
         &mut run_cli,
+        env,
         req,
         inbox_max_attempts,
         inbox_retry_delay,
         preloaded.before_non_home_chats,
+    )
+}
+
+fn deliver_to_orca_with_options_and_preloaded<F>(
+    req: &DeliverRequest,
+    inbox_max_attempts: usize,
+    inbox_retry_delay: Duration,
+    preloaded: PreloadedDeliverContext,
+    run_cli: F,
+) -> Result<Value>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    deliver_to_orca_with_options_and_preloaded_in_env(
+        "local",
+        req,
+        inbox_max_attempts,
+        inbox_retry_delay,
+        preloaded,
+        run_cli,
     )
 }
 
@@ -1842,19 +3178,30 @@ where
     )
 }
 
-pub(super) fn deliver_to_orca_with_preloaded(
+pub(super) fn deliver_to_orca_for_env(
     exe: &Path,
     home: &Path,
+    environment: &str,
     req: &DeliverRequest,
     preloaded: PreloadedDeliverContext,
 ) -> Result<Value> {
-    deliver_to_orca_with_options_and_preloaded(
+    deliver_to_orca_with_options_and_preloaded_in_env(
+        environment,
         req,
         INBOX_LOOKUP_MAX_ATTEMPTS,
         INBOX_LOOKUP_RETRY_DELAY,
         preloaded,
         |args, timeout| run_orca_command(exe, home, args, timeout),
     )
+}
+
+pub(super) fn deliver_to_orca_with_preloaded(
+    exe: &Path,
+    home: &Path,
+    req: &DeliverRequest,
+    preloaded: PreloadedDeliverContext,
+) -> Result<Value> {
+    deliver_to_orca_for_env(exe, home, "local", req, preloaded)
 }
 
 pub(super) fn deliver_to_orca(exe: &Path, home: &Path, req: &DeliverRequest) -> Result<Value> {
@@ -1914,6 +3261,157 @@ fn parse_retry_staged_files(root: &Path, raw: &Value) -> Option<Vec<StagedAttach
     Some(out)
 }
 
+fn parse_room_id_from_chat_path(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if let ["", "api", "conversations", room, "files", ..] = parts.as_slice() {
+        if room.len() == 32 && room.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some((*room).to_owned());
+        }
+    }
+    None
+}
+
+fn parse_room_id_and_message_ids(args: &Value, inputs: &[StageAttachmentInput]) -> (String, Vec<String>) {
+    let room_id = args["roomId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            inputs
+                .iter()
+                .find_map(|att| parse_room_id_from_chat_path(&att.path))
+        })
+        .unwrap_or_default();
+
+    let mut message_ids = Vec::new();
+    let arr = args["messageIds"]
+        .as_array()
+        .or_else(|| args["seqs"].as_array());
+    if let Some(items) = arr {
+        for item in items {
+            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                message_ids.push(s.to_owned());
+            } else if let Some(n) = item.as_u64() {
+                message_ids.push(n.to_string());
+            } else if let Some(n) = item.as_i64() {
+                message_ids.push(n.to_string());
+            }
+        }
+    }
+    (room_id, message_ids)
+}
+
+fn to_persisted_attachments(inputs: &[StageAttachmentInput]) -> Vec<PersistedAttachmentInput> {
+    inputs
+        .iter()
+        .map(|item| PersistedAttachmentInput {
+            marker: item.marker.clone(),
+            file_name: item.file_name.clone(),
+            path: item.path.clone(),
+        })
+        .collect()
+}
+
+fn to_persisted_staged_files(staged: &[StagedAttachment]) -> Vec<PersistedStagedFile> {
+    staged
+        .iter()
+        .map(|item| PersistedStagedFile {
+            marker: item.marker.clone(),
+            file_name: item.file_name.clone(),
+            local_path: item.local_path.clone(),
+        })
+        .collect()
+}
+
+fn resolve_target_route(app: &tauri::AppHandle, home: &Path, bot_id: &str, args: &Value) -> (Option<String>, Option<String>) {
+    let explicit_env = args["targetEnvironment"]
+        .as_str()
+        .or_else(|| args["environment"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let explicit_host = args["hostName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if let Some(env) = explicit_env {
+        return (Some(env), explicit_host);
+    }
+    if let Some((env, host, _is_local)) = app.state::<OrcaBotDiscoveryState>().lookup_bot_route(home, bot_id) {
+        return (Some(env), explicit_host.or(Some(host)));
+    }
+    (None, explicit_host)
+}
+
+fn enqueue_handoff_response(
+    app: &tauri::AppHandle,
+    home: &Path,
+    reason: HandoffQueueReason,
+    room_id: String,
+    message_ids: Vec<String>,
+    bot_id: &str,
+    bot_name: &str,
+    mode: &str,
+    subject: &str,
+    body: &str,
+    inputs: &[StageAttachmentInput],
+    target_environment: Option<String>,
+    host_name: Option<String>,
+    handoff_id: &str,
+    staged: &[StagedAttachment],
+    retry_request_id: Option<String>,
+    error_note: String,
+) -> Result<Value> {
+    let target_env_label = target_environment
+        .clone()
+        .unwrap_or_else(|| "local".to_owned());
+    let dto = app.state::<OrcaHandoffQueueState>().enqueue_with_app(
+        app,
+        home,
+        NewQueuedHandoff {
+            room_id,
+            message_ids,
+            target_bot: bot_name.to_owned(),
+            bot_id: bot_id.to_owned(),
+            bot_name: bot_name.to_owned(),
+            mode: mode.to_owned(),
+            subject: subject.to_owned(),
+            body: body.to_owned(),
+            attachments: to_persisted_attachments(inputs),
+            target_environment: Some(target_env_label.clone()),
+            host_name,
+            handoff_id: Some(handoff_id.to_owned()),
+            staged_files: to_persisted_staged_files(staged),
+            retry_request_id,
+            reason,
+            last_error: Some(sanitize_user_error(&error_note)),
+        },
+    )?;
+    Ok(json!({
+        "ok": true,
+        "status": "queued",
+        "queueId": dto.queue_id,
+        "queuedAt": dto.queued_at,
+        "targetEnvironment": dto.target_environment.unwrap_or(target_env_label),
+        "reason": reason.as_str(),
+        "mode": mode,
+        "botId": bot_id,
+        "botName": bot_name,
+        "handoffId": handoff_id,
+        "stagedFiles": staged
+            .iter()
+            .map(|s| json!({
+                "marker": s.marker,
+                "fileName": s.file_name,
+                "localPath": s.local_path
+            }))
+            .collect::<Vec<_>>(),
+    }))
+}
+
 pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) -> Result<Value> {
     let bot_id = args["botId"].as_str().unwrap_or("").trim();
     let bot_name = args["botName"].as_str().unwrap_or("").trim();
@@ -1940,9 +3438,37 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
     }
 
     let home = app.path().home_dir()?;
-    let exe = resolve_orca_executable(&home)
-        .ok_or("未检测到本机 Orca，请先安装官方 Orca 桌面端。")?;
     let root = handoffs_root(&home);
+    let inputs = parse_stage_attachments(&args["attachments"])?;
+    let (room_id, message_ids) = parse_room_id_and_message_ids(args, &inputs);
+    let (target_environment, host_name) = resolve_target_route(app, &home, bot_id, args);
+    let env_selector = target_environment
+        .as_deref()
+        .unwrap_or("local")
+        .to_owned();
+
+    let Some(exe) = resolve_orca_executable(&home) else {
+        let handoff_id = generate_handoff_id()?;
+        return enqueue_handoff_response(
+            app,
+            &home,
+            HandoffQueueReason::Offline,
+            room_id,
+            message_ids,
+            bot_id,
+            bot_name,
+            mode,
+            subject,
+            body,
+            &inputs,
+            Some(env_selector),
+            host_name,
+            &handoff_id,
+            &[],
+            retry_request_id,
+            "未检测到本机 Orca，已转入后台排队".to_owned(),
+        );
+    };
 
     let (handoff_id, staged, preloaded) = if retry_request_id.is_some() {
         let reused_id = args["retryHandoffId"]
@@ -1954,58 +3480,278 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
             (Some(id), Some(files)) => (id, files, PreloadedDeliverContext::default()),
             _ => {
                 let id = generate_handoff_id()?;
-                let inputs = parse_stage_attachments(&args["attachments"])?;
-                let estimated_chars = body.chars().count().saturating_add(inputs.len().saturating_mul(140));
+                let estimated_chars =
+                    body.chars().count().saturating_add(inputs.len().saturating_mul(140));
                 let (files_res, preloaded) = if inputs.is_empty() {
                     (Ok(Vec::new()), PreloadedDeliverContext::default())
                 } else {
                     thread::scope(|scope| {
                         let preload_handle = scope.spawn(|| {
-                            preload_deliver_context(&exe, &home, mode, bot_id, bot_name, estimated_chars)
+                            preload_deliver_context_for_env(
+                                &exe,
+                                &home,
+                                &env_selector,
+                                mode,
+                                bot_id,
+                                bot_name,
+                                estimated_chars,
+                            )
                         });
-                        let stage_res = stage_chat_files_for_orca(app, label, &home, &id, &inputs);
+                        let stage_res =
+                            stage_chat_files_for_orca_detailed(app, label, &home, &id, &inputs);
                         let preloaded = preload_handle.join().unwrap_or_default();
                         (stage_res, preloaded)
                     })
                 };
-                (id, files_res?, preloaded)
+                match files_res {
+                    Ok(files) => (id, files, preloaded),
+                    Err(StageFilesError::Offline(msg)) => {
+                        return enqueue_handoff_response(
+                            app,
+                            &home,
+                            HandoffQueueReason::Offline,
+                            room_id,
+                            message_ids,
+                            bot_id,
+                            bot_name,
+                            mode,
+                            subject,
+                            body,
+                            &inputs,
+                            Some(env_selector),
+                            host_name,
+                            &id,
+                            &[],
+                            retry_request_id,
+                            msg,
+                        );
+                    }
+                    Err(StageFilesError::AttachmentPending(msg)) => {
+                        return enqueue_handoff_response(
+                            app,
+                            &home,
+                            HandoffQueueReason::AttachmentPending,
+                            room_id,
+                            message_ids,
+                            bot_id,
+                            bot_name,
+                            mode,
+                            subject,
+                            body,
+                            &inputs,
+                            Some(env_selector),
+                            host_name,
+                            &id,
+                            &[],
+                            retry_request_id,
+                            msg,
+                        );
+                    }
+                    Err(StageFilesError::Permanent(msg)) => {
+                        return Err(sanitize_user_error(&msg).into());
+                    }
+                }
             }
         }
     } else {
         let id = generate_handoff_id()?;
-        let inputs = parse_stage_attachments(&args["attachments"])?;
         let estimated_chars = body.chars().count().saturating_add(inputs.len().saturating_mul(140));
         let (files_res, preloaded) = if inputs.is_empty() {
             (Ok(Vec::new()), PreloadedDeliverContext::default())
         } else {
             thread::scope(|scope| {
                 let preload_handle = scope.spawn(|| {
-                    preload_deliver_context(&exe, &home, mode, bot_id, bot_name, estimated_chars)
+                    preload_deliver_context_for_env(
+                        &exe,
+                        &home,
+                        &env_selector,
+                        mode,
+                        bot_id,
+                        bot_name,
+                        estimated_chars,
+                    )
                 });
-                let stage_res = stage_chat_files_for_orca(app, label, &home, &id, &inputs);
+                let stage_res = stage_chat_files_for_orca_detailed(app, label, &home, &id, &inputs);
                 let preloaded = preload_handle.join().unwrap_or_default();
                 (stage_res, preloaded)
             })
         };
-        (id, files_res?, preloaded)
+        match files_res {
+            Ok(files) => (id, files, preloaded),
+            Err(StageFilesError::Offline(msg)) => {
+                return enqueue_handoff_response(
+                    app,
+                    &home,
+                    HandoffQueueReason::Offline,
+                    room_id,
+                    message_ids,
+                    bot_id,
+                    bot_name,
+                    mode,
+                    subject,
+                    body,
+                    &inputs,
+                    Some(env_selector),
+                    host_name,
+                    &id,
+                    &[],
+                    retry_request_id,
+                    msg,
+                );
+            }
+            Err(StageFilesError::AttachmentPending(msg)) => {
+                return enqueue_handoff_response(
+                    app,
+                    &home,
+                    HandoffQueueReason::AttachmentPending,
+                    room_id,
+                    message_ids,
+                    bot_id,
+                    bot_name,
+                    mode,
+                    subject,
+                    body,
+                    &inputs,
+                    Some(env_selector),
+                    host_name,
+                    &id,
+                    &[],
+                    retry_request_id,
+                    msg,
+                );
+            }
+            Err(StageFilesError::Permanent(msg)) => {
+                return Err(sanitize_user_error(&msg).into());
+            }
+        }
     };
 
     let prompt = build_final_prompt(body, &staged, mode == "new_chat");
-    let mut response = deliver_to_orca_with_preloaded(
+    let deliver_result = deliver_to_orca_for_env(
         &exe,
         &home,
+        &env_selector,
         &DeliverRequest {
             bot_id: bot_id.to_owned(),
             bot_name: bot_name.to_owned(),
             mode: mode.to_owned(),
             subject: subject.to_owned(),
             prompt,
-            retry_request_id,
+            retry_request_id: retry_request_id.clone(),
         },
         preloaded,
-    )?;
+    );
+
+    let mut response = match deliver_result {
+        Ok(resp) => resp,
+        Err(err) => {
+            let err_msg = err.to_string();
+            let synthetic = json!({ "ok": false, "error": err_msg });
+            let kind = classify_delivery_failure(&synthetic);
+            if matches!(kind, DeliveryFailureKind::Offline | DeliveryFailureKind::NetworkRetry) {
+                if env_selector != "local" {
+                    app.state::<OrcaBotDiscoveryState>()
+                        .record_remote_failure(&env_selector);
+                }
+                let reason = if kind == DeliveryFailureKind::Offline {
+                    HandoffQueueReason::Offline
+                } else {
+                    HandoffQueueReason::NetworkRetry
+                };
+                return enqueue_handoff_response(
+                    app,
+                    &home,
+                    reason,
+                    room_id,
+                    message_ids,
+                    bot_id,
+                    bot_name,
+                    mode,
+                    subject,
+                    body,
+                    &inputs,
+                    Some(env_selector),
+                    host_name,
+                    &handoff_id,
+                    &staged,
+                    retry_request_id,
+                    err_msg,
+                );
+            }
+            return Err(sanitize_user_error(&err_msg).into());
+        }
+    };
+
+    if response["ok"].as_bool() == Some(true) {
+        if env_selector != "local" {
+            app.state::<OrcaBotDiscoveryState>()
+                .record_remote_success(&env_selector);
+        }
+        if let Some(obj) = response.as_object_mut() {
+            obj.insert("status".to_owned(), json!("sent"));
+            obj.insert("targetEnvironment".to_owned(), json!(env_selector));
+            obj.insert("handoffId".to_owned(), json!(handoff_id));
+            obj.insert(
+                "stagedFiles".to_owned(),
+                json!(staged
+                    .iter()
+                    .map(|s| json!({
+                        "marker": s.marker,
+                        "fileName": s.file_name,
+                        "localPath": s.local_path
+                    }))
+                    .collect::<Vec<_>>()),
+            );
+        }
+        return Ok(response);
+    }
+
+    let kind = classify_delivery_failure(&response);
+    if matches!(kind, DeliveryFailureKind::Offline | DeliveryFailureKind::NetworkRetry) {
+        if env_selector != "local" {
+            app.state::<OrcaBotDiscoveryState>()
+                .record_remote_failure(&env_selector);
+        }
+        let reason = if kind == DeliveryFailureKind::Offline {
+            HandoffQueueReason::Offline
+        } else {
+            HandoffQueueReason::NetworkRetry
+        };
+        let next_retry_id = response["retryRequestId"]
+            .as_str()
+            .filter(|id| is_valid_uuid(id))
+            .map(str::to_owned)
+            .or(retry_request_id);
+        let note = response["error"]
+            .as_str()
+            .unwrap_or("投递暂未成功，已转为后台自动重试")
+            .to_owned();
+        return enqueue_handoff_response(
+            app,
+            &home,
+            reason,
+            room_id,
+            message_ids,
+            bot_id,
+            bot_name,
+            mode,
+            subject,
+            body,
+            &inputs,
+            Some(env_selector),
+            host_name,
+            &handoff_id,
+            &staged,
+            next_retry_id,
+            note,
+        );
+    }
 
     if let Some(obj) = response.as_object_mut() {
+        obj.remove("errorCode");
+        if let Some(msg) = obj.get("error").and_then(Value::as_str).map(sanitize_user_error) {
+            obj.insert("error".to_owned(), json!(msg));
+        }
         obj.insert("handoffId".to_owned(), json!(handoff_id));
         obj.insert(
             "stagedFiles".to_owned(),
@@ -2020,6 +3766,167 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
         );
     }
     Ok(response)
+}
+
+pub(crate) fn execute_queued_delivery(
+    app: &tauri::AppHandle,
+    home: &Path,
+    record: &QueuedHandoffRecord,
+) -> QueuedDeliveryOutcome {
+    let env_selector = record
+        .target_environment
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("local")
+        .to_owned();
+    let Some(exe) = resolve_orca_executable(home) else {
+        return QueuedDeliveryOutcome::Retryable {
+            reason: HandoffQueueReason::Offline,
+            handoff_id: record.handoff_id.clone(),
+            staged_files: record.staged_files.clone(),
+            retry_request_id: record.retry_request_id.clone(),
+            message: "未检测到本机 Orca，等待稍后重试".to_owned(),
+        };
+    };
+
+    let root = handoffs_root(home);
+    let handoff_id = record
+        .handoff_id
+        .as_deref()
+        .filter(|id| is_valid_handoff_id(id))
+        .map(str::to_owned)
+        .or_else(|| generate_handoff_id().ok())
+        .unwrap_or_else(|| "wao_queued".to_owned());
+
+    let reused_staged = if !record.staged_files.is_empty() {
+        let raw_json = json!(record.staged_files);
+        parse_retry_staged_files(&root, &raw_json)
+    } else if record.attachments.is_empty() {
+        Some(Vec::new())
+    } else {
+        None
+    };
+
+    let staged = match reused_staged {
+        Some(files) => files,
+        None => {
+            let inputs: Vec<StageAttachmentInput> = record
+                .attachments
+                .iter()
+                .map(|att| StageAttachmentInput {
+                    marker: att.marker.clone(),
+                    file_name: att.file_name.clone(),
+                    path: att.path.clone(),
+                })
+                .collect();
+            match stage_chat_files_for_orca_detailed(app, "main", home, &handoff_id, &inputs) {
+                Ok(files) => files,
+                Err(StageFilesError::Offline(msg)) => {
+                    return QueuedDeliveryOutcome::Retryable {
+                        reason: HandoffQueueReason::Offline,
+                        handoff_id: Some(handoff_id),
+                        staged_files: vec![],
+                        retry_request_id: record.retry_request_id.clone(),
+                        message: sanitize_user_error(&msg),
+                    };
+                }
+                Err(StageFilesError::AttachmentPending(msg)) => {
+                    return QueuedDeliveryOutcome::Retryable {
+                        reason: HandoffQueueReason::AttachmentPending,
+                        handoff_id: Some(handoff_id),
+                        staged_files: vec![],
+                        retry_request_id: record.retry_request_id.clone(),
+                        message: sanitize_user_error(&msg),
+                    };
+                }
+                Err(StageFilesError::Permanent(msg)) => {
+                    return QueuedDeliveryOutcome::PermanentFailure {
+                        message: sanitize_user_error(&msg),
+                    };
+                }
+            }
+        }
+    };
+
+    let persisted_staged = to_persisted_staged_files(&staged);
+    let prompt = build_final_prompt(&record.body, &staged, record.mode == "new_chat");
+    let deliver_res = deliver_to_orca_for_env(
+        &exe,
+        home,
+        &env_selector,
+        &DeliverRequest {
+            bot_id: record.bot_id.clone(),
+            bot_name: record.bot_name.clone(),
+            mode: record.mode.clone(),
+            subject: record.subject.clone(),
+            prompt,
+            retry_request_id: record.retry_request_id.clone(),
+        },
+        PreloadedDeliverContext::default(),
+    );
+
+    match deliver_res {
+        Ok(resp) if resp["ok"].as_bool() == Some(true) => {
+            if env_selector != "local" {
+                app.state::<OrcaBotDiscoveryState>()
+                    .record_remote_success(&env_selector);
+            }
+            QueuedDeliveryOutcome::Sent
+        }
+        Ok(resp) => {
+            let kind = classify_delivery_failure(&resp);
+            let msg = sanitize_user_error(resp["error"].as_str().unwrap_or("投递失败"));
+            if matches!(kind, DeliveryFailureKind::Offline | DeliveryFailureKind::NetworkRetry) {
+                if env_selector != "local" {
+                    app.state::<OrcaBotDiscoveryState>()
+                        .record_remote_failure(&env_selector);
+                }
+                let next_retry_id = resp["retryRequestId"]
+                    .as_str()
+                    .filter(|id| is_valid_uuid(id))
+                    .map(str::to_owned)
+                    .or_else(|| record.retry_request_id.clone());
+                QueuedDeliveryOutcome::Retryable {
+                    reason: if kind == DeliveryFailureKind::Offline {
+                        HandoffQueueReason::Offline
+                    } else {
+                        HandoffQueueReason::NetworkRetry
+                    },
+                    handoff_id: Some(handoff_id),
+                    staged_files: persisted_staged,
+                    retry_request_id: next_retry_id,
+                    message: msg,
+                }
+            } else {
+                QueuedDeliveryOutcome::PermanentFailure { message: msg }
+            }
+        }
+        Err(err) => {
+            let msg = sanitize_user_error(&err.to_string());
+            let synthetic = json!({ "ok": false, "error": err.to_string() });
+            let kind = classify_delivery_failure(&synthetic);
+            if matches!(kind, DeliveryFailureKind::Offline | DeliveryFailureKind::NetworkRetry) {
+                if env_selector != "local" {
+                    app.state::<OrcaBotDiscoveryState>()
+                        .record_remote_failure(&env_selector);
+                }
+                QueuedDeliveryOutcome::Retryable {
+                    reason: if kind == DeliveryFailureKind::Offline {
+                        HandoffQueueReason::Offline
+                    } else {
+                        HandoffQueueReason::NetworkRetry
+                    },
+                    handoff_id: Some(handoff_id),
+                    staged_files: persisted_staged,
+                    retry_request_id: record.retry_request_id.clone(),
+                    message: msg,
+                }
+            } else {
+                QueuedDeliveryOutcome::PermanentFailure { message: msg }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3933,5 +5840,371 @@ mod tests {
             c.windows(2).any(|w| w == ["--environment", "Home-Win32G"])
                 && c.get(2).map(String::as_str) == Some("open")
         }));
+    }
+
+    #[test]
+    fn discover_multihost_bots_groups_local_and_paired_and_preserves_stale_cache_on_unreachable() {
+        let mut local_ids = HashSet::new();
+        local_ids.insert("mac-bot-1".to_owned());
+        let mut backoff = DiscoveryBackoffTracker::default();
+        let t0 = Instant::now();
+
+        let snap1 = discover_multihost_bots_with_runner(
+            Some("/Applications/Orca.app/Contents/Resources/bin/orca"),
+            &local_ids,
+            "MyMac",
+            None,
+            false,
+            &mut backoff,
+            t0,
+            "2026-12-31T08:00:00Z",
+            |args, _| {
+                if args.first().map(String::as_str) == Some("status") {
+                    return Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": { "app": { "running": true }, "runtime": { "reachable": true } }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    });
+                }
+                if args.first().map(String::as_str) == Some("environment") {
+                    return Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": {
+                                "environments": [
+                                    { "id": "env-home-win", "name": "Home-Win32G" }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    });
+                }
+                Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({
+                        "ok": true,
+                        "result": {
+                            "bots": [
+                                {
+                                    "id": "mac-bot-1",
+                                    "name": "Mac研发",
+                                    "agent": "antigravity",
+                                    "paused": false,
+                                    "specialty": "Mac 端",
+                                    "chats": { "home": true, "count": 2 }
+                                },
+                                {
+                                    "id": "win-bot-1",
+                                    "name": "WAO-24h",
+                                    "agent": "antigravity",
+                                    "paused": false,
+                                    "specialty": "Win 24h",
+                                    "server": { "name": "Home-Win32G", "on": "Home-Win32G" }
+                                }
+                            ],
+                            "unreachable": []
+                        }
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                })
+            },
+        );
+        assert!(snap1.installed && snap1.running);
+        assert_eq!(snap1.groups.len(), 2);
+        assert!(snap1.groups[0].is_local);
+        assert_eq!(snap1.groups[0].environment, "local");
+        assert_eq!(snap1.groups[0].host_name, "MyMac");
+        assert_eq!(snap1.groups[1].environment, "env-home-win");
+        assert_eq!(snap1.groups[1].host_name, "Home-Win32G");
+        assert_eq!(snap1.groups[1].server_id.as_deref(), Some("env-home-win"));
+        assert!(snap1.groups[1].reachable);
+
+        let resp = snap1.to_response_json(false);
+        assert_eq!(resp["bots"].as_array().unwrap().len(), 2);
+        assert_eq!(resp["groups"].as_array().unwrap().len(), 2);
+        assert_eq!(resp["stale"], false);
+        assert_eq!(resp["cachedAt"], "2026-12-31T08:00:00Z");
+        assert_eq!(resp["bots"][1]["environment"], "env-home-win");
+        assert_eq!(resp["bots"][1]["hostName"], "Home-Win32G");
+        assert_eq!(resp["bots"][1]["isLocal"], false);
+        assert_eq!(resp["bots"][1]["reachable"], true);
+
+        // Next refresh reports Home-Win32G unreachable -> preserves cached bots as stale & records backoff.
+        let snap2 = discover_multihost_bots_with_runner(
+            None,
+            &local_ids,
+            "MyMac",
+            Some(&snap1),
+            false,
+            &mut backoff,
+            t0 + Duration::from_secs(10),
+            "2026-12-31T08:00:10Z",
+            |args, _| {
+                if args.first().map(String::as_str) == Some("status") {
+                    return Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": { "app": { "running": true }, "runtime": { "reachable": true } }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    });
+                }
+                if args.first().map(String::as_str) == Some("environment") {
+                    return Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": {
+                                "environments": [
+                                    { "id": "env-home-win", "name": "Home-Win32G" }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    });
+                }
+                Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({
+                        "ok": true,
+                        "result": {
+                            "bots": [
+                                {
+                                    "id": "mac-bot-1",
+                                    "name": "Mac研发",
+                                    "agent": "antigravity",
+                                    "paused": false,
+                                    "chats": { "home": true, "count": 2 }
+                                }
+                            ],
+                            "unreachable": ["Home-Win32G"]
+                        }
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                })
+            },
+        );
+        assert_eq!(snap2.groups.len(), 2);
+        assert!(!snap2.groups[1].reachable);
+        assert!(snap2.groups[1].stale);
+        assert_eq!(snap2.groups[1].bots.len(), 1);
+        assert_eq!(snap2.groups[1].bots[0].id, "win-bot-1");
+        assert!(!snap2.groups[1].bots[0].reachable);
+        assert!(snap2.groups[1].bots[0].stale);
+        assert!(backoff.should_skip("env-home-win", t0 + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn bot_discovery_disk_cache_first_and_single_flight_coalescing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let seed = PersistedBotCache {
+            version: BOT_CACHE_SCHEMA_VERSION,
+            installed: true,
+            running: true,
+            executable: Some("/mock/orca".to_owned()),
+            cached_at: "2026-12-31T08:00:00Z".to_owned(),
+            groups: vec![DiscoveredBotGroup {
+                environment: "local".to_owned(),
+                host_name: "MyMac".to_owned(),
+                is_local: true,
+                server_id: None,
+                reachable: true,
+                cached_at: "2026-12-31T08:00:00Z".to_owned(),
+                stale: false,
+                bots: vec![DiscoveredBotEntry {
+                    id: "cached-bot".to_owned(),
+                    name: "缓存Bot".to_owned(),
+                    agent: "codex".to_owned(),
+                    paused: false,
+                    specialty: String::new(),
+                    has_home_chat: true,
+                    chat_count: 1,
+                    environment: "local".to_owned(),
+                    host_name: "MyMac".to_owned(),
+                    is_local: true,
+                    server_id: None,
+                    reachable: true,
+                    cached_at: "2026-12-31T08:00:00Z".to_owned(),
+                    stale: false,
+                }],
+            }],
+            error: None,
+        };
+        save_bot_cache_to_disk(home, &seed);
+
+        let state = OrcaBotDiscoveryState::default();
+        let t0 = Instant::now();
+        // Warm disk cache returns immediately with cached bot and stale=true before async refresh finishes.
+        let instant_resp = state.get_or_refresh_with(home, false, t0, move |_prev, _backoff| {
+            thread::sleep(Duration::from_millis(60));
+            let mut updated = seed.clone();
+            updated.cached_at = "2026-12-31T08:01:00Z".to_owned();
+            updated
+        });
+        assert_eq!(instant_resp["bots"][0]["id"], "cached-bot");
+        assert_eq!(instant_resp["stale"], true);
+        thread::sleep(Duration::from_millis(120));
+        assert_eq!(state.refresh_count(), 1);
+
+        // Concurrent force refreshes coalesce into exactly one CLI refresh.
+        let cold_state = Arc::new(OrcaBotDiscoveryState::default());
+        let cold_home = dir.path().join("cold");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let s = Arc::clone(&cold_state);
+                let h = cold_home.clone();
+                let c = Arc::clone(&calls);
+                thread::spawn(move || {
+                    s.get_or_refresh_with(&h, true, Instant::now(), move |_prev, _backoff| {
+                        c.fetch_add(1, Ordering::AcqRel);
+                        thread::sleep(Duration::from_millis(40));
+                        PersistedBotCache {
+                            version: BOT_CACHE_SCHEMA_VERSION,
+                            installed: true,
+                            running: true,
+                            executable: None,
+                            cached_at: "2026-12-31T08:02:00Z".to_owned(),
+                            groups: vec![],
+                            error: None,
+                        }
+                    })
+                })
+            })
+            .collect();
+        for h in handles {
+            let res = h.join().unwrap();
+            assert_eq!(res["running"], true);
+        }
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn deliver_to_orca_routes_remote_environment_flags() {
+        let remote_req = DeliverRequest {
+            bot_id: "win-bot-1".to_owned(),
+            bot_name: "WAO-24h".to_owned(),
+            mode: "home".to_owned(),
+            subject: "跨机测试".to_owned(),
+            prompt: "远程投递".to_owned(),
+            retry_request_id: None,
+        };
+        let mut seen = Vec::new();
+        let resp = deliver_to_orca_with_options_and_preloaded_in_env(
+            "env-home-win",
+            &remote_req,
+            INBOX_LOOKUP_MAX_ATTEMPTS,
+            Duration::ZERO,
+            PreloadedDeliverContext::default(),
+            |args, _| {
+            seen.push(args.to_vec());
+            if args.get(1).map(String::as_str) == Some("chats") {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({
+                        "ok": true,
+                        "result": { "chats": [{ "id": "remote-home-1", "home": true, "closed": false }] }
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                });
+            }
+            Ok(CommandOutput {
+                success: true,
+                stdout: json!({
+                    "ok": true,
+                    "result": { "status": "accepted", "receipt": { "requestId": "req-r1", "delivery": "queued" } }
+                })
+                .to_string(),
+                stderr: String::new(),
+            })
+        })
+        .unwrap();
+        assert_eq!(resp["ok"], true);
+        assert_eq!(seen.len(), 2);
+        for cmd in &seen {
+            assert!(cmd.windows(2).any(|w| w == ["--environment", "env-home-win"]));
+        }
+    }
+
+    #[test]
+    fn stage_chat_files_detailed_classifies_offline_pending_and_permanent_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = make_stage_inputs(1);
+
+        let offline = stage_chat_files_with_retry_fetcher_detailed(
+            dir.path(),
+            "wao_off",
+            &inputs,
+            1,
+            MAX_ORCA_ATTACHMENT_BYTES,
+            MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+            0,
+            Duration::ZERO,
+            |_| Err(web_protocol::ChatFileFetchError::offline("offline")),
+        )
+        .unwrap_err();
+        assert!(matches!(offline, StageFilesError::Offline(_)));
+
+        let pending = stage_chat_files_with_retry_fetcher_detailed(
+            dir.path(),
+            "wao_pend",
+            &inputs,
+            1,
+            MAX_ORCA_ATTACHMENT_BYTES,
+            MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+            0,
+            Duration::ZERO,
+            |_| Err(web_protocol::ChatFileFetchError::transient("reqwest::Error dns")),
+        )
+        .unwrap_err();
+        assert!(matches!(pending, StageFilesError::AttachmentPending(_)));
+        assert!(!pending.message().to_ascii_lowercase().contains("reqwest"));
+
+        let perm = stage_chat_files_with_retry_fetcher_detailed(
+            dir.path(),
+            "wao_perm",
+            &inputs,
+            1,
+            MAX_ORCA_ATTACHMENT_BYTES,
+            MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+            0,
+            Duration::ZERO,
+            |_| Err(web_protocol::ChatFileFetchError::permanent("附件已撤回")),
+        )
+        .unwrap_err();
+        assert!(matches!(perm, StageFilesError::Permanent(_)));
+    }
+
+    #[test]
+    fn sanitize_user_error_and_classify_delivery_failure_hide_reqwest_details() {
+        let sanitized = sanitize_user_error("reqwest::Error { kind: Request, url: https://wao.wayuwa.cn, source: dns error }");
+        assert!(!sanitized.to_ascii_lowercase().contains("reqwest"));
+        assert!(!sanitized.contains("https://"));
+
+        assert_eq!(
+            classify_delivery_failure(&json!({ "ok": false, "errorCode": "runtime_unavailable", "error": "Orca offline" })),
+            DeliveryFailureKind::Offline
+        );
+        assert_eq!(
+            classify_delivery_failure(&json!({ "ok": false, "retryable": true, "error": "等待 Orca 响应超时" })),
+            DeliveryFailureKind::NetworkRetry
+        );
+        assert_eq!(
+            classify_delivery_failure(&json!({ "ok": false, "errorCode": "bot_paused", "error": "目标 Bot 已暂停" })),
+            DeliveryFailureKind::Permanent
+        );
     }
 }

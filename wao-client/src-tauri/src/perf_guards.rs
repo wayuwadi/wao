@@ -468,3 +468,67 @@ fn guard_sqlite_indexes_search_cache_and_snapshot_slimming() -> Result<()> {
 
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn guard_orca_multihost_discovery_backoff_and_single_flight() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use std::thread;
+
+    assert_eq!(orca_bridge::REMOTE_DISCOVERY_BACKOFF_SECS, &[60, 120, 300, 600]);
+    assert!(orca_bridge::BOT_CACHE_FRESH_TTL >= Duration::from_secs(30));
+    assert!(orca_bridge::BOT_CACHE_MIN_REFRESH_GAP >= Duration::from_secs(5));
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(orca_bridge::OrcaBotDiscoveryState::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let state = Arc::clone(&state);
+            let calls = Arc::clone(&calls);
+            let home = dir.path().to_path_buf();
+            thread::spawn(move || {
+                state.get_or_refresh_with(&home, true, std::time::Instant::now(), move |_, _| {
+                    calls.fetch_add(1, Ordering::AcqRel);
+                    thread::sleep(Duration::from_millis(30));
+                    orca_bridge::PersistedBotCache {
+                        version: 1,
+                        installed: true,
+                        running: true,
+                        executable: None,
+                        cached_at: "2026-12-31T08:00:00Z".to_owned(),
+                        groups: Vec::new(),
+                        error: None,
+                    }
+                })
+            })
+        })
+        .collect();
+    for h in handles {
+        assert_eq!(h.join().unwrap()["running"], true);
+    }
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn guard_orca_handoff_queue_empty_zero_wake_and_bounded_backoff() {
+    assert!(!orca_handoff_queue::HANDOFF_RETRY_BACKOFF_SECS.is_empty());
+    assert!(orca_handoff_queue::HANDOFF_RETRY_BACKOFF_SECS[0] >= 15);
+    assert!(*orca_handoff_queue::HANDOFF_RETRY_BACKOFF_SECS.last().unwrap() <= 600);
+    for pair in orca_handoff_queue::HANDOFF_RETRY_BACKOFF_SECS.windows(2) {
+        assert!(pair[1] >= pair[0], "handoff queue backoff must be monotonic");
+    }
+    assert!(orca_handoff_queue::FOCUS_FLUSH_COOLDOWN >= Duration::from_secs(30));
+    assert!(orca_handoff_queue::ONLINE_KICK_COOLDOWN >= Duration::from_secs(5));
+
+    let state = orca_handoff_queue::OrcaHandoffQueueState::default();
+    let now = std::time::Instant::now();
+    state.notify_window_focus_at(now);
+    state.notify_online_at(now, orca_handoff_queue::now_millis());
+    assert!(!state.has_pending());
+    assert_eq!(state.worker_spawn_count(), 0);
+}

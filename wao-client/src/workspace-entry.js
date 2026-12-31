@@ -23,8 +23,11 @@ import {
   startBridgeChatScreenshot,
 } from './mac/screenshotBridge'
 import {
+  cancelQueuedHandoff,
   getRegiaSnapshot,
+  listQueuedHandoffs,
   orcaBridgeCall as invokeOrcaBridge,
+  retryQueuedHandoff,
 } from './mac/orcaBridge'
 import {
   createBridgeChatDirectMediaController,
@@ -127,17 +130,25 @@ if (isBridgeChat || /Mac/.test(navigator.platform)) {
     return invokeOrcaBridge(action, args, { isBridgeChat })
   }
   window.waoOrcaBridge = {
-    listBots: () => orcaBridgeCall('orca_bots', {}),
+    listBots: (options = {}) => orcaBridgeCall('orca_bots', options),
     send: request => orcaBridgeCall('orca_send', request),
     openBot: request => orcaBridgeCall('orca_open_bot', request),
     warmAttachments: paths => orcaBridgeCall('orca_warm_attachments', { paths }),
     cancelWarmAttachments: generation => orcaBridgeCall('orca_cancel_warm_attachments', { generation }),
+    listQueuedHandoffs: () => listQueuedHandoffs({ isBridgeChat }),
+    retryQueuedHandoff: queueId => retryQueuedHandoff(queueId, { isBridgeChat }),
+    cancelQueuedHandoff: queueId => cancelQueuedHandoff(queueId, { isBridgeChat }),
     getNeedsYouSnapshot: (options = {}) => orcaBridgeCall('orca_needs_you_snapshot', options),
     triggerNeedsYou: () => orcaBridgeCall('orca_needs_you_trigger', {}),
     getItemDetail: itemUid => orcaBridgeCall('orca_needs_you_item_detail', { itemUid }),
     getMonitorPrefs: () => orcaBridgeCall('orca_needs_you_prefs', {}),
     setMonitorPrefs: prefs => orcaBridgeCall('orca_needs_you_prefs', prefs),
     getRegiaSnapshot: (options = {}) => getRegiaSnapshot(options),
+  }
+  if (!isBridgeChat) {
+    window.addEventListener('online', () => {
+      void orcaBridgeCall('orca_handoff_queue_kick', {}).catch(() => {})
+    })
   }
 }
 window.waoOpenExternalLink = url => chatLinkAction('open_external_link', url)

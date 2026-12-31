@@ -99,6 +99,10 @@ mod agy_quota;
 mod orca_bridge;
 
 #[cfg(target_os = "macos")]
+#[path = "orca_handoff_queue.rs"]
+mod orca_handoff_queue;
+
+#[cfg(target_os = "macos")]
 #[path = "orca_monitor.rs"]
 mod orca_monitor;
 
@@ -209,6 +213,7 @@ extern "C" fn on_mac_power_event(event_kind: libc::c_int) {
             app.state::<State>().reset_presence_offline_dedup();
             orca_relay::notify_system_wake();
             orca_monitor::notify_system_wake(app);
+            orca_handoff_queue::notify_online(app);
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.eval(
                     "if (!document.hidden && navigator.onLine) { \
@@ -2746,7 +2751,7 @@ async fn workspace(
     let label = window.label().to_owned();
     if label != "main"
         && !(label.starts_with("reader-") && action == "read")
-        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "chat_copy_media" | "chat_conversions" | "sync_appearance" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot" | "orca_warm_attachments" | "orca_cancel_warm_attachments"))
+        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "chat_copy_media" | "chat_conversions" | "sync_appearance" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot" | "orca_warm_attachments" | "orca_cancel_warm_attachments" | "orca_handoff_queue_list" | "orca_handoff_queue_retry" | "orca_handoff_queue_cancel" | "orca_handoff_queue_kick"))
     {
         return Err("此窗口仅供阅读".into());
     }
@@ -3150,7 +3155,24 @@ async fn workspace(
         }
         #[cfg(target_os = "macos")]
         if action == "orca_bots" {
-            return orca_bridge::list_bots(&app);
+            return orca_bridge::list_bots(&app, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_handoff_queue_list" {
+            return orca_handoff_queue::list_queued_handoffs_value(&app);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_handoff_queue_retry" {
+            return orca_handoff_queue::retry_queued_handoff_value(&app, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_handoff_queue_cancel" {
+            return orca_handoff_queue::cancel_queued_handoff_value(&app, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_handoff_queue_kick" {
+            orca_handoff_queue::notify_online(&app);
+            return Ok(json!(true));
         }
         #[cfg(target_os = "macos")]
         if action == "orca_send" {
@@ -3312,6 +3334,7 @@ async fn workspace(
                 authenticate()?
             };
             let response = info(&opened.vault, opened.client.is_some())?;
+            let opened_online = opened.client.is_some();
             let opened_profile = opened.vault.profile.clone();
             let opened_root = opened.vault.root.clone();
             let label = communication_label(&opened.vault.profile);
@@ -3332,7 +3355,12 @@ async fn workspace(
             );
             state.replace_vault(opened)?;
             #[cfg(target_os = "macos")]
-            wetype_voice_sync::on_session_opened(&app, &opened_profile, &opened_root);
+            {
+                wetype_voice_sync::on_session_opened(&app, &opened_profile, &opened_root);
+                if opened_online {
+                    orca_handoff_queue::notify_online(&app);
+                }
+            }
             if let Err(error) = screenshot::attach_archive(&app, archive) {
                 let _ = window.emit("screenshot-error", format!("恢复贴图失败：{error}"));
             }
@@ -3415,7 +3443,10 @@ async fn workspace(
             drop(guard);
             let (client, cookies, identity) =
                 saved_login::connect(&vault_root, &login_service, &current_profile)?;
-            return state.attach_client(&current_profile, client, cookies, &identity);
+            let attached = state.attach_client(&current_profile, client, cookies, &identity)?;
+            #[cfg(target_os = "macos")]
+            orca_handoff_queue::notify_online(&app);
+            return Ok(attached);
         }
         #[cfg(target_os = "macos")]
         if action.starts_with("wetype_voice_") {
@@ -4014,6 +4045,24 @@ fn orca_regia_snapshot(_force: Option<bool>) -> Value {
     })
 }
 
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn orca_list_queued_handoffs() -> Vec<Value> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn orca_retry_queued_handoff(queue_id: String) -> Value {
+    json!({ "ok": false, "status": "queued", "queueId": queue_id })
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn orca_cancel_queued_handoff(queue_id: String) -> Value {
+    json!({ "ok": false, "queueId": queue_id })
+}
+
 pub(crate) fn app_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
@@ -4036,6 +4085,8 @@ pub fn run() {
     let builder = builder
         .manage(orca_monitor::OrcaMonitorState::default())
         .manage(orca_regia::RegiaSnapshotCacheState::default())
+        .manage(orca_bridge::OrcaBotDiscoveryState::default())
+        .manage(orca_handoff_queue::OrcaHandoffQueueState::default())
         .manage(orca_picker::OrcaPickerState::default())
         .manage(agy_quota::SharedAgyQuotaState::default())
         .manage(auto_evolve_relay::SharedAutoEvolveState::default())
@@ -4084,6 +4135,18 @@ pub fn run() {
             orca_regia::orca_regia_snapshot,
             #[cfg(not(target_os = "macos"))]
             orca_regia_snapshot,
+            #[cfg(target_os = "macos")]
+            orca_handoff_queue::orca_list_queued_handoffs,
+            #[cfg(not(target_os = "macos"))]
+            orca_list_queued_handoffs,
+            #[cfg(target_os = "macos")]
+            orca_handoff_queue::orca_retry_queued_handoff,
+            #[cfg(not(target_os = "macos"))]
+            orca_retry_queued_handoff,
+            #[cfg(target_os = "macos")]
+            orca_handoff_queue::orca_cancel_queued_handoff,
+            #[cfg(not(target_os = "macos"))]
+            orca_cancel_queued_handoff,
             lookup::lookup_input,
             lookup::lookup_save_draft,
             lookup::lookup_open_panel,
@@ -4148,6 +4211,7 @@ pub fn run() {
                     }
                     agy_quota::start(app.handle().clone(), home.clone(), app.state::<State>().inner().clone());
                     orca_monitor::start(app.handle().clone(), home.clone());
+                    orca_handoff_queue::init(app.handle().clone(), home.clone());
                     orca_relay::start(app.handle().clone(), home, app.state::<State>().inner().clone());
                 }
                 wetype_voice_sync::start_watcher(app.handle().clone());
@@ -4370,8 +4434,13 @@ pub fn run() {
         })
         .on_window_event(|w, e| {
             #[cfg(target_os = "macos")]
-            if w.label() == "main" && matches!(e, tauri::WindowEvent::Focused(true)) {
-                orca_monitor::notify_window_activity(w.app_handle());
+            if matches!(e, tauri::WindowEvent::Focused(true)) {
+                if w.label() == "main" {
+                    orca_monitor::notify_window_activity(w.app_handle());
+                }
+                if w.label() == "main" || w.label().starts_with("chat-") {
+                    orca_handoff_queue::notify_window_focus(w.app_handle());
+                }
             }
             #[cfg(target_os = "macos")]
             if matches!(e, tauri::WindowEvent::Focused(false)) {
