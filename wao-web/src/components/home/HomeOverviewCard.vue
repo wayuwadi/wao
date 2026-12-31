@@ -684,8 +684,11 @@ onBeforeUnmount(() => {
         <p>{{ item.current ? '最近同步' : '历史快照' }} · {{ formatSyncedAt(item.account.lastSyncedAt) }}</p>
         <p v-if="item.account.runnerNames.length">采集来源：{{ item.account.runnerNames.join('、') }} · 同账号取最新</p>
         <div v-for="(window, index) in item.windows" :key="index" class="quota-window">
-          <span>{{ window.label }} · 剩余 {{ window.remaining }}% <small v-if="!window.current">（历史快照）</small></span>
-          <p class="wao-tabular">{{ resetTime(window.resetsAt) }}</p>
+          <div class="quota-window-head">
+            <span class="quota-window-label">{{ window.label }}<small v-if="!window.current">（历史快照）</small></span>
+            <strong class="quota-window-pct wao-tabular" :class="{ attention: window.remaining < 20 }">剩余 {{ window.remaining }}%</strong>
+          </div>
+          <p class="quota-window-reset wao-tabular">{{ resetTime(window.resetsAt) }}</p>
         </div>
         <p>重置卡：{{ item.account.resetCredits ? `${item.account.resetCredits.availableCount} 张` : '官方尚未返回' }}{{ item.current ? '' : '（历史快照）' }}</p>
       </article>
@@ -725,8 +728,11 @@ onBeforeUnmount(() => {
         <p>{{ item.current ? '最近同步' : '历史快照' }} · {{ formatSyncedAt(item.account.lastSyncedAt) }}</p>
         <p v-if="item.account.sources.length">采集来源：{{ item.account.sources.join('、') }} · 同账号取最新</p>
         <div v-for="(bucket, index) in item.buckets" :key="index" class="quota-window">
-          <span>{{ bucket.label }} · 剩余 {{ bucket.remaining }}% <small v-if="!bucket.current">（历史快照）</small></span>
-          <p class="wao-tabular">{{ resetTime(bucket.resetsAt, bucket.remaining) }}</p>
+          <div class="quota-window-head">
+            <span class="quota-window-label">{{ bucket.label }}<small v-if="!bucket.current">（历史快照）</small></span>
+            <strong class="quota-window-pct wao-tabular" :class="{ attention: bucket.remaining < 20 }">剩余 {{ bucket.remaining }}%</strong>
+          </div>
+          <p class="quota-window-reset wao-tabular">{{ resetTime(bucket.resetsAt, bucket.remaining) }}</p>
         </div>
       </article>
       <div class="ae-quota-bar">
@@ -1039,7 +1045,40 @@ onBeforeUnmount(() => {
 .overview-details p { font-size: var(--wao-font-caption); line-height: 1.6; }
 .quota-account, .agy-quota-account { border-top: 1px solid var(--wao-line); margin-top: 12px; padding-top: 12px; font-size: var(--wao-font-help); }
 .quota-account p, .agy-quota-account p { color: var(--wao-text-3); margin: 5px 0; }
-.quota-window { padding-top: 8px; }
+.quota-window {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 10px;
+  margin-top: 6px;
+  border-top: 1px solid var(--wao-divider);
+}
+.quota-window-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.quota-window-label {
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  min-width: 0;
+}
+.quota-window-pct {
+  flex: none;
+  margin-left: auto;
+  text-align: right;
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+}
+.quota-window-pct.attention {
+  color: var(--wao-danger-strong);
+}
+.quota-account .quota-window-reset,
+.agy-quota-account .quota-window-reset {
+  margin: 0;
+}
 .manual-benefits { margin-top: 12px; font-size: var(--wao-font-caption); }
 .manual-benefits summary { cursor: pointer; color: var(--wao-text-3); }
 .overview-details:focus {

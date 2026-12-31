@@ -109,7 +109,15 @@ async function saveAsNote() {
 </script>
 
 <template>
-  <WaoPopover :anchor="anchor" width="332px" @close="emit('close')">
+  <Teleport to="body">
+    <div
+      class="dm-capture-backdrop"
+      aria-hidden="true"
+      data-testid="dm-capture-backdrop"
+      @click="emit('close')"
+    />
+  </Teleport>
+  <WaoPopover :anchor="anchor" width="332px" class="dm-capture-popover" @close="emit('close')">
     <div
       class="dm-capture dm-ui"
       role="dialog"
@@ -193,6 +201,13 @@ async function saveAsNote() {
 </template>
 
 <style scoped>
+.dm-capture-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 3290;
+  background: color-mix(in srgb, var(--wao-dm-immersive-bg) 22%, transparent);
+}
+
 .dm-capture {
   display: flex;
   flex-direction: column;
@@ -255,9 +270,9 @@ async function saveAsNote() {
   width: 100%;
   min-height: 32px;
   padding: 5px 10px;
-  border: 1px solid var(--wao-line-control);
+  border: 1px solid var(--wao-line-strong);
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
+  background: var(--wao-bg-sub);
   color: var(--wao-text);
   font-family: inherit;
   font-size: var(--wao-font-help);

@@ -13,7 +13,7 @@ function setup(tasks = [task()]) {
 describe('日历并列任务安排', () => {
   it('精确编辑提交执行安排、版本与旧快照，不修改截止日期', async () => {
     const { wrapper, save } = setup()
-    await wrapper.findAll('button').find(b => b.text() === '安排')!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === '自选时间')!.trigger('click')
     await wrapper.get('.planner-editor input[type=date]').setValue('2026-11-08')
     await wrapper.findAll('.planner-actions button').find(b => b.text() === '保存安排')!.trigger('click')
     await flushPromises()
@@ -22,7 +22,7 @@ describe('日历并列任务安排', () => {
   })
   it('时间区间验证与保存失败保留输入，再打开恢复草稿', async () => {
     const { wrapper, save } = setup()
-    await wrapper.findAll('button').find(b => b.text() === '安排')!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === '自选时间')!.trigger('click')
     await wrapper.get('.planner-editor select').setValue('time')
     const inputs = wrapper.findAll('.planner-editor input[type=datetime-local]')
     await inputs[0]!.setValue('2026-11-06T23:00'); await inputs[1]!.setValue('2026-11-06T22:00')
@@ -33,12 +33,12 @@ describe('日历并列任务安排', () => {
     expect(wrapper.get('.planner-editor').text()).toContain('执行安排尚未保存')
     expect(wrapper.findAll('.planner-editor input')[1]!.element).toHaveProperty('value', '2026-11-07T02:00')
     await wrapper.findAll('.planner-actions button').find(b => b.text() === '收起')!.trigger('click')
-    await wrapper.findAll('button').find(b => b.text() === '安排')!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === '自选时间')!.trigger('click')
     expect(wrapper.text()).toContain('已恢复本机未提交安排')
   })
   it('并发更新阻止覆盖，重新读取后才能应用；账号切换不带走旧草稿', async () => {
     const { wrapper, save } = setup()
-    await wrapper.findAll('button').find(b => b.text() === '安排')!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === '自选时间')!.trigger('click')
     await wrapper.get('.planner-editor input[type=date]').setValue('2026-11-08')
     await wrapper.setProps({ tasks: [task({ start: '2026-11-09', editVersion: 'v2' })] })
     expect(wrapper.get('.planner-editor').text()).toContain('任务已被其他操作修改')
@@ -54,7 +54,7 @@ describe('日历并列任务安排', () => {
     let first!: (value: boolean) => void, second!: (value: boolean) => void
     save.mockImplementationOnce(() => new Promise<boolean>(resolve => { first = resolve }))
       .mockImplementationOnce(() => new Promise<boolean>(resolve => { second = resolve }))
-    const arrange = () => wrapper.findAll('button').find(b => b.text() === '安排')!
+    const arrange = () => wrapper.findAll('button').find(b => b.text() === '自选时间')!
     await arrange().trigger('click')
     await wrapper.get('.planner-editor input[type=date]').setValue('2026-11-08')
     await wrapper.findAll('.planner-actions button')[0]!.trigger('click')
@@ -160,5 +160,33 @@ describe('日历并列任务安排', () => {
     await flushPromises()
     expect(save).toHaveBeenCalledTimes(2)
     expect(wrapper.find('.planner-quick-notice').exists()).toBe(false)
+  })
+
+  it('已排期任务显示「重排空闲」与状态圆点，并与「自选时间」区分', () => {
+    const scheduledTask = task({
+      id: 'scheduled-1',
+      title: '已排期评审',
+      due: '2026-12-31',
+      start: '2026-12-31',
+      startAt: '2026-12-31T14:00',
+      endAt: '2026-12-31T15:00',
+    })
+    const wrapper = mount(CalendarTaskPlanner, {
+      props: {
+        tasks: [scheduledTask],
+        projects: [],
+        identity: 'account:me',
+        date: '2026-12-31',
+        today: '2026-12-31',
+        loading: false,
+        loadError: false,
+        save: vi.fn(async () => true),
+      },
+    })
+    const quickBtn = wrapper.get('.quick-slot-btn')
+    expect(quickBtn.text()).toContain('重排空闲')
+    expect(quickBtn.classes()).toContain('is-scheduled')
+    expect(quickBtn.find('.scheduled-dot').exists()).toBe(true)
+    expect(wrapper.findAll('.planner-task-actions button').map(b => b.text())).toContain('自选时间')
   })
 })

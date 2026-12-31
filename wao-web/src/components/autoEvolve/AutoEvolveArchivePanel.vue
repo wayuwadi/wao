@@ -11,6 +11,7 @@ import {
   formatRunArchiveMarkdown,
   formatRunDuration,
   formatRunShareSummary,
+  parseAutoEvolveSummaryMarkdown,
   parseAutoEvolveTime,
 } from '@/composables/useAutoEvolve'
 import { toast } from '@/composables/toast'
@@ -302,9 +303,36 @@ async function handleShareToSelfChat(run: AutoEvolveRun) {
             </ul>
           </div>
 
-          <div v-if="run.summaryMarkdown" class="ae-archive-block">
+          <div v-if="parseAutoEvolveSummaryMarkdown(run.summaryMarkdown).length" class="ae-archive-block">
             <h4 class="ae-archive-subhead">收口摘要</h4>
-            <pre class="ae-archive-summary">{{ run.summaryMarkdown }}</pre>
+            <div class="ae-archive-summary" data-testid="ae-archive-summary">
+              <template v-for="(block, bIdx) in parseAutoEvolveSummaryMarkdown(run.summaryMarkdown)" :key="bIdx">
+                <p v-if="block.type === 'heading'" class="ae-summary-heading">
+                  <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
+                    <strong v-if="seg.bold">{{ seg.text }}</strong>
+                    <code v-else-if="seg.code" class="ae-summary-code">{{ seg.text }}</code>
+                    <span v-else>{{ seg.text }}</span>
+                  </template>
+                </p>
+                <p v-else-if="block.type === 'bullet'" class="ae-summary-bullet">
+                  <span class="ae-summary-dot" aria-hidden="true">•</span>
+                  <span>
+                    <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
+                      <strong v-if="seg.bold">{{ seg.text }}</strong>
+                      <code v-else-if="seg.code" class="ae-summary-code">{{ seg.text }}</code>
+                      <span v-else>{{ seg.text }}</span>
+                    </template>
+                  </span>
+                </p>
+                <p v-else class="ae-summary-para">
+                  <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
+                    <strong v-if="seg.bold">{{ seg.text }}</strong>
+                    <code v-else-if="seg.code" class="ae-summary-code">{{ seg.text }}</code>
+                    <span v-else>{{ seg.text }}</span>
+                  </template>
+                </p>
+              </template>
+            </div>
           </div>
 
           <div class="ae-archive-actions">
@@ -652,16 +680,57 @@ async function handleShareToSelfChat(run: AutoEvolveRun) {
 
 .ae-archive-summary {
   margin: 0;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border: 1px solid var(--wao-divider);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   font-family: inherit;
   font-size: var(--wao-font-caption);
-  line-height: 1.45;
-  white-space: pre-wrap;
+  line-height: 1.5;
   word-break: break-word;
+}
+
+.ae-summary-heading,
+.ae-summary-bullet,
+.ae-summary-para {
+  margin: 0;
+  color: var(--wao-text-2);
+}
+
+.ae-summary-heading {
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
+}
+
+.ae-summary-bullet {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.ae-summary-dot {
+  flex: none;
+  color: var(--wao-primary-text);
+}
+
+.ae-summary-heading strong,
+.ae-summary-bullet strong,
+.ae-summary-para strong {
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
+}
+
+.ae-summary-code {
+  padding: 0 4px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
 }
 
 .ae-archive-actions {

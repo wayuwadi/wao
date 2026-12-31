@@ -102,11 +102,13 @@ const pipInlineStyle = computed(() =>
 const peerInitial = computed(() => props.peerName.slice(0, 1))
 const { main, thumbs } = useStageTiles(media, () => props.peerName)
 const screenFocused = computed(() => media.stageFocus === 'screen')
-const title = computed(() =>
-  owner.value === 'me'
-    ? `你正在共享：${media.screenSourceLabel || '屏幕'}`
-    : `${props.peerName}正在共享屏幕`,
-)
+const title = computed(() => {
+  if (owner.value === 'me') {
+    const source = (media.screenSourceLabel || '屏幕').trim().replace(/\s*·\s*$/, '') || '屏幕'
+    return `你正在共享：${source}`
+  }
+  return `${props.peerName}正在共享屏幕`
+})
 const screenLabel = computed(() => (owner.value === 'me' ? '我的屏幕' : `${props.peerName}的屏幕`))
 const zoomed = computed(() => screenFocused.value && media.stageZoom > 100)
 const pointerInteractive = computed(() => screenFocused.value && owner.value === 'peer' && media.pointerEnabled)
@@ -619,7 +621,12 @@ onBeforeUnmount(() => {
       @mousemove="wakeChrome"
       @keydown="wakeChrome"
     >
-      <header class="dm-stage-bar" @focusin="onChromeFocusIn" @focusout="onChromeFocusOut">
+      <header
+        class="dm-stage-bar"
+        :class="{ 'is-owner-me': owner === 'me' }"
+        @focusin="onChromeFocusIn"
+        @focusout="onChromeFocusOut"
+      >
         <div class="dm-stage-title">
           <span class="dm-live-dot" :class="owner === 'me' ? 'is-screen' : 'is-peer'" aria-hidden="true" />
           <span class="dm-stage-badge" :title="title">{{ title }}</span>
@@ -651,13 +658,14 @@ onBeforeUnmount(() => {
           <button
             v-if="screenFocused && owner === 'me'"
             type="button"
-            class="dm-ctl on-dark"
-            :class="{ 'is-active': media.allowRemotePointer }"
+            class="dm-ctl on-dark dm-perm-toggle"
+            :class="{ 'is-enabled': media.allowRemotePointer }"
             :aria-pressed="media.allowRemotePointer"
             title="允许对方在共享画面上使用激光笔与白板批注"
             data-testid="dm-allow-pointer-toggle"
             @click="media.toggleAllowRemotePointer()"
           >
+            <span class="dm-perm-dot" aria-hidden="true" />
             <i :class="media.allowRemotePointer ? 'ri-focus-3-line' : 'ri-forbid-2-line'" aria-hidden="true" />
             <span class="dm-tool-label">允许对方标注</span>
           </button>
@@ -1096,7 +1104,7 @@ onBeforeUnmount(() => {
 
 .dm-stage-badge {
   flex: 0 1 auto;
-  max-width: clamp(140px, 24cqi, 220px);
+  max-width: clamp(180px, 38cqi, 360px);
   overflow: hidden;
   min-width: 0;
   color: var(--wao-dm-stage-text);
@@ -1104,6 +1112,31 @@ onBeforeUnmount(() => {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.dm-stage-bar.is-owner-me .dm-stage-badge {
+  max-width: clamp(220px, 52cqi, 460px);
+}
+
+.dm-ui button.dm-ctl.on-dark.dm-perm-toggle.is-enabled[type='button'],
+.dm-ui button.dm-ctl.on-dark.dm-perm-toggle.is-enabled[type='button']:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--wao-primary) 64%, var(--wao-dm-stage-control-line));
+  background: color-mix(in srgb, var(--wao-primary) 22%, transparent);
+  color: var(--wao-dm-stage-text);
+}
+
+.dm-perm-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--wao-dm-stage-text-2);
+  opacity: 0.55;
+}
+
+.dm-perm-toggle.is-enabled .dm-perm-dot {
+  background: var(--wao-dm-live-camera);
+  opacity: 1;
 }
 
 .dm-stage-title :deep(.dm-link:not(.is-nat-failed):not(.is-failed):not(.is-disconnected)) {

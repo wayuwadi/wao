@@ -6857,6 +6857,7 @@ onBeforeUnmount(() => {
 }
 .image-lightbox img { transform-origin: center; }
 .md-body :deep(.ProseMirror a.wao-wikilink-pill),
+.md-body :deep(.tiptap a.wao-wikilink-pill),
 .md-body :deep(a.wao-wikilink-pill) {
   display: inline-flex;
   align-items: center;
@@ -6871,15 +6872,41 @@ onBeforeUnmount(() => {
   font-weight: 500;
   line-height: 1.45;
   text-decoration: none;
+  text-decoration-line: none;
   vertical-align: baseline;
   cursor: pointer;
 }
 .md-body :deep(.ProseMirror a.wao-wikilink-pill:hover),
+.md-body :deep(.tiptap a.wao-wikilink-pill:hover),
 .md-body :deep(a.wao-wikilink-pill:hover) {
   background: var(--wao-primary-soft-2);
   text-decoration: none;
+  text-decoration-line: none;
 }
-.md-body :deep(a.wao-wikilink-pill[data-wao-link-type='doc']::before) { content: '📄'; }
-.md-body :deep(a.wao-wikilink-pill[data-wao-link-type='note']::before) { content: '📝'; }
-.md-body :deep(a.wao-wikilink-pill[data-wao-link-type='task']::before) { content: '☑️'; }
+.md-body :deep(a.wao-wikilink-pill[data-wao-link-type]::before) {
+  content: '';
+  display: inline-block;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+.md-body :deep(a.wao-wikilink-pill[data-wao-link-type='doc']::before) {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 2.5h5.5L12.5 5.5v8a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z'/%3E%3Cpath d='M9.5 2.5v3h3'/%3E%3Cpath d='M5.5 8.5h5M5.5 11h3.5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 2.5h5.5L12.5 5.5v8a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z'/%3E%3Cpath d='M9.5 2.5v3h3'/%3E%3Cpath d='M5.5 8.5h5M5.5 11h3.5'/%3E%3C/svg%3E");
+}
+.md-body :deep(a.wao-wikilink-pill[data-wao-link-type='note']::before) {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='2.5' width='11' height='11' rx='2'/%3E%3Cpath d='M5.5 6h5M5.5 8.5h5M5.5 11h3'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='2.5' width='11' height='11' rx='2'/%3E%3Cpath d='M5.5 6h5M5.5 8.5h5M5.5 11h3'/%3E%3C/svg%3E");
+}
+.md-body :deep(a.wao-wikilink-pill[data-wao-link-type='task']::before) {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='2.5' width='11' height='11' rx='2.5'/%3E%3Cpath d='M5.3 8.2l1.9 1.9 3.5-3.7'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='2.5' width='11' height='11' rx='2.5'/%3E%3Cpath d='M5.3 8.2l1.9 1.9 3.5-3.7'/%3E%3C/svg%3E");
+}
 </style>

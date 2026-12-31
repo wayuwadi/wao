@@ -179,6 +179,115 @@ export function formatAutoEvolveStatusLabel(status: AutoEvolveStatus | string): 
   }
 }
 
+export interface AutoEvolveSummarySegment {
+  text: string
+  bold?: boolean
+  code?: boolean
+}
+
+export interface AutoEvolveSummaryBlock {
+  type: 'heading' | 'bullet' | 'paragraph'
+  segments: AutoEvolveSummarySegment[]
+}
+
+const RAW_ENUM_TOKEN_RE =
+  /\b(COMPLETED|RUNNING|STOPPING|STOPPED|FAILED|MANUAL_STOP|DEADLINE_REACHED|MAX_ROUNDS_REACHED|QUOTA_FLOOR_REACHED|ORCA_OFFLINE)\b/g
+
+function translateAutoEvolveRawEnum(token: string): string {
+  switch (token) {
+    case 'COMPLETED':
+    case 'RUNNING':
+    case 'STOPPING':
+    case 'STOPPED':
+    case 'FAILED':
+      return formatAutoEvolveStatusLabel(token)
+    case 'MANUAL_STOP':
+    case 'DEADLINE_REACHED':
+    case 'MAX_ROUNDS_REACHED':
+    case 'QUOTA_FLOOR_REACHED':
+    case 'ORCA_OFFLINE':
+      return formatAutoEvolveStopReason(token)
+    default:
+      return token
+  }
+}
+
+export function normalizeAutoEvolveSummaryText(raw: string): string {
+  let out = raw.replace(RAW_ENUM_TOKEN_RE, (m) => translateAutoEvolveRawEnum(m))
+  out = out.replace(
+    /((?:范围|进化范围|scope)\*{0,2}\s*[:：]\s*\*{0,2})(all|pc|ios|polish)\b/gi,
+    (_m, prefix: string, scopeVal: string) => `${prefix}${formatAutoEvolveScope(scopeVal.toLowerCase())}`,
+  )
+  out = out.replace(
+    /([（(]\s*)(all|pc|ios|polish)(\s*[）)])/gi,
+    (_m, open: string, scopeVal: string, close: string) =>
+      `${open}${formatAutoEvolveScope(scopeVal.toLowerCase())}${close}`,
+  )
+  out = out.replace(
+    /(·\s*)(all|pc|ios|polish)(?=\s*(?:·|$|[，。,；;]))/gi,
+    (_m, sep: string, scopeVal: string) => `${sep}${formatAutoEvolveScope(scopeVal.toLowerCase())}`,
+  )
+  return out
+}
+
+function parseInlineSummarySegments(line: string): AutoEvolveSummarySegment[] {
+  const normalized = normalizeAutoEvolveSummaryText(line)
+  const segments: AutoEvolveSummarySegment[] = []
+  const tokenRe = /\*\*([^*]+)\*\*|`([^`]+)`/g
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = tokenRe.exec(normalized)) !== null) {
+    if (match.index > lastIndex) {
+      const plain = normalized.slice(lastIndex, match.index).replace(/\*\*/g, '')
+      if (plain) segments.push({ text: plain })
+    }
+    if (match[1] !== undefined) {
+      segments.push({ text: match[1], bold: true })
+    } else if (match[2] !== undefined) {
+      segments.push({ text: match[2], code: true })
+    }
+    lastIndex = match.index + match[0].length
+  }
+  if (lastIndex < normalized.length) {
+    const rest = normalized.slice(lastIndex).replace(/\*\*/g, '')
+    if (rest) segments.push({ text: rest })
+  }
+  if (!segments.length && normalized.trim()) {
+    segments.push({ text: normalized.replace(/\*\*/g, '') })
+  }
+  return segments
+}
+
+export function parseAutoEvolveSummaryMarkdown(markdown: string | null | undefined): AutoEvolveSummaryBlock[] {
+  if (!markdown) return []
+  const blocks: AutoEvolveSummaryBlock[] = []
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    const headingMatch = trimmed.match(/^#{1,6}\s*(.+)$/)
+    if (headingMatch?.[1]) {
+      blocks.push({
+        type: 'heading',
+        segments: parseInlineSummarySegments(headingMatch[1].trim()),
+      })
+      continue
+    }
+    const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/)
+    if (bulletMatch?.[1]) {
+      blocks.push({
+        type: 'bullet',
+        segments: parseInlineSummarySegments(bulletMatch[1].trim()),
+      })
+      continue
+    }
+    blocks.push({
+      type: 'paragraph',
+      segments: parseInlineSummarySegments(trimmed),
+    })
+  }
+  return blocks
+}
+
 export function formatRunArchiveMarkdown(run: AutoEvolveRun): string {
   const lines: string[] = []
   const startDate = parseAutoEvolveTime(run.startedAt)

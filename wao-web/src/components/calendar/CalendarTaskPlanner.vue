@@ -42,6 +42,10 @@ function isTodayOrOverdue(task: Task): boolean {
   return Boolean(task.due && /^\d{4}-\d{2}-\d{2}$/.test(task.due) && task.due <= todayRef.value)
 }
 
+function isTimeboxed(task: Task): boolean {
+  return Boolean(task.startAt && task.endAt)
+}
+
 const todayOverdueCount = computed(() => props.tasks.filter(isTodayOrOverdue).length)
 const userSelectedScope = ref(false)
 const query = ref('')
@@ -189,7 +193,7 @@ async function scheduleIntoFreeSlot(task: Task) {
     excludeTaskId: task.id,
   })
   if (!slot || !slot.startAt || !slot.endAt) {
-    quickError.value = '当日 09:00–21:00 暂无可用空闲时段，可点“安排”手动设置。'
+    quickError.value = '当日 09:00–21:00 暂无可用空闲时段，可点“自选时间”手动设置。'
     return
   }
   const previous = scheduleSnapshot(task)
@@ -201,7 +205,7 @@ async function scheduleIntoFreeSlot(task: Task) {
     const saved = await props.save(task.id, slot, task.editVersion, previous)
     if (props.identity !== identity || identityEpoch !== epoch) return
     if (!saved) {
-      quickError.value = '排入空闲未保存，请重试或点“安排”手动设置。'
+      quickError.value = '排入空闲未保存，请重试或点“自选时间”手动设置。'
       return
     }
     const rangeLabel = `${slot.startAt.slice(11, 16)}–${slot.endAt.slice(11, 16)}`
@@ -320,14 +324,16 @@ defineExpose({ editTask, selectScope })
           <button
             type="button"
             class="quick-slot-btn"
+            :class="{ 'is-scheduled': isTimeboxed(task) }"
             :disabled="busy"
-            :aria-label="`将 ${task.title} 排入当日空闲时间块`"
+            :aria-label="isTimeboxed(task) ? `将 ${task.title} 重新排入当日空闲时间块` : `将 ${task.title} 排入当日空闲时间块`"
             @click="scheduleIntoFreeSlot(task)"
           >
-            <i class="ri-time-line" aria-hidden="true" />
-            <span>{{ quickBusyId === task.id ? '排入中…' : '排入空闲' }}</span>
+            <span v-if="isTimeboxed(task)" class="scheduled-dot" aria-hidden="true" />
+            <i v-else class="ri-time-line" aria-hidden="true" />
+            <span>{{ quickBusyId === task.id ? '排入中…' : (isTimeboxed(task) ? '重排空闲' : '排入空闲') }}</span>
           </button>
-          <WaoButton :disabled="busy" @click="editTask(task.id)">安排</WaoButton>
+          <WaoButton :disabled="busy" @click="editTask(task.id)">自选时间</WaoButton>
         </div>
       </article>
       <WaoButton v-if="visible.length<candidates.length" @click="count+=50">继续显示 {{ Math.min(50,candidates.length-visible.length) }} 项</WaoButton>
@@ -359,6 +365,9 @@ label { display:grid; min-width:0; gap:4px; font-size:var(--wao-font-help); } in
 .planner-task-actions { display:flex; align-items:center; justify-content:flex-end; gap:var(--wao-space-1); margin-top:6px; }
 .quick-slot-btn { display:inline-flex; align-items:center; gap:4px; padding:4px 10px; border:1px solid var(--wao-primary-line); border-radius:var(--wao-radius-control); background:var(--wao-primary-soft); color:var(--wao-primary-text); font:500 var(--wao-font-caption)/1.4 var(--wao-font); cursor:pointer; white-space:nowrap; }
 .quick-slot-btn:hover:not(:disabled) { background:var(--wao-primary-soft-2); }
+.quick-slot-btn.is-scheduled { border-color:var(--wao-line-control); background:var(--wao-bg-card); color:var(--wao-text-2); }
+.quick-slot-btn.is-scheduled:hover:not(:disabled) { border-color:var(--wao-primary-line); background:var(--wao-bg-hover); color:var(--wao-primary-text); }
+.scheduled-dot { width:6px; height:6px; border-radius:50%; background:var(--wao-success); flex:none; }
 .quick-slot-btn:disabled { opacity:0.6; cursor:not-allowed; }
 .task-title { display:block; flex:1; min-width:0; padding:0; text-align:left; background:transparent; border:0; color:var(--wao-text); font:inherit; overflow-wrap:anywhere; cursor:pointer; } [role=alert] { color:var(--wao-danger-strong); }
 button:focus-visible,input:focus-visible,select:focus-visible { outline:2px solid var(--wao-primary); outline-offset:2px; }

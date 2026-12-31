@@ -46,6 +46,10 @@ a:hover {
   color: var(--wao-primary-text);
   text-decoration: underline;
 }
+a.wao-wikilink-pill,
+a.wao-wikilink-pill:hover {
+  text-decoration: none;
+}
 
 ::selection {
   background: var(--wao-primary-soft);

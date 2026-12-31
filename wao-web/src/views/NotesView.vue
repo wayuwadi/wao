@@ -821,6 +821,16 @@ const readingNote = computed(() => readerNotes.value.find(note => note.id === re
 const noteKbIds = computed(() => new Set(data.kbs.filter(kb => kb.notes).map(kb => kb.id)))
 const allLoadedDocs = computed(() => Object.values(data.docs))
 const readerBacklinksOpen = ref(true)
+const collapsedCardBacklinks = ref<Record<string, boolean>>({})
+function isCardBacklinksOpen(noteId: string): boolean {
+  return !collapsedCardBacklinks.value[noteId]
+}
+function toggleCardBacklinks(noteId: string) {
+  collapsedCardBacklinks.value = {
+    ...collapsedCardBacklinks.value,
+    [noteId]: !collapsedCardBacklinks.value[noteId],
+  }
+}
 function backlinksForNote(note: Doc): WikiBacklinkItem[] {
   return collectWikiBacklinks('note', note.id, allLoadedDocs.value, note.backlinks ?? [], {
     noteKbIds: noteKbIds.value,
@@ -1774,19 +1784,30 @@ onMounted(() => { void loadPins(); void loadTagColors() })
           <div class="note-card-footer">
             <button v-if="focusSummaries.get(note.id) && !expandedIds.includes(note.id) && !editingIds.includes(note.id)" type="button" class="note-card-text-action" @click.stop="expandedIds.push(note.id)">查看完整记录</button><p v-if="!editingIds.includes(note.id) && (noteDrafts[note.id] || progressVisible(note.id))" :title="workflowMessage(note.id)" class="workflow-status compact-workflow" role="status"><template v-if="noteDrafts[note.id]">草稿已保护 · 有修改待保存</template><button v-else type="button" @click.stop="selectCompanion(note.id)">{{ workflowMessage(note.id) || (serverFailed(note.id) ? '整理未完成 · 查看并重试' : '整理中 · 查看进度') }}</button></p><div v-if="displayedTags(note).length" class="card-tags"><button v-for="tag in displayedTags(note)" :key="tag" :aria-pressed="selectedTag === tag" @click.stop="toggleTagFilter(tag)"><TaskLabelChip :tag="tag" /></button></div><div v-if="isNotePreviewExpandable(note.id)" class="note-read-guide"><button class="note-read-action" type="button" :aria-expanded="isNotePreviewExpanded(note.id)" @click.stop="toggleNotePreview(note.id)"><i :class="isNotePreviewExpanded(note.id) ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true"></i>{{ isNotePreviewExpanded(note.id) ? '收起全文' : '展开全文' }}</button></div></div>
           <section v-if="backlinksForNote(note).length" class="note-card-backlinks" aria-label="反向链接">
-            <div class="note-bl-heading"><i class="ri-arrow-go-back-line" aria-hidden="true" /><span>反向链接 · 被 {{ backlinksForNote(note).length }} 处引用</span></div>
             <button
-              v-for="bl in backlinksForNote(note)"
-              :key="bl.sourceId"
               type="button"
-              class="note-bl-item"
-              @click.stop="openNoteBacklink(bl)"
+              class="reader-bl-toggle"
+              :aria-expanded="isCardBacklinksOpen(note.id)"
+              @click.stop="toggleCardBacklinks(note.id)"
             >
-              <i :class="bl.sourceType === 'note' ? 'ri-sticky-note-line' : 'ri-file-text-line'" aria-hidden="true" />
-              <span class="note-bl-title">{{ bl.title }}</span>
-              <span v-if="bl.snippet" class="note-bl-snippet">{{ bl.snippet }}</span>
-              <i class="ri-arrow-right-s-line note-bl-arrow" aria-hidden="true" />
+              <span class="note-bl-heading"><i class="ri-arrow-go-back-line" aria-hidden="true" /><span>反向链接 · 被 {{ backlinksForNote(note).length }} 处引用</span></span>
+              <i :class="isCardBacklinksOpen(note.id) ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" class="note-bl-chev" aria-hidden="true" />
             </button>
+            <div v-if="isCardBacklinksOpen(note.id)" class="reader-bl-list">
+              <button
+                v-for="bl in backlinksForNote(note)"
+                :key="bl.sourceId"
+                type="button"
+                class="note-bl-item"
+                @click.stop="openNoteBacklink(bl)"
+              >
+                <i :class="bl.sourceType === 'note' ? 'ri-sticky-note-line' : 'ri-file-text-line'" aria-hidden="true" />
+                <span class="note-bl-title">{{ bl.title }}</span>
+                <span v-if="bl.snippet" class="note-bl-sep" aria-hidden="true">·</span>
+                <span v-if="bl.snippet" class="note-bl-snippet">{{ bl.snippet }}</span>
+                <i class="ri-arrow-right-s-line note-bl-arrow" aria-hidden="true" />
+              </button>
+            </div>
           </section>
           </template>
           <Teleport to="body"><div v-if="confirmingDeleteId === note.id && !reading" :ref="setDeleteConfirmation" :id="`note-delete-confirm-${note.id}`" class="card-delete-confirm" :data-delete-note-id="note.id" :style="deleteConfirmationStyle" role="dialog" :aria-label="`确认删除小记：${note.title}`">
@@ -1864,7 +1885,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
                   @click="readerBacklinksOpen = !readerBacklinksOpen"
                 >
                   <span class="note-bl-heading"><i class="ri-arrow-go-back-line" aria-hidden="true" /><span>反向链接 · 被 {{ readingBacklinks.length }} 处引用</span></span>
-                  <i :class="readerBacklinksOpen ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" />
+                  <i :class="readerBacklinksOpen ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" class="note-bl-chev" aria-hidden="true" />
                 </button>
                 <div v-if="readerBacklinksOpen" class="reader-bl-list">
                   <button
@@ -1876,6 +1897,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
                   >
                     <i :class="bl.sourceType === 'note' ? 'ri-sticky-note-line' : 'ri-file-text-line'" aria-hidden="true" />
                     <span class="note-bl-title">{{ bl.title }}</span>
+                    <span v-if="bl.snippet" class="note-bl-sep" aria-hidden="true">·</span>
                     <span v-if="bl.snippet" class="note-bl-snippet">{{ bl.snippet }}</span>
                     <i class="ri-arrow-right-s-line note-bl-arrow" aria-hidden="true" />
                   </button>
@@ -2528,6 +2550,15 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
   white-space: nowrap;
   font-weight: 500;
   color: var(--wao-primary-text);
+}
+.note-bl-sep {
+  flex: none;
+  color: var(--wao-text-3);
+}
+.note-bl-chev {
+  flex: none;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
 }
 .note-bl-snippet {
   flex: 1;
