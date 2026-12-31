@@ -169,7 +169,9 @@ describe('聊天消息单条与多选软删除（Item 117）', () => {
       { roomId: 'grp-1', memberId: 'peer', name: '娃哥', joinedSeq: 0, readSeq: 3 },
     ])
 
-    // 悬浮工具栏不含删除按钮
+    // 悬停消息后悬浮工具栏仍不含删除按钮
+    await wrapper!.get('article[data-seq="1"]').trigger('pointerenter')
+    await flushPromises()
     expect(wrapper!.find('.im-hover-tools [aria-label="删除"]').exists()).toBe(false)
     expect(wrapper!.find('.im-hover-tools .ri-delete-bin-line').exists()).toBe(false)
 
@@ -407,6 +409,8 @@ describe('聊天消息单条与多选软删除（Item 117）', () => {
     await flushPromises()
     expect(wrapper!.find('.im-inline-editor').exists()).toBe(true)
 
+    await wrapper!.get('article[data-seq="2"]').trigger('pointerenter')
+    await flushPromises()
     await wrapper!.get('article[data-seq="2"] .im-quick-reply').trigger('click')
     await flushPromises()
     expect(wrapper!.get('.im-quote-compose .im-quote-excerpt').text()).toBe('带图被引用消息')
@@ -492,9 +496,10 @@ describe('聊天消息单条与多选软删除（Item 117）', () => {
       return new DOMRect()
     })
 
-    // 用户滚到历史位置：seq=10 位于视口顶部（scrollTop = 9 * 60 = 540）
+    // 用户滚到历史位置：seq=10 位于视口顶部（scrollTop = 9 * 60 = 540），等待 150ms 防抖落盘
     scrollTop = 9 * rowHeight
     await wrapper!.get('[role="log"]').trigger('scroll')
+    await new Promise((resolve) => setTimeout(resolve, 180))
     expect(store.getRoomViewport(room)).toMatchObject({ mode: 'anchor', seq: 10 })
 
     // 删除 seq=8, 9, 10（包含当前视口记忆锚点 10），首个未删可见消息为 seq=11（原在 offsetTop = +60px）

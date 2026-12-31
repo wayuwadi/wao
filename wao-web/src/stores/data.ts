@@ -668,6 +668,8 @@ export const useDataStore = defineStore('data', () => {
   let syncTimer: ReturnType<typeof setTimeout> | null = null
   let syncing = false
   let syncRequested = false
+  let syncWindowBlurred = false
+  const SYNC_BLUR_DELAY_MS = 120_000
   let closeTaskStream: (() => void) | undefined
   let unchangedSyncRounds = 0
   let lastServerSyncFingerprint = ''
@@ -675,22 +677,23 @@ export const useDataStore = defineStore('data', () => {
   function serverSyncFingerprint(projectList: Project[], taskList: Task[]) {
     // This fingerprint controls polling cadence only. Always merge the actual response.
     return JSON.stringify([projectList, taskList.map(task => task.editVersion
-      ? [task.id, task.editVersion, task.subtaskVersion, task.updatedAt, task.status]
+      ? [task.id, task.editVersion, task.subtaskVersion, task.updatedAt, task.status, task.title, task.project, task.pr, task.due, task.owner]
       : task)])
   }
 
   function scheduleSync() {
     if (syncTimer || !apiLive.value || !useSessionStore().userId) return
+    const delay = syncWindowBlurred ? SYNC_BLUR_DELAY_MS : nextServerSyncDelay(unchangedSyncRounds)
     syncTimer = setTimeout(() => {
       syncTimer = null
       void syncFromServer()
-    }, nextServerSyncDelay(unchangedSyncRounds))
+    }, delay)
   }
 
   async function syncFromServer() {
     if (!apiLive.value || !useSessionStore().userId) return
     if (syncing) { syncRequested = true; return }
-    if (document.hidden) {
+    if (document.hidden || syncWindowBlurred) {
       scheduleSync()
       return
     }
@@ -698,16 +701,23 @@ export const useDataStore = defineStore('data', () => {
     const requestIdentity = `${useSessionStore().account?.accountId}:${useSessionStore().userId}`
     const requestedAt = Date.now()
     try {
-      const labels = useTaskLabelsStore()
-      // 标签独立保存，不在任务快照中；复用同一可见性/焦点同步周期。
-      if (labels.ready || labels.loading) void labels.load()
       const [p, t] = await Promise.all([fetchProjects(), fetchTasks()])
       if (requestIdentity !== `${useSessionStore().account?.accountId}:${useSessionStore().userId}`) return
       const fingerprint = serverSyncFingerprint(p, t)
-      unchangedSyncRounds = fingerprint === lastServerSyncFingerprint
-        ? unchangedSyncRounds + 1
-        : 0
+      const sameFingerprint = fingerprint === lastServerSyncFingerprint
+      unchangedSyncRounds = sameFingerprint ? unchangedSyncRounds + 1 : 0
       lastServerSyncFingerprint = fingerprint
+      const skipUnchangedLabels =
+        unchangedSyncRounds > 0 &&
+        Array.isArray(p) &&
+        Array.isArray(t) &&
+        p.length === projects.value.length &&
+        t.length === tasks.value.length
+      if (!skipUnchangedLabels) {
+        const labels = useTaskLabelsStore()
+        // 标签独立保存，不在任务快照中；仅在变更或首轮/聚焦同步时刷新。
+        if (labels.ready || labels.loading) void labels.load()
+      }
       if (Array.isArray(p)) mergeList(projects.value, p)
       if (Array.isArray(t)) {
         const protectedIds = taskProtectedIds(requestedAt)
@@ -730,11 +740,25 @@ export const useDataStore = defineStore('data', () => {
   }
 
   function syncImmediately() {
-    if (document.hidden) return
+    if (document.hidden || syncWindowBlurred) return
     unchangedSyncRounds = 0
     if (syncTimer) clearTimeout(syncTimer)
     syncTimer = null
     void syncFromServer()
+  }
+
+  function onSyncWindowBlur() {
+    syncWindowBlurred = true
+    if (syncTimer) {
+      clearTimeout(syncTimer)
+      syncTimer = null
+      scheduleSync()
+    }
+  }
+
+  function onSyncWindowFocus() {
+    syncWindowBlurred = false
+    if (!document.hidden) syncImmediately()
   }
 
   /** 按 SSE 附带的 taskId 执行单任务增量拉取与局部合并，失败或批量变更时平滑回退全量拉取。 */
@@ -835,25 +859,35 @@ export const useDataStore = defineStore('data', () => {
     mergeServerList(local, remote, protectedIds, pendingTaskIds, onProtectedMatch)
   }
 
+  let syncListenersBound = false
   function startSync() {
     closeTaskStream?.()
     closeTaskStream = connectTaskChanges(handleTaskChangeHint)
+    if (!syncListenersBound) {
+      syncListenersBound = true
+      window.addEventListener('focus', onSyncWindowFocus)
+      window.addEventListener('blur', onSyncWindowBlur)
+      document.addEventListener('visibilitychange', syncImmediately)
+    }
     if (syncTimer) return
     scheduleSync()
-    window.addEventListener('focus', syncImmediately)
-    document.addEventListener('visibilitychange', syncImmediately)
   }
 
   watch(() => useSessionStore().account?.accountId, () => {
     closeTaskStream?.(); closeTaskStream = undefined
     if (syncTimer) clearTimeout(syncTimer)
     syncTimer = null
+    for (const key of Object.keys(taskSubBaseVersions)) delete taskSubBaseVersions[key]
   }, { flush: 'sync' })
   onScopeDispose(() => {
     closeTaskStream?.()
     if (syncTimer) clearTimeout(syncTimer)
-    window.removeEventListener('focus', syncImmediately)
-    document.removeEventListener('visibilitychange', syncImmediately)
+    if (syncListenersBound) {
+      syncListenersBound = false
+      window.removeEventListener('focus', onSyncWindowFocus)
+      window.removeEventListener('blur', onSyncWindowBlur)
+      document.removeEventListener('visibilitychange', syncImmediately)
+    }
   })
 
   /**
@@ -2622,6 +2656,7 @@ export const useDataStore = defineStore('data', () => {
    * 或刷新后回放的旧草稿都会让版本落后，以前这种情况只能一直显示「保存失败」，重试也没用。
    */
   const taskSubBases: Record<string, TaskStep[]> = {}
+  const taskSubBaseVersions: Record<string, string> = {}
   /** 连续冲突合并次数；一次保存最多自动合并两轮，避免与另一窗口来回打架。 */
   const taskConflictRetries: Record<string, number> = {}
 
@@ -2629,7 +2664,15 @@ export const useDataStore = defineStore('data', () => {
     for (const task of remote) {
       if (protectedIds.has(task.id)) continue
       const subs = task.subs ?? []
+      if (task.subtaskVersion !== undefined && task.subtaskVersion !== null) {
+        const versionKey = `${task.subtaskVersion}|${task.updatedAt ?? ''}|${subs.length}`
+        if (taskSubBases[task.id] && taskSubBaseVersions[task.id] === versionKey) continue
+        if (!sameJson(taskSubBases[task.id], subs)) taskSubBases[task.id] = copyTaskData(subs)
+        taskSubBaseVersions[task.id] = versionKey
+        continue
+      }
       if (!sameJson(taskSubBases[task.id], subs)) taskSubBases[task.id] = copyTaskData(subs)
+      delete taskSubBaseVersions[task.id]
     }
   }
 

@@ -132,9 +132,8 @@
 .im-inbox,
 .im-drawer {
   gap: 14px;
-  background: var(--glass);
+  background: var(--wao-bg-card);
   padding: var(--wao-space-2);
-  backdrop-filter: blur(20px);
 }
 .im-inbox {
   width: clamp(245px, 23%, 364px);
@@ -161,6 +160,9 @@
   background: var(--wao-bg-card);
   font: inherit;
 }
+.im-compose {
+  contain: style;
+}
 .im-actions button {
   padding: 6px 9px;
   border-radius: var(--wao-radius-control);
@@ -174,6 +176,9 @@
   border-radius: var(--wao-radius-card);
   border: 1px solid transparent;
   margin-bottom: 1px;
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
   transition:
     background 0.18s,
     border-color 0.18s;
@@ -435,6 +440,7 @@
   padding: 26px 20px 16px;
   container: message-stream / inline-size;
   overflow-anchor: none;
+  contain: layout style;
 }
 .im-message {
   position: relative;
@@ -445,6 +451,7 @@
   align-items: start;
   border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
+  contain: layout style;
   transition:
     background-color 0.12s ease,
     border-color 0.12s ease;
@@ -583,7 +590,6 @@
   border-radius: var(--wao-radius-control);
   overflow-wrap: anywhere;
   line-height: 1.65;
-  backdrop-filter: blur(14px);
   transition: background-color 0.55s ease, border-color 0.55s ease;
 }
 .own .im-bubble {
@@ -1502,7 +1508,6 @@
   padding: 0;
   background: transparent;
   border-radius: var(--wao-radius-card);
-  backdrop-filter: none;
 }
 .im-message-located .chat-message-card { outline: 2px solid var(--tone); }
 .im .im-packet:has(.chat-message-card) { max-width: 100%; }
@@ -2503,6 +2508,7 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
 .im-inbox-list {
   display: flex;
   flex-direction: column;
+  contain: layout style;
 }
 .im-groups > :not(.im-drag-spacer),
 .im-inbox-list > :not(.im-drag-spacer) {

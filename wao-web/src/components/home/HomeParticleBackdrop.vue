@@ -17,9 +17,20 @@ let width = 0
 let height = 0
 let visible = true
 let activated = true
+let windowBlurred = false
 let lastTime = 0
 let phase = 0
 let particles: Array<{ latitude: number; longitude: number; sin: number; cos: number }> = []
+
+function releaseCanvas() {
+  const element = canvas.value
+  if (element) {
+    element.width = 0
+    element.height = 0
+  }
+  width = 0
+  height = 0
+}
 
 function stop() {
   cancelAnimationFrame(frame)
@@ -70,7 +81,22 @@ function tick(time: number) {
 function syncMotion() {
   stop()
   if (ready.value && props.active && activated && visible && !document.hidden
-    && !paused.value && !reducedMotion.value) frame = requestAnimationFrame(tick)
+    && !windowBlurred && !paused.value && !reducedMotion.value) {
+    if (!width || !height) resize()
+    frame = requestAnimationFrame(tick)
+  } else {
+    releaseCanvas()
+  }
+}
+
+function onWindowBlur() {
+  windowBlurred = true
+  syncMotion()
+}
+
+function onWindowFocus() {
+  windowBlurred = false
+  syncMotion()
 }
 
 function resize() {
@@ -134,14 +160,19 @@ onMounted(() => {
     intersectionObserver.observe(canvas.value!)
   }
   document.addEventListener('visibilitychange', syncMotion)
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('focus', onWindowFocus)
   syncMotion()
 })
 onBeforeUnmount(() => {
   stop()
+  releaseCanvas()
   resizeObserver?.disconnect()
   intersectionObserver?.disconnect()
   motionQuery?.removeEventListener('change', updateMotionPreference)
   document.removeEventListener('visibilitychange', syncMotion)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('focus', onWindowFocus)
   window.removeEventListener('resize', resize)
 })
 </script>

@@ -179,7 +179,6 @@ onBeforeUnmount(() => {
   line-height: 1.5;
   white-space: nowrap;
   box-shadow: var(--wao-home-bubble-shadow);
-  backdrop-filter: blur(12px);
   pointer-events: none;
 }
 @keyframes twinGentleTap {

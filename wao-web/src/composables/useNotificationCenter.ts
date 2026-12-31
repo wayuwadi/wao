@@ -258,6 +258,7 @@ export function useNotificationCenter(options: { onNavigate?: () => void } = {})
     () => (document.hidden ? 180_000 : 60_000),
     document,
     () => !!window.waoDesktop || hasDesktopToolbar(),
+    () => 180_000,
   )
 
   watch(

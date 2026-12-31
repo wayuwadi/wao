@@ -7,6 +7,6 @@ watch(() => props.src, () => { failed.value = false })
 </script>
 
 <template>
-  <img v-if="src && !failed" :src="src" :alt="alt ?? ''" @error="failed = true" />
+  <img v-if="src && !failed" :src="src" :alt="alt ?? ''" width="35" height="35" loading="lazy" decoding="async" @error="failed = true" />
   <slot v-else />
 </template>

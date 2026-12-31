@@ -412,7 +412,7 @@ const conversationPoll = createVisibilityPoller(
   },
   document,
   () => Boolean(localHost) && !isMobileDevice(),
-  () => 15_000,
+  () => 60_000,
 )
 function otherWindowRead(event: StorageEvent) {
   if (event.key === conversations.receiptKey()) void conversations.refresh()

@@ -487,7 +487,7 @@ const poll = createVisibilityPoller(
   () => (store.error ? 5000 : 15_000),
   document,
   () => false,
-  () => 15_000,
+  () => 60_000,
 )
 function resume() {
   if (router.currentRoute.value.name === 'communication' || detached.value) {
@@ -548,12 +548,16 @@ onMounted(() => {
   poll.start()
   window.addEventListener('online', resume)
 })
+watch(() => current.value?.id, (roomId) => {
+  store.pruneChatImagesExcept(roomId)
+})
 onBeforeUnmount(() => {
   window.removeEventListener('wao-open-room',nativeOpen)
   window.removeEventListener('wao-chat-jump-latest', handleShortcutJumpLatest)
   stopRepeatOpen()
   generation++
   poll.stop()
+  store.pruneChatImagesExcept()
   window.removeEventListener('online', resume)
 })
 </script>

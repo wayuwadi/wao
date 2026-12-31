@@ -292,6 +292,13 @@ describe('RoomThread 悬浮快捷栏集成：动态前 3、跟随鼠标与防追
     const recalledRow = wrapper.get('article[data-seq="3"]')
     const nonEditableOwnRow = wrapper.get('article[data-seq="4"]')
 
+    // 默认未悬停状态下懒卸载不产生海量 DOM/合成层
+    expect(wrapper.find('.im-hover-tools').exists()).toBe(false)
+
+    // 悬停他人消息后再断言权限与操作
+    await otherRow.trigger('pointerenter')
+    await flushPromises()
+
     // 1. 转发图标在所有消息行均已彻底删除
     expect(wrapper.find('.im-hover-tools button[aria-label="转发文字"]').exists()).toBe(false)
     expect(wrapper.find('.im-hover-tools .ri-share-forward-line').exists()).toBe(false)
@@ -301,15 +308,6 @@ describe('RoomThread 悬浮快捷栏集成：动态前 3、跟随鼠标与防追
     expect(otherRow.find('.im-hover-tools button[aria-label="转小记"]').exists()).toBe(true)
     expect(otherRow.find('.im-hover-tools button[aria-label="转到 Orca"]').exists()).toBe(true)
     expect(otherRow.find('.im-hover-tools button[aria-label="编辑消息"]').exists()).toBe(false)
-
-    // 3. 本人可编辑消息：显示转小记 / 转到 Orca / 编辑消息
-    expect(ownRow.find('.im-hover-tools button[aria-label="转小记"]').exists()).toBe(true)
-    expect(ownRow.find('.im-hover-tools button[aria-label="转到 Orca"]').exists()).toBe(true)
-    expect(ownRow.find('.im-hover-tools button[aria-label="编辑消息"]').exists()).toBe(true)
-
-    // 4. 已撤回消息无悬浮快捷栏；本人不可编辑的 taskCommentMention 消息隐藏编辑按钮
-    expect(recalledRow.find('.im-hover-tools').exists()).toBe(false)
-    expect(nonEditableOwnRow.find('.im-hover-tools button[aria-label="编辑消息"]').exists()).toBe(false)
 
     // 5. 点击「转小记」复用既有 toNote 处理器
     await otherRow.get('.im-hover-tools button[aria-label="转小记"]').trigger('click')
@@ -323,10 +321,25 @@ describe('RoomThread 悬浮快捷栏集成：动态前 3、跟随鼠标与防追
     ;(wrapper.vm as unknown as { orcaPayload?: unknown }).orcaPayload = undefined
     await flushPromises()
 
+    // 3. 本人可编辑消息：悬停后显示转小记 / 转到 Orca / 编辑消息
+    await ownRow.trigger('pointerenter')
+    await flushPromises()
+    expect(ownRow.find('.im-hover-tools button[aria-label="转小记"]').exists()).toBe(true)
+    expect(ownRow.find('.im-hover-tools button[aria-label="转到 Orca"]').exists()).toBe(true)
+    expect(ownRow.find('.im-hover-tools button[aria-label="编辑消息"]').exists()).toBe(true)
+
     // 7. 点击「编辑消息」复用既有 beginMessageEdit 处理器，进入行内编辑态
     await ownRow.get('.im-hover-tools button[aria-label="编辑消息"]').trigger('click')
     await flushPromises()
     expect(ownRow.classes()).toContain('im-message-editing')
+
+    // 4. 已撤回消息无悬浮快捷栏；本人不可编辑的 taskCommentMention 消息隐藏编辑按钮
+    await recalledRow.trigger('pointerenter')
+    await flushPromises()
+    expect(recalledRow.find('.im-hover-tools').exists()).toBe(false)
+    await nonEditableOwnRow.trigger('pointerenter')
+    await flushPromises()
+    expect(nonEditableOwnRow.find('.im-hover-tools button[aria-label="编辑消息"]').exists()).toBe(false)
   })
 
   it('从快捷栏和完整表情面板双入口点选反应均动态更新前 3 排序', async () => {
@@ -335,6 +348,8 @@ describe('RoomThread 悬浮快捷栏集成：动态前 3、跟随鼠标与防追
 
     const row1 = wrapper.get('article[data-seq="1"]')
     const row2 = wrapper.get('article[data-seq="2"]')
+    await row1.trigger('pointerenter')
+    await flushPromises()
     expect(row1.findAll('.im-hover-tools .im-ht-emoji').map((b) => b.attributes('aria-label'))).toEqual([
       'OK',
       '点赞',
@@ -356,11 +371,15 @@ describe('RoomThread 悬浮快捷栏集成：动态前 3、跟随鼠标与防追
     document.body.querySelector<HTMLButtonElement>('.im-reaction-palette button[aria-label="爱心"]')!.click()
     await flushPromises()
 
+    await row2.trigger('pointerenter')
+    await flushPromises()
     await row2.get('.im-hover-tools button[aria-label="更多表情"]').trigger('click')
     await flushPromises()
     document.body.querySelector<HTMLButtonElement>('.im-reaction-palette button[aria-label="爱心"]')!.click()
     await flushPromises()
 
+    await row1.trigger('pointerenter')
+    await flushPromises()
     expect(row1.findAll('.im-hover-tools .im-ht-emoji').map((b) => b.attributes('aria-label'))).toEqual([
       '爱心',
       '在看',
@@ -369,58 +388,72 @@ describe('RoomThread 悬浮快捷栏集成：动态前 3、跟随鼠标与防追
   })
 
   it('悬浮条横向跟随鼠标 X 并夹紧边界；移入快捷栏或打开子菜单锁定不追逐，换行后重置锚点', async () => {
-    wrapper = await mountThread()
-    const row1 = wrapper.get('article[data-seq="1"]')
-    const row2 = wrapper.get('article[data-seq="2"]')
-    const tools1 = row1.get('.im-hover-tools')
-    const tools2 = row2.get('.im-hover-tools')
-
-    vi.spyOn(row1.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 120, 800, 64))
-    vi.spyOn(row2.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 200, 800, 64))
-    vi.spyOn(tools1.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 280, 32))
-    vi.spyOn(tools2.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 308, 32))
-
-    const dispatchPointer = async (el: Element, type: string, clientX: number) => {
-      el.dispatchEvent(new MouseEvent(type, { bubbles: type === 'pointermove', clientX }))
-      await flushPromises()
+    const origRaf = globalThis.requestAnimationFrame
+    const origCaf = globalThis.cancelAnimationFrame
+    globalThis.requestAnimationFrame = (cb) => {
+      cb(performance.now())
+      return 1
     }
+    globalThis.cancelAnimationFrame = () => {}
+    try {
+      wrapper = await mountThread()
+      const row1 = wrapper.get('article[data-seq="1"]')
+      const row2 = wrapper.get('article[data-seq="2"]')
 
-    // 1. 悬停消息 1 左侧 -> 夹紧到左 padding 8px
-    await dispatchPointer(row1.element, 'pointerenter', 120)
-    expect((tools1.element as HTMLElement).style.left).toBe('8px')
+      vi.spyOn(row1.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 120, 800, 64))
+      vi.spyOn(row2.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 200, 800, 64))
 
-    // 2. 在消息行中部横向移动 -> 居中跟随到 500 - 100 - 140 = 260px
-    await dispatchPointer(row1.element, 'pointermove', 500)
-    expect((tools1.element as HTMLElement).style.left).toBe('260px')
+      const dispatchPointer = async (el: Element, type: string, clientX: number) => {
+        el.dispatchEvent(new MouseEvent(type, { bubbles: type === 'pointermove', clientX }))
+        await flushPromises()
+      }
 
-    // 3. 在消息行右侧横向移动 -> 夹紧到 800 - 280 - 8 = 512px
-    await dispatchPointer(row1.element, 'pointermove', 890)
-    expect((tools1.element as HTMLElement).style.left).toBe('512px')
+      // 1. 悬停消息 1 懒挂载后注入宽度并再次 enter
+      await dispatchPointer(row1.element, 'pointerenter', 120)
+      const tools1 = () => row1.get('.im-hover-tools')
+      vi.spyOn(tools1().element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 280, 32))
+      await dispatchPointer(row1.element, 'pointerenter', 120)
+      expect((tools1().element as HTMLElement).style.left).toBe('8px')
 
-    // 4. 先移到中部 260px，再移入快捷栏内部触发防追逐锁定
-    await dispatchPointer(row1.element, 'pointermove', 500)
-    expect((tools1.element as HTMLElement).style.left).toBe('260px')
-    await dispatchPointer(tools1.element, 'pointerenter', 500)
-    // 在快捷栏和行上继续横向移动，left 必须严格锁死在 260px 不乱跑
-    await dispatchPointer(row1.element, 'pointermove', 780)
-    await dispatchPointer(row1.element, 'pointermove', 140)
-    expect((tools1.element as HTMLElement).style.left).toBe('260px')
+      // 2. 在消息行中部横向移动 -> 居中跟随到 500 - 100 - 140 = 260px
+      await dispatchPointer(row1.element, 'pointermove', 500)
+      expect((tools1().element as HTMLElement).style.left).toBe('260px')
 
-    // 5. 打开 ☺ 表情面板后即使鼠标移出消息行进入弹层，横向锚点也保持锁定不回跳
-    await row1.get('.im-hover-tools button[aria-label="更多表情"]').trigger('click')
-    await flushPromises()
-    await dispatchPointer(row1.element, 'pointerleave', 200)
-    expect((tools1.element as HTMLElement).style.left).toBe('260px')
-    // 点击外部关闭表情面板后清理原行锚点
-    document.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await flushPromises()
-    expect((tools1.element as HTMLElement).style.left).toBe('')
+      // 3. 在消息行右侧横向移动 -> 夹紧到 800 - 280 - 8 = 512px
+      await dispatchPointer(row1.element, 'pointermove', 890)
+      expect((tools1().element as HTMLElement).style.left).toBe('512px')
 
-    // 6. 切换到新消息行（row2）左侧/中部，重新按鼠标 X 计算锚点并解除上一行锁定
-    await dispatchPointer(row2.element, 'pointerenter', 600)
-    expect((tools2.element as HTMLElement).style.left).toBe('346px')
-    await dispatchPointer(row2.element, 'pointermove', 400)
-    expect((tools2.element as HTMLElement).style.left).toBe('146px')
+      // 4. 先移到中部 260px，再移入快捷栏内部触发防追逐锁定
+      await dispatchPointer(row1.element, 'pointermove', 500)
+      expect((tools1().element as HTMLElement).style.left).toBe('260px')
+      await dispatchPointer(tools1().element, 'pointerenter', 500)
+      // 在快捷栏和行上继续横向移动，left 必须严格锁死在 260px 不乱跑
+      await dispatchPointer(row1.element, 'pointermove', 780)
+      await dispatchPointer(row1.element, 'pointermove', 140)
+      expect((tools1().element as HTMLElement).style.left).toBe('260px')
+
+      // 5. 打开 ☺ 表情面板后即使鼠标移出消息行进入弹层，横向锚点也保持锁定不回跳
+      await row1.get('.im-hover-tools button[aria-label="更多表情"]').trigger('click')
+      await flushPromises()
+      await dispatchPointer(row1.element, 'pointerleave', 200)
+      expect((tools1().element as HTMLElement).style.left).toBe('260px')
+      // 点击外部关闭表情面板后清理原行锚点并懒卸载悬浮栏
+      document.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      await flushPromises()
+      expect(row1.find('.im-hover-tools').exists()).toBe(false)
+
+      // 6. 切换到新消息行（row2）左侧/中部，懒挂载后按鼠标 X 计算锚点并解除上一行锁定
+      await dispatchPointer(row2.element, 'pointerenter', 600)
+      const tools2 = () => row2.get('.im-hover-tools')
+      vi.spyOn(tools2().element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 308, 32))
+      await dispatchPointer(row2.element, 'pointerenter', 600)
+      expect((tools2().element as HTMLElement).style.left).toBe('346px')
+      await dispatchPointer(row2.element, 'pointermove', 400)
+      expect((tools2().element as HTMLElement).style.left).toBe('146px')
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCaf
+    }
   })
 
   it('MessageHoverToolbar 组件直测：无 anchorLeft 时保留默认样式，有 anchorLeft 时应用 left 且禁用 right', () => {

@@ -137,6 +137,7 @@ export const usePresence = defineStore('presence', () => {
       let backgroundOfflineTimer: number | undefined
       let backgroundOfflineSent = false
       let unloadOfflineSent = false
+      let windowBlurred = false
 
       const clearBackgroundTimer = () => {
         if (backgroundOfflineTimer !== undefined) {
@@ -190,7 +191,8 @@ export const usePresence = defineStore('presence', () => {
           const state = mobile
             ? (config.mode === 'FULL' ? 'MOBILE' : 'ONLINE')
             : activity(config.mode, !document.hidden && document.hasFocus(), Date.now() - lastInput, idle)
-          if (state === current.value && lastPolicy === config && now >= lastSent && now - lastSent < 20_000) return
+          const minInterval = !document.hidden && windowBlurred ? 60_000 : 20_000
+          if (state === current.value && lastPolicy === config && now >= lastSent && now - lastSent < minInterval) return
           const next = await reportPresence(member, id, state, config.revision, { deviceId, platform })
           if (!alive() || saving.value || config !== policy.value) return
           if (next.revision !== config.revision) {
@@ -269,12 +271,21 @@ export const usePresence = defineStore('presence', () => {
         void tick()
       }
 
+      const onWindowFocus = () => {
+        windowBlurred = false
+        void tick()
+      }
+      const onWindowBlur = () => {
+        windowBlurred = true
+        void tick()
+      }
+
       wake = resume
       const events = mobile ? [] : ['pointerdown', 'pointermove', 'keydown', 'wheel', 'input']
       for (const event of events) window.addEventListener(event, input, { passive: true, capture: true })
       window.addEventListener('online', resume)
-      window.addEventListener('focus', tick)
-      window.addEventListener('blur', tick)
+      window.addEventListener('focus', onWindowFocus)
+      window.addEventListener('blur', onWindowBlur)
       window.addEventListener('pagehide', onUnload)
       window.addEventListener('beforeunload', onUnload)
       document.addEventListener('visibilitychange', onVisibilityChange)
@@ -288,8 +299,8 @@ export const usePresence = defineStore('presence', () => {
         window.clearInterval(timer)
         for (const event of events) window.removeEventListener(event, input, true)
         window.removeEventListener('online', resume)
-        window.removeEventListener('focus', tick)
-        window.removeEventListener('blur', tick)
+        window.removeEventListener('focus', onWindowFocus)
+        window.removeEventListener('blur', onWindowBlur)
         window.removeEventListener('pagehide', onUnload)
         window.removeEventListener('beforeunload', onUnload)
         document.removeEventListener('visibilitychange', onVisibilityChange)

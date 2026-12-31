@@ -47,7 +47,7 @@ async function choose(event: Event) {
       :disabled="busy"
       @click="input?.click()"
     >
-      <img v-if="version" :src="conversations.resolveAvatar(avatarUrl(session.userId, version))" alt="个人头像" /><span v-else>{{
+      <img v-if="version" :src="conversations.resolveAvatar(avatarUrl(session.userId, version))" alt="个人头像" decoding="async" /><span v-else>{{
         session.currentUser.initial
       }}</span>
     </button>

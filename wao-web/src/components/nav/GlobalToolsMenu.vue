@@ -505,7 +505,6 @@ onBeforeUnmount(() => {
   border-radius: inherit;
   background: var(--wao-orca-amber-badge-bg);
   pointer-events: none;
-  will-change: transform, opacity;
   animation: bellAmberHalo 2.2s ease-in-out infinite;
 }
 .notification-badge {
@@ -534,7 +533,6 @@ onBeforeUnmount(() => {
   border-radius: inherit;
   background: var(--wao-orca-working-dot);
   pointer-events: none;
-  will-change: transform, opacity;
   animation: bellBluePulse 2s ease-in-out infinite;
 }
 .bell-dot.is-muted {

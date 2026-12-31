@@ -1286,7 +1286,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 .child-draft-error { width:100%; margin:0; color:var(--wao-danger-strong); font-size:var(--wao-font-caption); }
 .add-child-button { margin-top:2px; padding:0; font-size:var(--wao-font-help); color:var(--wao-text-3); }
 
-.checklist-row { position:relative; display:flex; align-items:center; gap:var(--wao-space-1); padding-inline-end:6px; border-radius:var(--wao-radius-control); min-height:40px; transition:background-color 0.12s ease; }
+.checklist-row { position:relative; display:flex; align-items:center; gap:var(--wao-space-1); padding-inline-end:6px; border-radius:var(--wao-radius-control); min-height:40px; contain:layout style; transition:background-color 0.12s ease; }
 .checklist-row::after { content:""; position:absolute; inset-inline:34px 8px; bottom:0; height:1px; background:var(--wao-divider); pointer-events:none; }
 .checklist-row:hover { background:var(--wao-bg-hover); }
 .checklist-row.selected { background:var(--wao-task-selected-bg); box-shadow:var(--wao-task-selected-shadow); }

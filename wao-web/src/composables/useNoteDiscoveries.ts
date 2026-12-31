@@ -20,9 +20,9 @@ export function useNoteDiscoveries(member: () => string, ready: () => boolean, s
   const pendingCurrent = ref<Discovery | null | undefined>()
   const loadError = ref('')
   const supported = ref(true)
-  let generation = 0, request = 0, timer: ReturnType<typeof setInterval> | undefined
+  let generation = 0, request = 0, timer: ReturnType<typeof setInterval> | undefined, windowBlurred = false
   async function refresh() {
-    if (!ready() || document.hidden || !supported.value) return
+    if (!ready() || document.hidden || windowBlurred || !supported.value) return
     const mine = generation, sequence = ++request
     try {
       const result = await fetchDiscoveryCurrent()
@@ -45,7 +45,9 @@ export function useNoteDiscoveries(member: () => string, ready: () => boolean, s
   }
   watch(member, () => { generation++; current.value = null; pendingCurrent.value = undefined; supported.value = true; void refresh() })
   watch(ready, value => { if (value) void refresh() })
-  onMounted(() => { void refresh(); timer = setInterval(() => { applyPending(); void refresh() }, 60_000) })
-  onBeforeUnmount(() => { generation++; if (timer) clearInterval(timer) })
+  function onWindowBlur() { windowBlurred = true }
+  function onWindowFocus() { windowBlurred = false; if (!document.hidden) void refresh() }
+  onMounted(() => { void refresh(); window.addEventListener('blur', onWindowBlur); window.addEventListener('focus', onWindowFocus); timer = setInterval(() => { if (document.hidden || windowBlurred) return; applyPending(); void refresh() }, 60_000) })
+  onBeforeUnmount(() => { generation++; window.removeEventListener('blur', onWindowBlur); window.removeEventListener('focus', onWindowFocus); if (timer) clearInterval(timer) })
   return { current, hidden, hide, pendingCurrent, loadError, supported, refresh, applyPending }
 }

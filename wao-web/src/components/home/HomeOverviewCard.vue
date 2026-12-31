@@ -412,7 +412,7 @@ function refreshAgy() {
 function loadAll() {
   return Promise.all([load(), loadAgy(), loadWeRead(false)])
 }
-const poller = createVisibilityPoller(loadAll, () => 5 * 60_000)
+const poller = createVisibilityPoller(loadAll, () => 5 * 60_000, document, () => false, () => null)
 watch(owner, identity => {
   version++
   agyVersion++
@@ -919,7 +919,6 @@ onBeforeUnmount(() => {
   border-radius: var(--wao-radius-pill);
   background: var(--wao-home-pill-bg);
   box-shadow: var(--wao-home-pill-shadow);
-  backdrop-filter: blur(12px);
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 .overview-quota-group:hover {
@@ -940,7 +939,6 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-caption);
   white-space: nowrap;
   cursor: pointer;
-  backdrop-filter: blur(12px);
   transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
 .overview-pill-segment {

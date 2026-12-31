@@ -1451,7 +1451,6 @@ async function handleStop() {
   border-radius: inherit;
   background: var(--wao-orca-working-dot);
   pointer-events: none;
-  will-change: transform, opacity;
   animation: aePulse 2s ease-in-out infinite;
 }
 

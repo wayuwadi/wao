@@ -310,6 +310,9 @@ const poller = createVisibilityPoller(
     }
   },
   () => (typeof document !== 'undefined' && document.hidden ? 180_000 : 60_000),
+  document,
+  () => false,
+  () => 180_000,
 )
 
 function attachGlobalListeners() {

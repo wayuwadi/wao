@@ -1673,6 +1673,8 @@ const composeMultiline = computed(() =>
   ),
 )
 const composeHintText = computed(() => (shiftSend.value ? 'Enter 换行' : 'Shift + Enter 换行'))
+let lastEditorHeight = 0
+let lastEditorDraftLen = 0
 function syncEditorSize() {
   if (!draft.value && !reply.value && !pendingReplyNonce.value && !attachments.value.length && !showFormat.value && !subject.value) {
     multilineWrapped.value = false
@@ -1680,22 +1682,37 @@ function syncEditorSize() {
   const el = editor.value
   if (!el || formatted.value) return
   if (expanded.value) {
-    el.style.height = ''
+    if (el.style.height) el.style.height = ''
+    lastEditorHeight = 0
+    lastEditorDraftLen = draft.value.length
     return
   }
-  const shouldKeepBottom =
-    props.visible && !document.hidden && canFollowBottom() && hasUsableStreamLayout(stream.value)
-  el.style.height = 'auto'
+  const currentDraftLen = draft.value.length
+  const shrinking = currentDraftLen < lastEditorDraftLen
+  const needsAutoMeasure = lastEditorHeight === 0 || (shrinking && lastEditorHeight > 24)
+  if (needsAutoMeasure) {
+    el.style.height = 'auto'
+  }
   const height = el.scrollHeight
+  const nextHeight = Math.max(24, height)
   // A wrapping placeholder shrinks when the toolbar moves below it. Never let it cycle layouts.
   if (draft.value && !multilineWrapped.value && height > 34) {
     multilineWrapped.value = true
   }
-  el.style.height = `${Math.max(24, height)}px`
-  if (shouldKeepBottom) {
-    bottom()
-    if (sameLogin() && ready.value) {
-      store.saveRoomViewport(props.room, { mode: 'bottom' })
+  lastEditorDraftLen = currentDraftLen
+  const heightChanged = nextHeight !== lastEditorHeight
+  if (heightChanged || needsAutoMeasure) {
+    el.style.height = `${nextHeight}px`
+    lastEditorHeight = nextHeight
+  }
+  if (heightChanged) {
+    const shouldKeepBottom =
+      props.visible && !document.hidden && canFollowBottom() && hasUsableStreamLayout(stream.value)
+    if (shouldKeepBottom) {
+      bottom()
+      if (sameLogin() && ready.value) {
+        store.saveRoomViewport(props.room, { mode: 'bottom' })
+      }
     }
   }
   const viewport = el.parentElement
@@ -1703,7 +1720,23 @@ function syncEditorSize() {
     viewport.scrollTop = viewport.scrollHeight
   }
 }
-watch([draft, formatted, expanded, composeMultiline, customComposeHeight], () => void nextTick(syncEditorSize), { immediate: true })
+let editorSizeRaf = 0
+let editorSizeQueued = false
+function scheduleSyncEditorSize() {
+  if (typeof requestAnimationFrame !== 'function') {
+    void nextTick(syncEditorSize)
+    return
+  }
+  if (editorSizeQueued) return
+  editorSizeQueued = true
+  const id = requestAnimationFrame(() => {
+    editorSizeQueued = false
+    editorSizeRaf = 0
+    syncEditorSize()
+  })
+  if (editorSizeQueued) editorSizeRaf = id
+}
+watch([draft, formatted, expanded, composeMultiline, customComposeHeight], scheduleSyncEditorSize, { immediate: true })
 let composeResizeStartY = 0
 let composeResizeStartHeight = 0
 function moveComposeResize(event: PointerEvent) {
@@ -3045,13 +3078,30 @@ function captureTopVisibleAnchor(el: HTMLElement): { seq: number; offsetTop: num
   let chosen: HTMLElement | undefined
   let offsetTop = 0
   if (hasRects) {
-    for (const item of articles) {
+    let lo = 0
+    let hi = articles.length - 1
+    let firstIdx = -1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const item = articles[mid]!
       const rect = item.getBoundingClientRect()
-      if (rect.height <= 0) continue
       if (rect.bottom > containerRect.top + 1) {
-        chosen = item
-        offsetTop = Math.round(rect.top - containerRect.top)
-        break
+        firstIdx = mid
+        hi = mid - 1
+      } else {
+        lo = mid + 1
+      }
+    }
+    if (firstIdx >= 0) {
+      for (let i = firstIdx; i < articles.length; i++) {
+        const item = articles[i]!
+        const rect = item.getBoundingClientRect()
+        if (rect.height <= 0) continue
+        if (rect.bottom > containerRect.top + 1) {
+          chosen = item
+          offsetTop = Math.round(rect.top - containerRect.top)
+          break
+        }
       }
     }
   }
@@ -3111,7 +3161,22 @@ function buildViewportSnapshot(): RoomViewportSnapshot | undefined {
   }
 }
 
+let viewportSaveTimer: ReturnType<typeof setTimeout> | undefined
+function clearViewportSaveTimer() {
+  if (viewportSaveTimer !== undefined) {
+    clearTimeout(viewportSaveTimer)
+    viewportSaveTimer = undefined
+  }
+}
+function scheduleSaveCurrentViewport() {
+  clearViewportSaveTimer()
+  viewportSaveTimer = setTimeout(() => {
+    viewportSaveTimer = undefined
+    saveCurrentViewport(false)
+  }, 150)
+}
 function saveCurrentViewport(includeSnapshot = false) {
+  if (includeSnapshot) clearViewportSaveTimer()
   if (!sameLogin() || !ready.value || applyingViewportRestore || pendingAnchor || pendingBottomRestore) return
   const el = stream.value
   if (!hasUsableStreamLayout(el)) {
@@ -3496,11 +3561,33 @@ function resetIntent() {
   clearTimeout(readTimer)
 }
 let activeMessageRow: HTMLElement | undefined
+let cachedHoverRowKey: string | null = null
+let cachedHoverRowRect: DOMRect | null = null
+let cachedHoverToolbarWidth = 0
+let hoverMoveRaf = 0
+let hoverMoveQueued = false
+let pendingHoverMoveClientX = Number.NaN
+let lastHoverClientX = Number.NaN
 const hoveredRowKey = ref<string | null>(null)
 const insideTopRowKey = ref<string | null>(null)
 const toolbarAnchorRowKey = ref<string | null>(null)
 const toolbarAnchorLeft = ref<number | null>(null)
 const hoverToolbarLocked = ref(false)
+function cancelHoverMoveRaf() {
+  hoverMoveQueued = false
+  if (hoverMoveRaf) {
+    cancelAnimationFrame(hoverMoveRaf)
+    hoverMoveRaf = 0
+  }
+}
+function clearHoverGeometryCache() {
+  cachedHoverRowKey = null
+  cachedHoverRowRect = null
+  cachedHoverToolbarWidth = 0
+  lastHoverClientX = Number.NaN
+  pendingHoverMoveClientX = Number.NaN
+  cancelHoverMoveRaf()
+}
 function isToolbarLockedForRow(key: string) {
   return hoverToolbarLocked.value || isReactionOpenForKey(key) || contextMenuSeq.value !== null
 }
@@ -3510,22 +3597,37 @@ function measureHoverToolbarWidth(row: HTMLElement): number {
   const width = toolbar.getBoundingClientRect().width || toolbar.offsetWidth
   return width > 0 ? width : 0
 }
-function updateToolbarAnchorFromClientX(row: HTMLElement, key: string, clientX: number) {
-  const rowRect = row.getBoundingClientRect()
+function applyToolbarAnchorFromCache(row: HTMLElement, key: string, clientX: number) {
+  if (cachedHoverRowKey !== key || !cachedHoverRowRect || !(cachedHoverRowRect.width > 0)) {
+    cachedHoverRowKey = key
+    cachedHoverRowRect = row.getBoundingClientRect()
+  }
+  const rowRect = cachedHoverRowRect
   if (!(rowRect.width > 0)) return
-  const toolbarWidth = measureHoverToolbarWidth(row)
+  if (cachedHoverToolbarWidth <= 0) {
+    cachedHoverToolbarWidth = measureHoverToolbarWidth(row)
+  }
+  lastHoverClientX = clientX
   toolbarAnchorRowKey.value = key
   toolbarAnchorLeft.value = computeHoverToolbarLeft({
     clientX,
     rowLeft: rowRect.left,
     rowWidth: rowRect.width,
-    toolbarWidth,
+    toolbarWidth: cachedHoverToolbarWidth,
     padding: HOVER_TOOLBAR_EDGE_PADDING,
   })
+}
+function updateToolbarAnchorFromClientX(row: HTMLElement, key: string, clientX: number) {
+  cachedHoverRowKey = key
+  cachedHoverRowRect = row.getBoundingClientRect()
+  cachedHoverToolbarWidth = measureHoverToolbarWidth(row)
+  applyToolbarAnchorFromCache(row, key, clientX)
 }
 function updateToolbarAnchorFromBubble(row: HTMLElement, key: string) {
   const rowRect = row.getBoundingClientRect()
   if (!(rowRect.width > 0)) return
+  cachedHoverRowKey = key
+  cachedHoverRowRect = rowRect
   const bubble = row.querySelector<HTMLElement>('.im-bubble')
   const bubbleRect = bubble?.getBoundingClientRect()
   const centerClientX =
@@ -3539,6 +3641,8 @@ function updateToolbarInsideTop(row: HTMLElement | undefined, key: string | null
   if (!row || !list || !key) return
   const listRect = list.getBoundingClientRect()
   const rowRect = row.getBoundingClientRect()
+  cachedHoverRowKey = key
+  cachedHoverRowRect = rowRect
   const nearTop = rowRect.height > 0 && listRect.height > 0 && rowRect.top - listRect.top < 26
   if (nearTop) insideTopRowKey.value = key
   else if (insideTopRowKey.value === key) insideTopRowKey.value = null
@@ -3554,6 +3658,7 @@ function onMessageRowEnter(event: Event, key: string) {
     hoverToolbarLocked.value = false
     toolbarAnchorRowKey.value = key
     toolbarAnchorLeft.value = null
+    cachedHoverToolbarWidth = 0
   }
   if (isToolbarLockedForRow(key)) return
   const clientX =
@@ -3564,6 +3669,18 @@ function onMessageRowEnter(event: Event, key: string) {
     updateToolbarAnchorFromClientX(row, key, clientX)
   } else if (switchedRow || toolbarAnchorLeft.value === null) {
     updateToolbarAnchorFromBubble(row, key)
+  }
+  if (cachedHoverToolbarWidth <= 0) {
+    void nextTick(() => {
+      if (hoveredRowKey.value !== key || toolbarAnchorRowKey.value !== key || !row.isConnected) return
+      const width = measureHoverToolbarWidth(row)
+      if (width > 0) {
+        cachedHoverToolbarWidth = width
+        if (Number.isFinite(lastHoverClientX) && !isToolbarLockedForRow(key)) {
+          applyToolbarAnchorFromCache(row, key, lastHoverClientX)
+        }
+      }
+    })
   }
 }
 function onMessageRowMove(event: PointerEvent, key: string) {
@@ -3578,8 +3695,27 @@ function onMessageRowMove(event: PointerEvent, key: string) {
     hoverToolbarLocked.value = true
     return
   }
-  if (Number.isFinite(event.clientX)) {
-    updateToolbarAnchorFromClientX(row, key, event.clientX)
+  if (!Number.isFinite(event.clientX)) return
+  pendingHoverMoveClientX = event.clientX
+  const flush = () => {
+    hoverMoveRaf = 0
+    if (hoveredRowKey.value !== key || toolbarAnchorRowKey.value !== key || isToolbarLockedForRow(key)) return
+    if (Number.isFinite(pendingHoverMoveClientX)) {
+      applyToolbarAnchorFromCache(row, key, pendingHoverMoveClientX)
+    }
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    if (!hoverMoveQueued) {
+      hoverMoveQueued = true
+      const id = requestAnimationFrame(() => {
+        hoverMoveQueued = false
+        hoverMoveRaf = 0
+        flush()
+      })
+      if (hoverMoveQueued) hoverMoveRaf = id
+    }
+  } else {
+    flush()
   }
 }
 function onHoverToolbarEnter(key: string) {
@@ -3588,6 +3724,7 @@ function onHoverToolbarEnter(key: string) {
   }
 }
 function onMessageRowLeave(key: string) {
+  cancelHoverMoveRaf()
   if (hoveredRowKey.value === key) {
     hoveredRowKey.value = null
   }
@@ -3595,6 +3732,7 @@ function onMessageRowLeave(key: string) {
   if (toolbarAnchorRowKey.value === key) {
     toolbarAnchorRowKey.value = null
     toolbarAnchorLeft.value = null
+    clearHoverGeometryCache()
   }
   hoverToolbarLocked.value = false
 }
@@ -3675,7 +3813,7 @@ function scrolled() {
       pinnedTop = el.scrollTop
     }
     recordStreamGeometry(el)
-    saveCurrentViewport(false)
+    scheduleSaveCurrentViewport()
     if ((Date.now() <= intentUntil && readingSurface(true)) || readingSurface()) {
       engaged = true
       clearTimeout(readTimer)
@@ -3702,7 +3840,7 @@ function scrolled() {
   away.value = nextAway
   if (!away.value) newCount.value = 0
   recordStreamGeometry(el)
-  saveCurrentViewport(false)
+  scheduleSaveCurrentViewport()
   if ((Date.now() <= intentUntil && readingSurface(true)) || (!away.value && readingSurface())) {
     engaged = true
     clearTimeout(readTimer)
@@ -5767,9 +5905,9 @@ async function save() {
 }
 const pageRefreshMs = 4500
 const aiAskRefreshMs = 1500
-const hiddenTabRefreshMs = 30_000
+const hiddenTabRefreshMs = 120_000
 const poll = createVisibilityPoller(
-  () => reload(),
+  () => (props.visible ? reload() : Promise.resolve()),
   () => {
     if (!props.visible) return hiddenTabRefreshMs
     if (issue.value) return 5000
@@ -5811,6 +5949,7 @@ watch(
   () => props.visible,
   (visible) => {
     if (!visible) {
+      poll.stop()
       pendingBottomRestore = false
       cancelPendingBottomSettle()
       cancelLayoutBottomGuard()
@@ -5838,6 +5977,7 @@ watch(
   () => props.visible,
   (visible) => {
     if (!visible) return
+    poll.start(false)
     void focusComposer()
     if (props.focusMessage) {
       pendingBottomRestore = false
@@ -6061,8 +6201,6 @@ watch(
     captureHelp,
     failure,
     attachmentDraftIssue,
-    draft,
-    richBody,
   ],
   () => {
     armLayoutBottomGuard()
@@ -6070,6 +6208,8 @@ watch(
   { flush: 'sync' },
 )
 let streamResize: ResizeObserver | undefined
+let streamResizeRaf = 0
+let streamResizeQueued = false
 function onStreamMediaLoad(event: Event) {
   if (!(event.target instanceof HTMLImageElement)) return
   void nextTick(followLatest)
@@ -6079,24 +6219,37 @@ onMounted(() => {
   recordStreamGeometry(stream.value)
   if (stream.value && typeof ResizeObserver !== 'undefined') {
     streamResize = new ResizeObserver(() => {
-      syncStreamVisibility()
-      const el = stream.value
-      if (pendingAnchor && props.visible) void restoreSavedViewport()
-      else if ((pendingBottomRestore || bottomSettlePending) && props.visible && !away.value && pageEnd.value === undefined) {
-        if (hasUsableStreamLayout(el)) {
+      if (streamResizeQueued) return
+      const run = () => {
+        streamResizeQueued = false
+        streamResizeRaf = 0
+        if (!active()) return
+        syncStreamVisibility()
+        const el = stream.value
+        if (pendingAnchor && props.visible) void restoreSavedViewport()
+        else if ((pendingBottomRestore || bottomSettlePending) && props.visible && !away.value && pageEnd.value === undefined) {
+          if (hasUsableStreamLayout(el)) {
+            bottom()
+            autoReadVisible()
+            bottomSettlePending = false
+          }
+        } else if (props.visible && !document.hidden && canFollowBottom() && hasUsableStreamLayout(el)) {
           bottom()
-          autoReadVisible()
-          bottomSettlePending = false
+          if (sameLogin() && ready.value) {
+            store.saveRoomViewport(props.room, { mode: 'bottom' })
+          }
+        } else if (hasUsableStreamLayout(el)) {
+          recordStreamGeometry(el)
         }
-      } else if (props.visible && !document.hidden && canFollowBottom() && hasUsableStreamLayout(el)) {
-        bottom()
-        if (sameLogin() && ready.value) {
-          store.saveRoomViewport(props.room, { mode: 'bottom' })
-        }
-      } else if (hasUsableStreamLayout(el)) {
-        recordStreamGeometry(el)
+        placeTools()
       }
-      placeTools()
+      if (typeof requestAnimationFrame === 'function') {
+        streamResizeQueued = true
+        const id = requestAnimationFrame(run)
+        if (streamResizeQueued) streamResizeRaf = id
+      } else {
+        run()
+      }
     })
     streamResize.observe(stream.value)
   }
@@ -6110,7 +6263,7 @@ onMounted(() => {
   window.addEventListener('blur', leaveWindow)
   window.addEventListener('beforeunload', stopTypingBeforeUnload)
   window.addEventListener('pagehide', stopTypingBeforeUnload)
-  window.addEventListener('resize', syncEditorSize)
+  window.addEventListener('resize', scheduleSyncEditorSize)
   window.addEventListener('resize', syncDrawerScrollFades)
   window.addEventListener('keydown', onWindowKeydown)
   nativeTypingPoller.sync()
@@ -6141,6 +6294,18 @@ onBeforeUnmount(() => {
   saveCurrentViewport(true)
   stream.value?.removeEventListener('load', onStreamMediaLoad, true)
   streamResize?.disconnect()
+  streamResizeQueued = false
+  if (streamResizeRaf) {
+    cancelAnimationFrame(streamResizeRaf)
+    streamResizeRaf = 0
+  }
+  editorSizeQueued = false
+  if (editorSizeRaf) {
+    cancelAnimationFrame(editorSizeRaf)
+    editorSizeRaf = 0
+  }
+  clearHoverGeometryCache()
+  clearViewportSaveTimer()
   closeReactions()
   clearTimeout(highlightTimer)
   alive = false
@@ -6154,7 +6319,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', leaveWindow)
   window.removeEventListener('beforeunload', stopTypingBeforeUnload)
   window.removeEventListener('pagehide', stopTypingBeforeUnload)
-  window.removeEventListener('resize', syncEditorSize)
+  window.removeEventListener('resize', scheduleSyncEditorSize)
   window.removeEventListener('resize', syncDrawerScrollFades)
   window.removeEventListener('keydown', onWindowKeydown)
   messageSegmentCache.clear()
@@ -6439,6 +6604,8 @@ onBeforeUnmount(() => {
                       v-if="!isQuoteDeleted(m) && quoteIsImage(m) && quoteThumbSrc(m.replySeq, m.quoteFileIdx ?? 0)"
                       class="im-quote-thumb"
                       :src="quoteThumbSrc(m.replySeq, m.quoteFileIdx ?? 0)"
+                      loading="lazy"
+                      decoding="async"
                       alt=""
                     />
                     <span class="im-quote-content">
@@ -6589,7 +6756,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
           <MessageHoverToolbar
-            v-if="!choosing && !m.recalled && !isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)"
+            v-if="(hoveredRowKey === key || toolbarAnchorRowKey === key || isReactionOpen(m, pending)) && !choosing && !m.recalled && !isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)"
             :quick-reactions="quickReactions"
             :active-reactions="ownReactionsForItem(m, pending)"
             :reaction-palette-open="isReactionOpen(m, pending)"
@@ -6745,6 +6912,8 @@ onBeforeUnmount(() => {
               v-if="quoteTarget && quoteTarget.seq > 0 && quoteTargetImage && quoteThumbSrc(quoteTarget.seq, quoteTargetImage.idx)"
               class="im-quote-thumb"
               :src="quoteThumbSrc(quoteTarget.seq, quoteTargetImage.idx)"
+              loading="lazy"
+              decoding="async"
               alt=""
             />
             <span class="im-quote-content">

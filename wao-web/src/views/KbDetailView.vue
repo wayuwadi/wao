@@ -470,15 +470,30 @@ function navigationKeydown(event: KeyboardEvent, pane: 'directory' | 'outline') 
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
 }
 const titleEl = ref<HTMLTextAreaElement | null>(null)
+let lastTitleWidth = -1
+let lastTitleValue = ''
+let lastTitleHeight = 0
 function fitTitle() {
   const input = titleEl.value
   if (!input) return
+  const width = input.clientWidth
+  const value = input.value
+  if (width === lastTitleWidth && value === lastTitleValue && lastTitleHeight > 0) return
   input.style.height = 'auto'
-  input.style.height = `${Math.max(input.scrollHeight, 42)}px`
+  const nextHeight = Math.max(input.scrollHeight, 42)
+  lastTitleWidth = width
+  lastTitleValue = value
+  if (nextHeight !== lastTitleHeight) {
+    lastTitleHeight = nextHeight
+  }
+  input.style.height = `${nextHeight}px`
 }
 watch(titleEl, element => {
   titleObserver?.disconnect()
   titleObserver = undefined
+  lastTitleWidth = -1
+  lastTitleValue = ''
+  lastTitleHeight = 0
   if (!element) return
   fitTitle()
   scheduleFitTitle()

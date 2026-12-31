@@ -10,7 +10,8 @@ export function useAiModelCatalog(
     catalogError = ref(''),
     catalogLoading = ref(false)
   let generation = 0,
-    interval: ReturnType<typeof setInterval> | undefined
+    interval: ReturnType<typeof setInterval> | undefined,
+    windowBlurred = false
   const selectedModel = computed(() =>
     catalog.value?.models.find((item) => item.id === (draft.value?.model || 'gpt-6-astra')),
   )
@@ -46,12 +47,18 @@ export function useAiModelCatalog(
     catalogError.value = ''
     void loadModels()
   }
+  const onWindowBlur = () => { windowBlurred = true }
+  const onWindowFocus = () => { windowBlurred = false }
   onMounted(() => {
     void loadModels()
-    interval = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) void loadModels() }, 60_000)
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
+    interval = setInterval(() => { if ((typeof document === 'undefined' || !document.hidden) && !windowBlurred) void loadModels() }, 60_000)
   })
   onBeforeUnmount(() => {
     generation++
+    window.removeEventListener('blur', onWindowBlur)
+    window.removeEventListener('focus', onWindowFocus)
     clearInterval(interval)
   })
   return {

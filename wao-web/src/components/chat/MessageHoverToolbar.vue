@@ -323,7 +323,7 @@ const positionStyle = computed(() =>
   left: 50%;
   bottom: calc(100% + 7px);
   transform: translateX(-50%) translateY(2px);
-  display: inline-flex;
+  display: none;
   align-items: center;
   gap: 5px;
   padding: 4px 8px;
@@ -351,6 +351,7 @@ const positionStyle = computed(() =>
 
 .im-hover-tools button.im-ht-btn:not(:disabled):hover .im-ht-tip,
 .im-hover-tools button.im-ht-btn:not(:disabled):focus-visible .im-ht-tip {
+  display: inline-flex;
   opacity: 1;
   transform: translateX(-50%) translateY(0);
 }

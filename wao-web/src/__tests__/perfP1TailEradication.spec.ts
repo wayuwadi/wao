@@ -375,9 +375,9 @@ describe('P0/P1 性能拔根回归测试', () => {
     expect(baseCss).toContain('html.wao-window-inactive')
 
     // 5) 内存缓存上限与启动预热止血守卫
-    expect(readSrc('stores/conversations.ts')).toContain('MAX_MEMORY_IMAGE_URLS = 48')
-    expect(readSrc('utils/resourceThumbCache.ts')).toContain('MAX_MEMORY_THUMBS = 120')
-    expect(tabSrc).toContain('MAX_RETAINED_INACTIVE_TABS = 2')
+    expect(readSrc('stores/conversations.ts')).toContain('MAX_MEMORY_IMAGE_URLS = 24')
+    expect(readSrc('utils/resourceThumbCache.ts')).toContain('MAX_MEMORY_THUMBS = 64')
+    expect(tabSrc).toContain('MAX_RETAINED_INACTIVE_TABS = 1')
     const layoutSrc = readSrc('layouts/AppLayout.vue')
     expect(layoutSrc).not.toContain('preloadThumbUrls')
     expect(layoutSrc).not.toMatch(/setTimeout\([\s\S]{0,120}ensureDocsLoaded\(\)/)
