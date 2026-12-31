@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import WaoLogo from '@/components/WaoLogo.vue'
+import WaoButton from '@/components/ui/WaoButton.vue'
 /**
  * 公开分享页（免登录）—— 文档或小记的只读视图。
- *
- * 后端已把块结构渲染成标准 Markdown，这里只负责展示，
- * 并给出 Markdown 直读地址，便于整篇粘给 AI。
  */
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -23,12 +21,14 @@ const token = computed(() => props.embeddedToken ?? (typeof route.params.token =
 const expiresAt = ref('')
 let requestId = 0
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
+let copyTimer: ReturnType<typeof setTimeout> | undefined
 
 const shared = ref<SharedDoc | null>(null)
 const isWorkbook = computed(() => shared.value?.content?.document?.type === WORKBOOK_NODE)
 const loading = ref(true)
 const error = ref('')
 const canRetry = ref(false)
+const copied = ref(false)
 
 async function load() {
   const request = ++requestId
@@ -43,7 +43,11 @@ async function load() {
       if (request !== requestId) return
       shared.value = result.doc
       expiresAt.value = result.expiresAt
-      expiryTimer = setTimeout(() => { shared.value = null; canRetry.value = false; error.value = '分享链接已到期，请联系作者获取新的分享链接。' }, Math.max(0, new Date(result.expiresAt).getTime() - Date.now()))
+      expiryTimer = setTimeout(() => {
+        shared.value = null
+        canRetry.value = false
+        error.value = '分享链接已到期，请联系作者获取新的分享链接。'
+      }, Math.max(0, new Date(result.expiresAt).getTime() - Date.now()))
     } else {
       error.value = '此旧分享链接已停用，请文档作者生成限时分享链接。'
       expiresAt.value = ''
@@ -61,45 +65,83 @@ async function load() {
     if (request === requestId) loading.value = false
   }
 }
-function recheck() { if (token.value && document.visibilityState === 'visible') void load() }
-onMounted(() => { void load(); document.addEventListener('visibilitychange', recheck) })
-onBeforeUnmount(() => { requestId++; clearTimeout(expiryTimer); document.removeEventListener('visibilitychange', recheck) })
+
+function recheck() {
+  if (token.value && document.visibilityState === 'visible') void load()
+}
+
+onMounted(() => {
+  void load()
+  document.addEventListener('visibilitychange', recheck)
+})
+
+onBeforeUnmount(() => {
+  requestId++
+  clearTimeout(expiryTimer)
+  clearTimeout(copyTimer)
+  document.removeEventListener('visibilitychange', recheck)
+})
+
 watch([docId, token], load)
 
-const mdUrl = computed(() => token.value ? publicNoteUrl(token.value, true) : '')
+const mdUrl = computed(() => (token.value ? publicNoteUrl(token.value, true) : ''))
 const originalUrl = computed(() =>
   shared.value ? `/kb/${shared.value.kbId}?doc=${encodeURIComponent(shared.value.id)}` : '/kb',
 )
 
 async function copyMd() {
-  toast(
-    (await copyToClipboard(mdUrl.value)) ? 'Markdown 地址已复制，可直接发给 AI' : '复制失败，请手动选中复制',
-    'ri-file-copy-line',
-  )
+  const ok = await copyToClipboard(mdUrl.value)
+  if (ok) {
+    copied.value = true
+    clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      copied.value = false
+    }, 2000)
+  }
+  toast(ok ? 'Markdown 链接已复制' : '复制失败，请手动复制', 'ri-file-copy-line')
 }
 </script>
 
 <template>
-  <div class="share-page" :class="{ 'share-page-embedded': embeddedToken }">
-    <div class="share-card" :class="{ 'workbook-card': isWorkbook }">
-      <div v-if="loading" class="state" role="status">正在加载…</div>
+  <main class="share-page" :class="{ 'share-page-embedded': embeddedToken }">
+    <article class="share-card" :class="{ 'workbook-card': isWorkbook }">
+      <header class="share-topbar">
+        <div class="share-brand">
+          <WaoLogo wordmark />
+          <span class="share-type-badge">{{ shared?.note ? '小记分享' : '文档分享' }}</span>
+        </div>
+        <div v-if="shared" class="share-actions">
+          <WaoButton v-if="mdUrl" size="small" @click="copyMd">
+            <i :class="copied ? 'ri-check-line' : 'ri-file-copy-line'" aria-hidden="true"></i>
+            {{ copied ? '已复制' : '复制 Markdown' }}
+          </WaoButton>
+          <a class="locate share-primary-link" :href="originalUrl">
+            <i class="ri-external-link-line" aria-hidden="true"></i>
+            打开原文档
+          </a>
+        </div>
+      </header>
+
+      <div v-if="loading" class="state" role="status">
+        <p class="state-title">正在加载分享内容…</p>
+      </div>
+
       <div v-else-if="error" class="state err" role="alert">
-        <p>{{ error }}</p>
-        <button v-if="canRetry" type="button" @click="load">重新加载</button>
-        <p v-else>请联系分享者获取新链接。</p>
-        <a href="/">返回 WAO</a>
+        <i class="ri-link-unlink-m state-icon" aria-hidden="true"></i>
+        <p class="state-title">{{ error }}</p>
+        <p v-if="!canRetry" class="state-desc">请联系分享者获取新链接。</p>
+        <div class="state-actions">
+          <WaoButton v-if="canRetry" variant="primary" size="small" @click="load">重新加载</WaoButton>
+          <a v-else class="share-secondary-link" href="/">返回 WAO</a>
+        </div>
       </div>
 
       <template v-else-if="shared">
-        <div class="brand">
-          <WaoLogo wordmark /> · {{ shared.note ? '小记分享' : '文档分享' }}
-        </div>
-        <a class="locate" :href="originalUrl"><i class="ri-corner-up-left-line"></i>回到 WAO 中的原文档</a>
         <h1 class="title">{{ shared.title || (shared.note ? '未命名小记' : '未命名文档') }}</h1>
 
-        <div class="meta">
-          <span v-if="expiresAt" class="chip plain">分享快照 · 到期于 {{ new Date(expiresAt).toLocaleString() }}</span>
-          <span v-if="shared.updated" class="chip plain">更新于 {{ shared.updated.slice(0, 10) }}</span>
+        <div v-if="expiresAt || shared.updated" class="share-meta">
+          <span v-if="expiresAt" class="share-meta-tag">有效至 {{ new Date(expiresAt).toLocaleString() }}</span>
+          <span v-if="shared.updated" class="share-meta-tag">更新于 {{ shared.updated.slice(0, 10) }}</span>
         </div>
 
         <div v-if="isWorkbook" class="shared-workbook">
@@ -117,233 +159,211 @@ async function copyMd() {
           :min-height="0"
         />
         <div v-else class="empty">（暂无内容）</div>
-
-        <div class="foot">
-          <span class="foot-tip">要交给 AI？复制下面的 Markdown 地址，它一次请求就能读到全文。</span>
-          <button class="foot-btn" @click="copyMd"><i class="ri-file-copy-line"></i>复制 Markdown 地址</button>
-        </div>
       </template>
-    </div>
-  </div>
+    </article>
+  </main>
 </template>
 
 <style scoped>
-.share-card.workbook-card { max-width: 1420px; }
-.shared-workbook { height: 65vh; min-height: 360px; min-width: 0; border: 1px solid var(--wao-line); margin-top: var(--wao-space-2); }
 .share-page {
-  min-height: 100vh;
-  background: var(--wao-bg-page, #f6f7fa);
-  padding: 40px 20px 60px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100dvh;
+  overflow-x: clip;
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  padding: var(--wao-space-4) var(--wao-space-2);
 }
-.share-page-embedded { min-height: 100%; padding: var(--wao-space-2); }
+.share-page-embedded {
+  min-height: 100%;
+  padding: var(--wao-space-2);
+}
 .share-card {
-  max-width: 760px;
+  box-sizing: border-box;
+  max-width: 800px;
   margin: 0 auto;
   background: var(--wao-bg-card);
-  border: 1px solid var(--wao-divider);
-  border-radius: 14px;
-  padding: 28px 32px 24px;
-  box-shadow: 0 1px 3px rgba(16, 18, 28, 0.05);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  padding: var(--wao-space-3) var(--wao-space-4);
+}
+.share-card.workbook-card {
+  max-width: 1420px;
+}
+.share-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-2);
+  flex-wrap: wrap;
+  padding-bottom: var(--wao-space-2);
+  border-bottom: 1px solid var(--wao-divider);
+}
+.share-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  min-width: 0;
+  color: var(--wao-text);
+}
+.share-brand :deep(.wao-logo-symbol) {
+  width: 24px;
+  height: 24px;
+}
+.share-brand :deep(.wao-logo-name) {
+  font-size: var(--wao-font-body);
+}
+.share-type-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.share-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  flex-wrap: wrap;
+}
+.share-primary-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 1px solid var(--wao-primary);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.share-primary-link:hover,
+.share-primary-link:focus-visible {
+  background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
+  color: var(--wao-on-primary);
+}
+.share-secondary-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.share-secondary-link:hover,
+.share-secondary-link:focus-visible {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .state {
-  padding: 40px 0;
+  min-height: 220px;
+  padding: var(--wao-space-4) var(--wao-space-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wao-space-1);
   text-align: center;
-  color: var(--wao-text-weak);
-  font-size: 13.5px;
-}
-.state.err {
-  color: #bc4141;
-}
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 11.5px;
-  letter-spacing: 1px;
-  color: var(--wao-text-weak);
-}
-.locate {
-  float: right;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 10px;
-  border: 1px solid var(--wao-line-control, #d9dce6);
-  border-radius: 8px;
-  color: var(--wao-primary, #4358d6);
-  font-size: 12px;
-  text-decoration: none;
-  background: var(--wao-bg-card);
-}
-.locate:hover { background: var(--wao-primary-soft, #eef1fc); }
-.brand-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
-  background: var(--wao-primary, #4358d6);
-}
-.title {
-  margin: 10px 0 0;
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 1.35;
-  color: var(--wao-text, #1a1c23);
-}
-.meta {
-  margin-top: 12px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-.chip {
-  font-size: 11.5px;
-  border-radius: 999px;
-  padding: 3px 10px;
-  background: var(--wao-primary-soft, #eef1fc);
-  color: var(--wao-primary-text, #3a4cc2);
-}
-.chip.plain {
-  background: var(--wao-divider, #f0f1f4);
-  color: var(--wao-text-3, #5a5e6b);
-}
-.empty {
-  margin-top: 20px;
-  font-size: 13.5px;
-  color: var(--wao-text-faint);
-}
-.doc-body {
-  margin-top: 20px;
-}
-.foot {
-  margin-top: 28px;
-  padding-top: 16px;
-  border-top: 1px solid var(--wao-divider);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.foot-tip {
-  flex: 1;
-  min-width: 220px;
-  font-size: 12px;
-  color: var(--wao-text-weak);
-}
-.foot-btn {
-  height: 32px;
-  padding: 0 13px;
-  border: 1px solid var(--wao-line-strong, #d9dce5);
-  background: var(--wao-bg-card);
-  border-radius: 8px;
-  font-size: 12.5px;
-  color: var(--wao-text-2);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.foot-btn:hover {
-  border-color: var(--wao-primary, #4358d6);
-  color: var(--wao-primary, #4358d6);
-}
-
-/* 分享页正文排版 */
-.md-body {
-  font-size: 14px;
-  line-height: 1.85;
   color: var(--wao-text-2);
 }
-.md-body :deep(> *:first-child) {
-  margin-top: 0;
-}
-.md-body :deep(> *:last-child) {
-  margin-bottom: 0;
-}
-.md-body :deep(p) {
-  margin: 0 0 10px;
-}
-.md-body :deep(h1),
-.md-body :deep(h2),
-.md-body :deep(h3) {
-  margin: 18px 0 8px;
-  color: var(--wao-text);
-  line-height: 1.4;
-}
-.md-body :deep(h1) {
-  font-size: 18px;
-}
-.md-body :deep(h2) {
-  font-size: 16px;
-}
-.md-body :deep(h3) {
-  font-size: 14.5px;
-}
-.md-body :deep(ul),
-.md-body :deep(ol) {
-  margin: 0 0 10px;
-  padding-left: 22px;
-}
-.md-body :deep(ol) {
-  list-style-type: decimal;
-}
-.md-body :deep(ol ol) {
-  list-style-type: lower-alpha;
-}
-.md-body :deep(ol ol ol) {
-  list-style-type: lower-roman;
-}
-.md-body :deep(ol ol ol ol) {
-  list-style-type: decimal;
-}
-.md-body :deep(ol ol ol ol ol) {
-  list-style-type: lower-alpha;
-}
-.md-body :deep(ol ol ol ol ol ol) {
-  list-style-type: lower-roman;
-}
-.md-body :deep(code) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-  background: var(--wao-divider);
-  border-radius: 4px;
-  padding: 1px 5px;
-}
-.md-body :deep(pre) {
-  background: var(--wao-bg-sub, #fafbfd);
-  border: 1px solid var(--wao-divider);
-  border-radius: 8px;
-  padding: 12px 14px;
-  overflow-x: auto;
-  margin: 0 0 10px;
-}
-.md-body :deep(pre code) {
-  background: none;
-  padding: 0;
-}
-.md-body :deep(blockquote) {
-  margin: 0 0 10px;
-  padding-left: 13px;
-  border-left: 3px solid var(--wao-line, #e3e5ec);
+.state-icon {
+  font-size: var(--wao-font-stat);
   color: var(--wao-text-3);
 }
-.md-body :deep(img) {
-  max-width: 100%;
-  border-radius: 8px;
+.state.err .state-icon {
+  color: var(--wao-danger-strong);
 }
-.md-body :deep(a) {
-  color: var(--wao-primary-text, #3a4cc2);
+.state-title {
+  margin: 0;
+  font-size: var(--wao-font-body);
+  font-weight: 600;
+  color: var(--wao-text);
+  line-height: 1.5;
 }
-.md-body :deep(table) {
-  border-collapse: collapse;
-  font-size: 13px;
-  display: block;
-  overflow-x: auto;
-  margin: 0 0 10px;
+.state-desc {
+  margin: 0;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+  line-height: 1.6;
 }
-.md-body :deep(th),
-.md-body :deep(td) {
-  border: 1px solid var(--wao-divider);
-  padding: 6px 10px;
-  text-align: left;
+.state-actions {
+  margin-top: var(--wao-space-1);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+}
+.title {
+  margin: var(--wao-space-3) 0 0;
+  font-size: var(--wao-font-title);
+  font-weight: 700;
+  line-height: 1.38;
+  color: var(--wao-text);
+  overflow-wrap: anywhere;
+}
+.share-meta {
+  margin-top: var(--wao-space-1);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wao-space-1);
+}
+.share-meta-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+}
+.shared-workbook {
+  height: 65vh;
+  min-height: 360px;
+  min-width: 0;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  margin-top: var(--wao-space-2);
+}
+.empty {
+  margin-top: var(--wao-space-3);
+  font-size: var(--wao-font-body);
+  color: var(--wao-text-3);
+}
+.doc-body {
+  margin-top: var(--wao-space-3);
+}
+.doc-body :deep(.character-count) {
+  color: var(--wao-text-3);
+}
+
+@media (max-width: 640px) {
+  .share-page {
+    padding: var(--wao-space-2) var(--wao-space-1);
+  }
+  .share-card {
+    padding: var(--wao-space-2);
+  }
 }
 </style>
