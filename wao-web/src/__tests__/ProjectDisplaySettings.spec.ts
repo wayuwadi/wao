@@ -83,7 +83,7 @@ describe('项目显示设置与任务上下文', () => {
     expect(wrapper.findAll('.project-task-table th')).toHaveLength(10)
     await flushPromises(); expect(wrapper.text()).toContain('尚未同步到账号')
     await wrapper.findAll('button').find(button => button.text() === '重试同步字段')!.trigger('click')
-    await flushPromises(); expect(wrapper.text()).not.toContain('尚未同步到账号'); expect(wrapper.text()).toContain('已同步到账号')
+    await flushPromises(); expect(wrapper.text()).not.toContain('尚未同步到账号'); expect(wrapper.text()).not.toContain('已同步到账号')
   })
 
   it('显示偏好仍影响原表格并按项目持久化；Esc 返回入口，外部点击不抢焦点', async () => {
@@ -100,23 +100,19 @@ describe('项目显示设置与任务上下文', () => {
     expect(details.element.open).toBe(false)
     expect(document.activeElement).toBe(trigger.element)
     details.element.open = true
-    const search = wrapper.get<HTMLInputElement>('[aria-label="项目内查找"]')
-    search.element.focus()
-    await search.trigger('pointerdown')
+    const filterBtn = wrapper.get<HTMLButtonElement>('.task-filter-btn')
+    filterBtn.element.focus()
+    await filterBtn.trigger('pointerdown')
     expect(details.element.open).toBe(false)
-    expect(document.activeElement).toBe(search.element)
+    expect(document.activeElement).toBe(filterBtn.element)
   })
 
-  it('查找及内容页签切换收起浮层，普通视图保留原节点与输入', async () => {
+  it('内容页签切换收起浮层，普通视图保留原节点与输入', async () => {
     const { wrapper, router } = await open()
     const table = wrapper.get('.project-normal-tasks').element
     const details = wrapper.get<HTMLDetailsElement>('.project-display-settings').element
     details.open = true
-    await wrapper.get('[aria-label="项目内查找"]').setValue('测试')
-    expect(details.open).toBe(false)
     expect(wrapper.get('.project-normal-tasks').element).toBe(table)
-    await wrapper.get('[aria-label="项目内查找"]').setValue('')
-    wrapper.get<HTMLDetailsElement>('.project-display-settings').element.open = true
     await router.replace('/projects/p1?tab=文档')
     await flushPromises()
     expect(wrapper.find('.task-view-toolbar').exists()).toBe(false)

@@ -245,9 +245,9 @@ describe('项目表格：本轮体验优化', () => {
     expect(wrapper.findAll('th').map((th) => th.text())).toContain('创建日期')
     expect(wrapper.text()).toContain('2026/09/01')
 
-    const ownerButton = wrapper.findAll('.creator-filter-btn').find((node) => node.text().includes('全部负责人'))!
-    await ownerButton.trigger('click')
-    await wrapper.findAll('.creator-filter-menu button').find((node) => node.text().includes('娃弟'))!.trigger('click')
+    const filterButton = wrapper.get('.task-filter-btn')
+    await filterButton.trigger('click')
+    await wrapper.findAll('.task-filter-popover button').find((node) => node.text().includes('娃弟'))!.trigger('click')
     const titles = wrapper.findAll('.task-row').map((node) => node.text())
     expect(titles).toHaveLength(1)
     expect(titles[0]).toContain(tasks[0]!.title)
