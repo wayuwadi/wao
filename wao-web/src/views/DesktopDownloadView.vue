@@ -19,7 +19,11 @@ const loading = ref(true)
 const available = ref<Record<'windows' | 'macos', boolean>>({ windows: false, macos: false })
 
 const downloads = computed(() => orderedDesktopDownloads(platform.value))
-const versionText = computed(() => latest.value?.version ? `历史版本 v${latest.value.version}` : '版本信息暂不可用')
+const versionText = computed(() => (latest.value?.version ? `历史版本 v${latest.value.version}` : '版本信息暂不可用'))
+const primaryDownloadId = computed<'windows' | 'macos' | null>(() => {
+  const firstAvailable = downloads.value.find((item) => available.value[item.id])
+  return firstAvailable?.id ?? null
+})
 
 async function exists(url: string) {
   try {
@@ -40,7 +44,7 @@ onMounted(async () => {
     ])
     const contentType = manifestResponse.headers.get('content-type') ?? ''
     if (manifestResponse.ok && contentType.includes('application/json')) {
-      latest.value = await manifestResponse.json() as LatestManifest
+      latest.value = (await manifestResponse.json()) as LatestManifest
     }
     available.value = latest.value?.version ? { windows, macos } : { windows: false, macos: false }
   } finally {
@@ -51,69 +55,392 @@ onMounted(async () => {
 
 <template>
   <main class="desktop-page">
-    <header class="desktop-header">
-      <a class="brand" href="/" aria-label="返回 WAO"><WaoLogo wordmark /><b>历史桌面宠物</b></a>
-      <a class="back" href="/"><i class="ri-arrow-left-line"></i>返回网页版</a>
-    </header>
+    <article class="utility-card">
+      <header class="card-header">
+        <a class="brand" href="/" aria-label="返回 WAO">
+          <WaoLogo wordmark />
+          <span class="brand-tag">历史桌面宠物</span>
+        </a>
+        <a class="btn-secondary" href="/">
+          <i class="ri-arrow-left-line" aria-hidden="true"></i>
+          返回网页版
+        </a>
+      </header>
 
-    <section class="hero">
-      <div class="hero-copy">
-        <span class="eyebrow">WAO · 历史安装包</span>
-        <h1>历史桌面宠物安装包</h1>
-        <p>当前仅维护浏览器版本。此处保留旧桌面宠物安装包与说明，不再发布客户端新版。</p>
-        <div class="status"><i :class="loading ? 'ri-loader-4-line spin' : 'ri-checkbox-circle-line'"></i>{{ loading ? '正在读取发布状态…' : versionText }}</div>
-      </div>
-      <div class="pet-preview" aria-label="WAO 桌面宠物预览">
-        <div class="preview-bubble">今天也一起，把重要的事情慢慢做好。</div>
-        <img :src="fruitKernelRaccoon" alt="WAO 果核狸桌面宠物">
-      </div>
-    </section>
+      <section class="hero">
+        <div class="hero-copy">
+          <h1>历史桌面宠物安装包</h1>
+          <p class="lead">当前仅维护浏览器版本，此处保留旧桌面宠物安装包与说明，不再发布客户端新版。</p>
+          <div class="status" role="status">
+            <i :class="loading ? 'ri-time-line' : 'ri-checkbox-circle-line'" aria-hidden="true"></i>
+            <span>{{ loading ? '正在读取发布状态…' : versionText }}</span>
+          </div>
+        </div>
+        <div class="pet-preview" aria-label="WAO 桌面宠物预览">
+          <img :src="fruitKernelRaccoon" alt="WAO 果核狸桌面宠物" />
+        </div>
+      </section>
 
-    <section class="downloads" aria-labelledby="download-title">
-      <div class="section-heading"><span>01</span><div><h2 id="download-title">选择你的电脑</h2><p>已把当前系统排在前面，也可以手动下载另一平台。</p></div></div>
-      <div class="download-grid">
-        <article v-for="item in downloads" :key="item.id" :class="{ recommended: platform === item.id }">
-          <span v-if="platform === item.id" class="recommended-label">适合当前电脑</span>
-          <div class="platform-icon"><i :class="item.id === 'windows' ? 'ri-windows-fill' : 'ri-apple-fill'"></i></div>
-          <h3>{{ item.label }}</h3>
-          <p>{{ item.detail }}</p>
-          <a v-if="available[item.id]" :href="item.href" download><i class="ri-download-cloud-2-line"></i>下载安装包</a>
-          <button v-else disabled><i class="ri-time-line"></i>{{ loading ? '正在检查…' : '未找到历史安装包' }}</button>
-          <small>{{ item.fileName }}</small>
-        </article>
-      </div>
-    </section>
+      <section class="downloads" aria-labelledby="download-title">
+        <div class="section-heading">
+          <h2 id="download-title">选择平台下载</h2>
+          <p>已优先排序当前系统，也可手动下载另一平台。</p>
+        </div>
 
-    <section class="steps">
-      <div class="section-heading"><span>02</span><div><h2>第一次安装之后</h2><p>以下说明适用于已发布的历史版本。</p></div></div>
-      <div class="step-grid">
-        <article><b>1</b><i class="ri-drag-move-2-line"></i><h3>放在顺手的位置</h3><p>拖动宠物到桌面任意位置；隐藏后可从系统托盘或菜单栏重新唤回。</p></article>
-        <article><b>2</b><i class="ri-refresh-line"></i><h3>原版本的更新入口</h3><p>旧版本保留更新入口，当前已停止客户端发布。</p></article>
-        <article><b>3</b><i class="ri-shield-check-line"></i><h3>确认后快速更新</h3><p>更新包通过专用签名校验，下载完成后自动安装并重启。</p></article>
-      </div>
-    </section>
+        <div class="download-list">
+          <div
+            v-for="item in downloads"
+            :key="item.id"
+            class="download-row"
+            :class="{ recommended: platform === item.id }"
+          >
+            <div class="platform-meta">
+              <div class="platform-icon" aria-hidden="true">
+                <i :class="item.id === 'windows' ? 'ri-windows-fill' : 'ri-apple-fill'"></i>
+              </div>
+              <div class="platform-text">
+                <div class="platform-title">
+                  <h3>{{ item.label }}</h3>
+                  <span v-if="platform === item.id" class="recommended-label">适合当前电脑</span>
+                </div>
+                <p>{{ item.detail }}</p>
+                <small>{{ item.fileName }}</small>
+              </div>
+            </div>
 
-    <aside class="install-note">
-      <i class="ri-information-line"></i>
-      <div><b>关于首次安装提示</b><p>当前是少量自用版本，尚未购买 Windows Authenticode 与 Apple Developer ID 证书。Windows 可能显示 SmartScreen；macOS 可能需要在“隐私与安全性”中确认打开。应用内后续更新仍会强制验证 WAO 的独立更新签名。</p></div>
-    </aside>
+            <div class="platform-action">
+              <a
+                v-if="available[item.id]"
+                :href="item.href"
+                download
+                :class="primaryDownloadId === item.id ? 'btn-primary' : 'btn-secondary'"
+              >
+                <i class="ri-download-cloud-2-line" aria-hidden="true"></i>
+                下载安装包
+              </a>
+              <button v-else type="button" class="btn-disabled" disabled>
+                <i class="ri-time-line" aria-hidden="true"></i>
+                {{ loading ? '正在检查…' : '未找到历史安装包' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="install-note">
+        <i class="ri-information-line" aria-hidden="true"></i>
+        <div>
+          <strong>首次安装提示</strong>
+          <p>
+            历史自用版本未包含商业代码签名：Windows 可能触发 SmartScreen，macOS 需在“隐私与安全性”中确认打开。
+          </p>
+        </div>
+      </aside>
+    </article>
   </main>
 </template>
 
 <style scoped>
-.desktop-page { min-height: 100vh; color: var(--wao-text); background: radial-gradient(circle at 82% 14%, var(--wao-primary-soft) 0, transparent 30%), var(--wao-bg-page); font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; }
-.desktop-header { height: 68px; display: flex; align-items: center; justify-content: space-between; max-width: 1120px; margin: auto; padding: 0 28px; }
-.brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }.brand b { font-size: 14px; }
-.back { display: flex; align-items: center; gap: 5px; color: var(--wao-text-3); text-decoration: none; font-size: 13px; }.back:hover { color: var(--wao-primary-text); }
-.hero { max-width: 1064px; min-height: 470px; margin: auto; padding: 62px 34px 42px; display: grid; grid-template-columns: 1.2fr .8fr; align-items: center; gap: 60px; }
-.eyebrow { color: var(--wao-primary-text); font-size: 11px; font-weight: 800; letter-spacing: 2px; }.hero h1 { margin: 14px 0 18px; font-size: clamp(36px, 4.6vw, 58px); line-height: 1.12; letter-spacing: -2px; }.hero-copy > p { max-width: 590px; color: var(--wao-text-3); font-size: 16px; line-height: 1.8; }.status { width: fit-content; margin-top: 26px; padding: 9px 14px; border: 1px solid var(--wao-line); border-radius: 99px; background: color-mix(in srgb,var(--wao-bg-card) 75%,transparent); color: var(--wao-text-2); font-size: 12px; }.status i { margin-right: 7px; color: var(--wao-primary-text); }
-.pet-preview { position: relative; width: min(310px, 100%); height: 340px; justify-self: center; animation: hover 3s ease-in-out infinite; }.preview-bubble { position: absolute; top: 0; left: 5px; right: 5px; padding: 18px 20px; border: 1px solid var(--wao-line); border-radius: 20px; background: color-mix(in srgb,var(--wao-bg-card) 90%,transparent); box-shadow: var(--wao-shadow-pop); color: var(--wao-text-2); font-size: 13px; text-align: center; }.preview-bubble::after { content: ''; position: absolute; left: 50%; bottom: -8px; width: 15px; height: 15px; background: var(--wao-bg-card); border-right: 1px solid var(--wao-line); border-bottom: 1px solid var(--wao-line); transform: translateX(-50%) rotate(45deg); }
-.pet-preview img { position: absolute; inset-inline: 0; bottom: 4px; width: min(270px, 100%); margin-inline: auto; height: 250px; object-fit: contain; filter: drop-shadow(0 18px 24px #34366a2b); }
-.downloads,.steps { max-width: 1064px; margin: auto; padding: 58px 34px; }.section-heading { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 28px; }.section-heading > span { color: var(--wao-primary-text); font-size: 11px; font-weight: 800; letter-spacing: 1px; margin-top: 6px; }.section-heading h2 { margin: 0; font-size: 25px; }.section-heading p { margin: 7px 0 0; color: var(--wao-text-3); font-size: 13px; }
-.download-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px; }.download-grid article { position: relative; padding: 28px; border: 1px solid var(--wao-line); border-radius: 20px; background: var(--wao-bg-card); box-shadow: var(--wao-shadow-card-hover-2); }.download-grid article.recommended { border-color: var(--wao-primary); box-shadow: var(--wao-shadow-pop); }.recommended-label { position: absolute; top: 15px; right: 15px; padding: 5px 8px; border-radius: 99px; color: var(--wao-primary-text); background: var(--wao-primary-soft); font-size: 10px; font-weight: 700; }.platform-icon { width: 50px; height: 50px; display: grid; place-items: center; border-radius: 14px; color: var(--wao-primary-text); background: var(--wao-primary-soft); font-size: 25px; }.download-grid h3 { margin: 18px 0 6px; font-size: 20px; }.download-grid p { margin: 0 0 22px; color: var(--wao-text-3); font-size: 13px; }.download-grid a,.download-grid button { width: 100%; height: 42px; display: flex; align-items: center; justify-content: center; gap: 7px; border: 0; border-radius: 11px; color: white; background: var(--wao-primary); text-decoration: none; font-weight: 700; font-size: 13px; cursor: pointer; }.download-grid button:disabled { color: var(--wao-text-weak); background: var(--wao-bg-hover-2); cursor: default; }.download-grid small { display: block; margin-top: 10px; color: var(--wao-text-weak); font-size: 10px; text-align: center; }
-.step-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; }.step-grid article { position: relative; padding: 25px 23px; border-radius: 18px; background: var(--wao-primary-soft); }.step-grid article > b { position: absolute; right: 18px; top: 15px; color: var(--wao-primary-line); font-size: 28px; }.step-grid i { color: var(--wao-primary-text); font-size: 24px; }.step-grid h3 { margin: 17px 0 8px; font-size: 15px; }.step-grid p { margin: 0; color: var(--wao-text-3); font-size: 12px; line-height: 1.7; }
-.install-note { max-width: 996px; margin: 8px auto 70px; padding: 20px 22px; display: flex; gap: 13px; border: 1px solid var(--wao-warning-bg); border-radius: 15px; background: var(--wao-warning-bg); color: var(--wao-warning-strong); }.install-note > i { color: var(--wao-warning); font-size: 20px; }.install-note b { font-size: 13px; }.install-note p { margin: 5px 0 0; font-size: 12px; line-height: 1.7; }
-.spin { display: inline-block; animation: spin 1s linear infinite; }@keyframes spin { to { transform: rotate(360deg); } }@keyframes hover { 50% { transform: translateY(-8px); } }
-@media (max-width:760px) { .desktop-header { padding: 0 18px; }.hero { grid-template-columns: minmax(0, 1fr); padding: 44px 22px 20px; gap: 20px; }.hero h1 { font-size: 38px; }.pet-preview { transform: scale(.82); margin: -20px auto; }.downloads,.steps { padding: 44px 22px; }.download-grid,.step-grid { grid-template-columns: 1fr; }.install-note { margin: 8px 22px 50px; } }
-@media (prefers-reduced-motion:reduce) { * { animation-duration: .001ms !important; animation-iteration-count: 1 !important; } }
+.desktop-page {
+  min-height: 100vh;
+  padding: 36px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  color: var(--wao-text);
+  background: var(--wao-bg-sub);
+  font-family: var(--wao-font);
+}
+
+.utility-card {
+  width: min(760px, 100%);
+  padding: 28px;
+  box-sizing: border-box;
+  background: var(--wao-bg-card);
+  border: 1px solid var(--border-subtle, var(--wao-line));
+  border-radius: var(--wao-radius-modal);
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--wao-divider);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--wao-text);
+  text-decoration: none;
+}
+
+.brand-tag {
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+  color: var(--wao-text-2);
+}
+
+.hero {
+  padding: 24px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 24px;
+  border-bottom: 1px solid var(--wao-divider);
+}
+
+.hero h1 {
+  margin: 0;
+  font-size: var(--wao-font-title);
+  line-height: var(--wao-line-heading);
+  color: var(--wao-text);
+}
+
+.lead {
+  margin: 10px 0 0;
+  font-size: var(--wao-font-body);
+  line-height: var(--wao-line-body);
+  color: var(--wao-text-3);
+}
+
+.status {
+  margin-top: 16px;
+  padding: 6px 12px;
+  width: fit-content;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+}
+
+.status i {
+  color: var(--wao-primary-text);
+}
+
+.pet-preview {
+  width: 96px;
+  height: 96px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-sub);
+}
+
+.pet-preview img {
+  width: 80px;
+  height: 80px;
+  object-fit: contain;
+}
+
+.downloads {
+  padding: 22px 0;
+}
+
+.section-heading h2 {
+  margin: 0;
+  font-size: var(--wao-font-section);
+  color: var(--wao-text);
+}
+
+.section-heading p {
+  margin: 6px 0 0;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+}
+
+.download-list {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.download-row {
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-sub);
+}
+
+.download-row.recommended {
+  background: var(--wao-primary-tint);
+}
+
+.platform-meta {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.platform-icon {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: var(--wao-radius-nav);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-title);
+}
+
+.platform-text {
+  min-width: 0;
+}
+
+.platform-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.platform-title h3 {
+  margin: 0;
+  font-size: var(--wao-font-card-title);
+  color: var(--wao-text);
+}
+
+.recommended-label {
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+}
+
+.platform-text p {
+  margin: 4px 0 0;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+}
+
+.platform-text small {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  word-break: break-all;
+}
+
+.platform-action {
+  flex: 0 0 auto;
+}
+
+.btn-primary,
+.btn-secondary,
+.btn-disabled {
+  height: 36px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--wao-radius-control);
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.btn-primary {
+  border: 1px solid var(--wao-primary);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  cursor: pointer;
+}
+
+.btn-primary:hover {
+  background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
+}
+
+.btn-secondary {
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  cursor: pointer;
+}
+
+.btn-secondary:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.btn-disabled {
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-3);
+  cursor: not-allowed;
+}
+
+.install-note {
+  padding-top: 18px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-top: 1px solid var(--wao-divider);
+  color: var(--wao-text-2);
+}
+
+.install-note > i {
+  margin-top: 2px;
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-card-title);
+}
+
+.install-note strong {
+  display: block;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text);
+}
+
+.install-note p {
+  margin: 4px 0 0;
+  font-size: var(--wao-font-caption);
+  line-height: var(--wao-line-body);
+  color: var(--wao-text-3);
+}
+
+@media (max-width: 680px) {
+  .desktop-page {
+    padding: 18px 12px;
+    align-items: flex-start;
+  }
+
+  .utility-card {
+    padding: 20px 16px;
+  }
+
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .download-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .platform-action .btn-primary,
+  .platform-action .btn-secondary,
+  .platform-action .btn-disabled {
+    width: 100%;
+    box-sizing: border-box;
+  }
+}
 </style>

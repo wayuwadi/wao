@@ -14,13 +14,24 @@ const state = ref<State>('loading')
 const frameKey = ref(0)
 const slow = ref(false)
 let frameTimer: ReturnType<typeof setTimeout> | undefined
-watch([state, frameKey], () => {
-  clearTimeout(frameTimer)
-  slow.value = false
-  if (state.value === 'loading') frameTimer = setTimeout(() => { slow.value = true }, 15_000)
-}, { immediate: true, flush: 'sync' })
-onBeforeUnmount(() => { clearTimeout(frameTimer) })
 
+watch(
+  [state, frameKey],
+  () => {
+    clearTimeout(frameTimer)
+    slow.value = false
+    if (state.value === 'loading') {
+      frameTimer = setTimeout(() => {
+        slow.value = true
+      }, 15_000)
+    }
+  },
+  { immediate: true, flush: 'sync' },
+)
+
+onBeforeUnmount(() => {
+  clearTimeout(frameTimer)
+})
 
 const linkId = computed(() => String(route.params.linkId ?? ''))
 const link = computed(() => quickLinks.links.value.find((item) => item.id === linkId.value))
@@ -53,18 +64,39 @@ onMounted(async () => {
 
 <template>
   <section class="quick-link-host">
-    <div class="quick-link-toolbar">
-      <div>
-        <span class="status-dot" :class="state"></span>
-        <span>{{ state === 'ready' ? `「${link?.label ?? '快捷链接'}」页面已载入` : state === 'error' ? '页面未能载入' : state === 'missing' ? '快捷链接不存在' : '正在加载快捷链接' }}</span>
+    <header class="quick-link-toolbar">
+      <div class="toolbar-status">
+        <span class="status-dot" :class="state" aria-hidden="true"></span>
+        <span>{{
+          state === 'ready'
+            ? `「${link?.label ?? '快捷链接'}」页面已载入`
+            : state === 'error'
+              ? '页面未能载入'
+              : state === 'missing'
+                ? '快捷链接不存在'
+                : '正在加载快捷链接'
+        }}</span>
       </div>
       <div class="actions">
-        <button v-if="link" type="button" @click="loadFrame"><i class="ri-refresh-line"></i>重新加载</button>
-        <a v-if="link" :href="link.url" target="_blank" rel="noopener"><i class="ri-external-link-line"></i>新页面打开</a>
+        <button v-if="link" type="button" class="btn-secondary" @click="loadFrame">
+          <i class="ri-refresh-line" aria-hidden="true"></i>
+          重新加载
+        </button>
+        <a v-if="link" class="btn-secondary" :href="link.url" target="_blank" rel="noopener">
+          <i class="ri-external-link-line" aria-hidden="true"></i>
+          新页面打开
+        </a>
       </div>
-    </div>
+    </header>
 
-    <p v-if="link" class="embed-help" role="status">{{ slow ? '加载时间较长。可以继续等待、重新加载，或在新页面打开。' : '若页面空白、提示登录或无法显示，请在新页面打开；页面载入不代表应用已登录或可用。' }}</p>
+    <p v-if="link" class="embed-help" role="status">
+      {{
+        slow
+          ? '加载耗时较长，可继续等待、重新加载或在新页面打开。'
+          : '若页面空白或需登录，请在新页面打开。'
+      }}
+    </p>
+
     <div class="quick-link-frame-wrap">
       <iframe
         v-if="link"
@@ -77,46 +109,233 @@ onMounted(async () => {
         @error="state = 'error'"
       ></iframe>
 
-      <div v-if="state === 'loading' && (!slow || !link)" class="state-card overlay" role="status">
-        <span class="spinner"></span>
-        <strong>正在打开{{ link?.label ? `「${link.label}」` : '快捷链接' }}</strong>
-        <p>站内地址会沿用当前 WAO 登录状态。</p>
+      <div v-if="state === 'loading' && (!slow || !link)" class="state-stage overlay" role="status">
+        <div class="state-card">
+          <span class="state-icon" aria-hidden="true">
+            <i class="ri-links-line"></i>
+          </span>
+          <strong>正在打开{{ link?.label ? `「${link.label}」` : '快捷链接' }}</strong>
+          <p>站内地址会沿用当前登录状态。</p>
+        </div>
       </div>
 
-      <div v-else-if="state === 'error'" class="state-card" role="alert">
-        <strong>页面未能载入</strong><p>可以重新加载，或使用上方“新页面打开”。</p>
-        <button type="button" @click="loadFrame">重新加载</button>
+      <div v-else-if="state === 'error'" class="state-stage" role="alert">
+        <div class="state-card">
+          <span class="state-icon bad" aria-hidden="true">
+            <i class="ri-error-warning-line"></i>
+          </span>
+          <strong>页面未能载入</strong>
+          <p>请重新加载，或点击上方“新页面打开”。</p>
+          <button type="button" class="btn-primary" @click="loadFrame">重新加载</button>
+        </div>
       </div>
-      <div v-else-if="state === 'missing'" class="state-card">
-        <i class="ri-link-unlink-m"></i>
-        <strong>这个快捷链接不存在或已被删除</strong>
-        <p>链接标识：{{ linkId }}</p>
-        <button type="button" @click="router.push('/settings?tab=navigation')">管理快捷链接</button>
+
+      <div v-else-if="state === 'missing'" class="state-stage">
+        <div class="state-card">
+          <span class="state-icon" aria-hidden="true">
+            <i class="ri-link-unlink-m"></i>
+          </span>
+          <strong>快捷链接不存在或已删除</strong>
+          <p>标识：{{ linkId || '未知' }}</p>
+          <button type="button" class="btn-primary" @click="router.push('/settings?tab=navigation')">
+            管理快捷链接
+          </button>
+        </div>
       </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.embed-help { flex: none; margin: 0; padding: 8px 14px; font-size: 12px; line-height: 1.6; color: var(--wao-text-weak); background: var(--wao-bg-sub); border-bottom: 1px solid var(--wao-line); }
-.quick-link-host { min-height: 560px; height: calc(100vh - var(--wao-header-h) - 42px); display: flex; flex-direction: column; background: var(--wao-bg-page); }
-.quick-link-toolbar { height: 42px; padding: 0 14px; flex: none; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--wao-line); background: var(--wao-bg-card); color: var(--wao-text-weak); font-size: 12px; }
-.quick-link-toolbar > div { display: flex; align-items: center; gap: 7px; }
-.status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--wao-warning); outline: 3px solid var(--wao-warning-bg); }
-.status-dot.ready { background: var(--wao-text-weak); outline: none; }
-.status-dot.missing { background: var(--wao-danger); outline: 3px solid var(--wao-danger-bg); }
-.actions { display: flex; gap: 5px; }
-.actions button, .actions a { height: 28px; padding: 0 9px; display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--wao-line); border-radius: 7px; background: var(--wao-bg-card); color: var(--wao-text-2); text-decoration: none; cursor: pointer; }
-.actions button:hover, .actions a:hover { background: var(--wao-bg-hover-2); }
-.quick-link-frame-wrap { position: relative; flex: 1; min-height: 0; }
-.quick-link-frame { width: 100%; height: 100%; display: block; border: 0; background: var(--wao-bg-page); }
-.state-card { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 9px; background: var(--wao-bg-sub); text-align: center; color: var(--wao-text-weak); }
-.state-card.overlay { z-index: 1; }
-.state-card > i { font-size: 42px; color: var(--wao-primary-text); }
-.state-card strong { color: var(--wao-text); font-size: 15px; }
-.state-card p { margin: 0; font-size: 12px; }
-.state-card button { height: 34px; margin-top: 7px; padding: 0 15px; border: 0; border-radius: 8px; background: var(--wao-primary); color: var(--wao-on-primary); cursor: pointer; }
-.spinner { width: 23px; height: 23px; border: 3px solid var(--wao-primary-soft); border-top-color: var(--wao-primary); border-radius: 50%; animation: spin .8s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (max-width: 760px) { .quick-link-host { height: calc(100dvh - 112px); min-height: 420px; } .quick-link-toolbar { padding: 0 9px; } .quick-link-toolbar > div:first-child { display: none; } .actions { width: 100%; justify-content: flex-end; } }
+.quick-link-host {
+  min-height: 560px;
+  height: calc(100vh - var(--wao-header-h) - 42px);
+  display: flex;
+  flex-direction: column;
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font-family: var(--wao-font);
+}
+
+.quick-link-toolbar {
+  height: 44px;
+  padding: 0 14px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--border-subtle, var(--wao-line));
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+}
+
+.toolbar-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--wao-warning);
+}
+
+.status-dot.ready {
+  background: var(--wao-success);
+}
+
+.status-dot.error,
+.status-dot.missing {
+  background: var(--wao-danger);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-secondary {
+  height: 30px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.btn-secondary:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.embed-help {
+  flex: none;
+  margin: 0;
+  padding: 8px 14px;
+  font-size: var(--wao-font-caption);
+  line-height: var(--wao-line-body);
+  color: var(--wao-text-3);
+  background: var(--wao-bg-sub);
+  border-bottom: 1px solid var(--wao-divider);
+}
+
+.quick-link-frame-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.quick-link-frame {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border: 0;
+  background: var(--wao-bg-page);
+}
+
+.state-stage {
+  position: absolute;
+  inset: 0;
+  padding: 24px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--wao-bg-sub);
+}
+
+.state-stage.overlay {
+  z-index: 1;
+}
+
+.state-card {
+  width: min(400px, 100%);
+  padding: 28px 24px;
+  box-sizing: border-box;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  text-align: center;
+  background: var(--wao-bg-card);
+  border: 1px solid var(--border-subtle, var(--wao-line));
+  border-radius: var(--wao-radius-modal);
+}
+
+.state-icon {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-title);
+}
+
+.state-icon.bad {
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+}
+
+.state-card strong {
+  color: var(--wao-text);
+  font-size: var(--wao-font-card-title);
+}
+
+.state-card p {
+  margin: 0;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+}
+
+.btn-primary {
+  height: 36px;
+  margin-top: 6px;
+  padding: 0 16px;
+  border: 1px solid var(--wao-primary);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-primary:hover {
+  background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
+}
+
+@media (max-width: 760px) {
+  .quick-link-host {
+    height: calc(100dvh - 112px);
+    min-height: 420px;
+  }
+
+  .quick-link-toolbar {
+    padding: 0 10px;
+  }
+
+  .toolbar-status {
+    display: none;
+  }
+
+  .actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
 </style>
