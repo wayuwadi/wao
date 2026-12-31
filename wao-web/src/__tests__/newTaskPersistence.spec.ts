@@ -446,6 +446,71 @@ describe('新建任务的落库反馈', () => {
     expect(data.tasksByProject('p1')).toHaveLength(before + 1)
     wrapper.unmount()
   })
+
+  it('Wave 9A 减噪结构：标题与描述立主角、删常驻教程废话、紧凑属性胶囊按需展开并支持快捷提交', async () => {
+    putTask.mockImplementation(savedTask)
+    const wrapper = mount(NewTaskModal, {
+      global: {
+        stubs: {
+          MarkdownEditor: {
+            props: ['modelValue', 'placeholder', 'readonly'],
+            template: '<div class="md-placeholder-stub" :data-placeholder="placeholder" />',
+          },
+        },
+      },
+    })
+
+    // 删除描述标签旁常驻操作指南，提示退入编辑器 placeholder
+    expect(wrapper.find('.label-hint').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('敲 ## 变标题、- 变列表；粘贴或拖入的截图会插在光标处')
+    expect(wrapper.get('.md-placeholder-stub').attributes('data-placeholder')).toContain('Markdown')
+
+    // 标题+描述主角区位于紧凑属性胶囊栏之前
+    const hero = wrapper.get('.task-hero').element
+    const attrBar = wrapper.get('.task-attr-bar').element
+    expect(hero.compareDocumentPosition(attrBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // 折叠态仅展示紧凑单行属性胶囊，排期详情默认收起
+    const details = wrapper.get<HTMLDetailsElement>('.task-attr-details').element
+    expect(details.open).toBe(false)
+    const pills = wrapper.findAll('.task-attr-bar .task-pill')
+    expect(pills.map((pill) => pill.text())).toEqual(['收集箱', '截止日期', 'P2', '执行时段', '类型与标签'])
+
+    // 点按胶囊展开属性详情并可更新清单、截止日期、优先级、排期与标签
+    await pills[1]!.trigger('click')
+    expect(details.open).toBe(true)
+    const quickToday = wrapper.findAll('.task-mini-chip').find((btn) => btn.text() === '今天')!
+    await quickToday.trigger('click')
+    expect(wrapper.findAll('.task-attr-bar .task-pill')[1]!.text()).toBe('截止 今天')
+
+    await wrapper.get('[aria-label="优先级"]').setValue('P1')
+    expect(wrapper.findAll('.task-attr-bar .task-pill')[2]!.text()).toBe('P1')
+
+    await wrapper.get('[aria-label="所属清单"]').setValue(data.projects[0]!.id)
+    expect(wrapper.findAll('.task-attr-bar .task-pill')[0]!.text()).toBe(data.projects[0]!.name)
+
+    await wrapper.get('input[placeholder="用逗号分隔"]').setValue('设计，前端')
+    expect(wrapper.findAll('.task-attr-bar .task-pill')[4]!.text()).toContain('标签 2')
+
+    // 再次点按同一胶囊折叠收起
+    await pills[1]!.trigger('click')
+    expect(details.open).toBe(false)
+
+    // Ctrl+Enter 快捷提交（中文输入法组词态不误提交）
+    await wrapper.get('.title-input').setValue('减噪标杆任务')
+    await wrapper.get('.modal').trigger('keydown', { key: 'Enter', ctrlKey: true, isComposing: true })
+    expect(putTask).not.toHaveBeenCalled()
+    await wrapper.get('.modal').trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await flushPromises()
+    expect(putTask).toHaveBeenCalledTimes(1)
+    expect(data.tasks[0]).toMatchObject({
+      title: '减噪标杆任务',
+      project: data.projects[0]!.id,
+      pr: 'P1',
+      due: data.today,
+    })
+    wrapper.unmount()
+  })
 })
 
 vi.mock('@/api/favorites', async original => ({ ...await original<typeof import('@/api/favorites')>(), fetchPreference: vi.fn().mockResolvedValue(''), savePreference: vi.fn().mockResolvedValue(undefined) }))

@@ -465,4 +465,52 @@ describe('聊天中的只读文字副本', () => {
     expect(body().get('.share-preview-title').text()).toBe('季度复盘文档')
     docDialog.unmount()
   })
+
+  it('Wave 9A 减噪结构：简洁顶栏无副标题、1 层浅底预览无长提示废话、安全边界保留于底栏与按钮提示，支持滚底渐隐', async () => {
+    const dialog = await open()
+    const header = body().get('header.dialog-heading')
+    expect(header.get('h2').text()).toBe('分享到会话')
+    expect(header.find('p').exists()).toBe(false)
+    expect(header.find('.title-icon').exists()).toBe(false)
+
+    // 无旧版大段常驻提示，安全只读边界收敛至底栏单行备注与发送按钮 title
+    expect(body().find('.share-preview-hint').exists()).toBe(false)
+    expect(body().get('.share-footer-note').text()).toContain('只读文字副本')
+    expect(button('发送').attributes('title')).toContain('文字副本')
+
+    // 可滚动会话列表具备条件底部渐隐遮罩
+    const targetList = body().get('.share-target-list').element as HTMLElement
+    Object.defineProperty(targetList, 'scrollHeight', { value: 480, configurable: true })
+    Object.defineProperty(targetList, 'clientHeight', { value: 240, configurable: true })
+    Object.defineProperty(targetList, 'scrollTop', { value: 0, writable: true, configurable: true })
+    await body().get('.share-target-list').trigger('scroll')
+    expect(body().get('.share-target-list').classes()).toContain('has-more-below')
+
+    targetList.scrollTop = 240
+    await body().get('.share-target-list').trigger('scroll')
+    expect(body().get('.share-target-list').classes()).not.toContain('has-more-below')
+
+    // 多选时发送按钮反映目标计数，功能零缩减
+    await targetRow('甲').trigger('click')
+    await targetRow('测试组').trigger('click')
+    expect(button('发送').text()).toBe('发送 (2)')
+    dialog.unmount()
+
+    // 确认模式同样去装饰图标与长段 confirm-hint，保留只发链接与发送副本双能力
+    const confirmDialog = mount(ChatShareDialog, {
+      props: { source: { kind: 'note', id: saved.id }, roomTitle: '讨论群' },
+      global,
+    })
+    await flushPromises()
+    expect(body().get('header.dialog-heading h2').text()).toBe('分享到会话')
+    expect(body().find('header.dialog-heading .title-icon').exists()).toBe(false)
+    expect(body().find('.confirm-hint').exists()).toBe(false)
+    expect(body().get('.share-footer-note').text()).toContain('讨论群')
+    expect(button('发送副本').attributes('title')).toContain('文字副本')
+    await button('只发链接').trigger('click')
+    expect(confirmDialog.emitted('confirm')?.[0]).toEqual(['link'])
+    await button('发送副本').trigger('click')
+    expect(confirmDialog.emitted('confirm')?.[1]?.[0]).toMatchObject({ kind: 'note', text: '正文' })
+    confirmDialog.unmount()
+  })
 })

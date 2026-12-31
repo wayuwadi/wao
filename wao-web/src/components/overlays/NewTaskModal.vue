@@ -7,14 +7,18 @@ import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import TaskHashLabels from '@/components/task/TaskHashLabels.vue'
-import TaskCaptureFields from '@/components/task/TaskCaptureFields.vue'
-import { capturePayload } from '@/utils/taskCapture'
+import TaskLabelChip from '@/components/task/TaskLabelChip.vue'
+import { capturePayload, recognizeTaskTime, type CaptureFields } from '@/utils/taskCapture'
+import { splitTaskTags } from '@/utils/taskLabelText'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
 import { shiftDay } from '@/utils/taskDeadline'
+import { isApplePlatform } from '@/utils/platform'
 import { toast } from '@/composables/toast'
 // 异步加载，理由同 TaskDrawer：ProseMirror 不进首屏包。
 const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/MarkdownEditor.vue'))
 import type { Priority, WorkItemType } from '@/types'
+
+type AttrSection = 'project' | 'due' | 'priority' | 'schedule' | 'more'
 
 const data = useDataStore()
 const session = useSessionStore()
@@ -73,23 +77,167 @@ const pr = ref<Priority>(draft.pendingTaskId ? draft.pr || ui.modalPriority || '
 // 只有明确的截止预设才带入此字段；日历使用独立执行安排预设。
 const QUICK_DUES = ['不设置', '今天', '明天', '周日', '下周一']
 const due = ref(ui.modalDue || (draft.due === '不设置' ? '' : draft.due) || '')
-const dueOptions = computed(() => (ui.modalDue ? [ui.modalDue, ...QUICK_DUES] : QUICK_DUES))
 const scheduleMode = ref<'deadline' | 'date' | 'range'>(
   ui.modalStartAt ? 'range' : ui.modalScheduleDate ? 'date' : draft.scheduleMode || 'deadline',
 )
 const start = ref(ui.modalScheduleDate || draft.start || '')
 const startAt = ref(ui.modalStartAt || draft.startAt || '')
 const endAt = ref(ui.modalEndAt || draft.endAt || '')
-const taskSaved=ref(!!draft.taskSaved)
+const taskSaved = ref(!!draft.taskSaved)
 const titleInput = ref<HTMLInputElement>()
-const tags=ref(draft.tags??'')
-const labels=useTaskLabelsStore()
-const capture=computed({get:()=>({project:project.value,pr:pr.value,due:dueDate(due.value),start:scheduleMode.value==='date'?start.value:'',startAt:scheduleMode.value==='range'?startAt.value:'',endAt:scheduleMode.value==='range'?endAt.value:'',tags:tags.value}),set:v=>{project.value=v.project;pr.value=v.pr;due.value=v.due;start.value=v.start;startAt.value=v.startAt;endAt.value=v.endAt;tags.value=v.tags;scheduleMode.value=v.startAt?'range':v.start?'date':'deadline'}})
+const tags = ref(draft.tags ?? '')
+const labels = useTaskLabelsStore()
+
+const capture = computed<CaptureFields>({
+  get: () => ({
+    project: project.value,
+    pr: pr.value,
+    due: dueDate(due.value),
+    start: scheduleMode.value === 'date' ? start.value : '',
+    startAt: scheduleMode.value === 'range' ? startAt.value : '',
+    endAt: scheduleMode.value === 'range' ? endAt.value : '',
+    tags: tags.value,
+  }),
+  set: (v) => {
+    project.value = v.project
+    pr.value = v.pr
+    due.value = v.due
+    start.value = v.start
+    startAt.value = v.startAt
+    endAt.value = v.endAt
+    tags.value = v.tags
+    scheduleMode.value = v.startAt ? 'range' : v.start ? 'date' : 'deadline'
+  },
+})
+
 const desc = ref(draft.desc ?? source?.desc ?? '')
 const draftState = ref<'saving' | 'saved' | 'error'>('saved')
 const createState = ref<'idle' | 'submitting' | 'error'>('idle')
 const pendingTaskId = ref<string | null>(draft.pendingTaskId ?? null)
 let createGeneration = 0
+
+const attrPanelOpen = ref(false)
+const activeAttrSection = ref<AttrSection | null>(null)
+const attrDetailsRef = ref<HTMLDetailsElement | null>(null)
+const projectSelectRef = ref<HTMLSelectElement | null>(null)
+const dueInputRef = ref<HTMLInputElement | null>(null)
+const prioritySelectRef = ref<HTMLSelectElement | null>(null)
+const startInputRef = ref<HTMLInputElement | null>(null)
+const tagsInputRef = ref<HTMLInputElement | null>(null)
+
+const dismissedTimeTitle = ref('')
+const timePreview = computed(() =>
+  dismissedTimeTitle.value === title.value ? null : recognizeTaskTime(title.value, data.today),
+)
+watch(title, (value) => {
+  if (!value) dismissedTimeTitle.value = ''
+})
+
+const fieldsDisabled = computed(() => taskSaved.value || createState.value === 'submitting')
+const tagList = computed(() => splitTaskTags(tags.value))
+const submitShortcutLabel = computed(() => (isApplePlatform() ? '⌘↵' : 'Ctrl+↵'))
+
+const WORK_ITEM_LABELS: Record<WorkItemType, string> = {
+  requirement: '需求',
+  task: '任务',
+  bug: '缺陷',
+  note: '记录',
+}
+
+function formatShortDate(iso: string): string {
+  if (!iso) return ''
+  if (iso === data.today) return '今天'
+  if (iso === shiftDay(data.today, 1)) return '明天'
+  return iso.length >= 10 ? iso.slice(5, 10) : iso
+}
+
+const projectPillLabel = computed(() => {
+  if (!project.value) return '收集箱'
+  const found = openProjects.value.find((item) => item.id === project.value)
+  return found ? found.name : '清单不可用'
+})
+
+const duePillLabel = computed(() => {
+  const iso = capture.value.due
+  return iso ? `截止 ${formatShortDate(iso)}` : '截止日期'
+})
+
+const hasSchedule = computed(() => Boolean(capture.value.start || capture.value.startAt))
+
+const schedulePillLabel = computed(() => {
+  if (capture.value.startAt) {
+    const startPart = capture.value.startAt.replace('T', ' ').slice(5, 16)
+    const endPart = capture.value.endAt ? capture.value.endAt.slice(11, 16) : ''
+    return endPart ? `${startPart}–${endPart}` : startPart
+  }
+  if (capture.value.start) return `执行 ${formatShortDate(capture.value.start)}`
+  return '执行时段'
+})
+
+const morePillLabel = computed(() => {
+  const parts: string[] = []
+  if (workItemType.value !== 'task') parts.push(WORK_ITEM_LABELS[workItemType.value])
+  if (tagList.value.length > 0) parts.push(`标签 ${tagList.value.length}`)
+  return parts.length ? parts.join(' · ') : '类型与标签'
+})
+
+function updateCapture(key: keyof CaptureFields, event: Event) {
+  if (createState.value === 'submitting' || (taskSaved.value && key !== 'tags')) return
+  const value = (event.target as HTMLInputElement | HTMLSelectElement).value
+  capture.value = { ...capture.value, [key]: value }
+}
+
+function setQuickDue(preset: '今天' | '明天' | '下周一' | '') {
+  if (fieldsDisabled.value) return
+  due.value = preset ? dueDate(preset) : ''
+}
+
+function removeTag(tag: string) {
+  if (createState.value === 'submitting') return
+  tags.value = tagList.value.filter((item) => item !== tag).join('，')
+}
+
+function applyTimePreview() {
+  const result = timePreview.value
+  if (!result || fieldsDisabled.value) return
+  capture.value = {
+    ...capture.value,
+    start: result.start,
+    startAt: result.startAt,
+    endAt: result.endAt,
+  }
+  title.value = result.title || title.value
+  dismissedTimeTitle.value = result.title || title.value
+}
+
+async function toggleAttrSection(section: AttrSection) {
+  if (attrPanelOpen.value && activeAttrSection.value === section) {
+    attrPanelOpen.value = false
+    activeAttrSection.value = null
+    return
+  }
+  attrPanelOpen.value = true
+  activeAttrSection.value = section
+  await nextTick()
+  const target =
+    section === 'project'
+      ? projectSelectRef.value
+      : section === 'due'
+        ? dueInputRef.value
+        : section === 'priority'
+          ? prioritySelectRef.value
+          : section === 'schedule'
+            ? startInputRef.value
+            : tagsInputRef.value
+  if (target && !target.disabled) target.focus({ preventScroll: true })
+}
+
+function onAttrDetailsToggle() {
+  const isOpen = Boolean(attrDetailsRef.value?.open)
+  attrPanelOpen.value = isOpen
+  if (!isOpen) activeAttrSection.value = null
+}
+
 watch(identity, () => { createGeneration++; if (createState.value === 'submitting') createState.value = 'error' }, { flush: 'sync' })
 watch([createState, draftState], () => {
   ui.taskComposerLocked = createState.value === 'submitting' || draftState.value === 'error'
@@ -101,7 +249,7 @@ function saveDraft() {
   if (draftTimer) clearTimeout(draftTimer)
   try {
     localStorage.setItem(DRAFT_KEY, JSON.stringify({
-      taskSaved:taskSaved.value, tags:tags.value, title: title.value, project: project.value, owner: owner.value,
+      taskSaved: taskSaved.value, tags: tags.value, title: title.value, project: project.value, owner: owner.value,
       workItemType: workItemType.value, pr: pr.value, due: due.value, desc: desc.value,
       scheduleMode: scheduleMode.value, start: start.value, startAt: startAt.value, endAt: endAt.value,
       pendingTaskId: pendingTaskId.value,
@@ -187,7 +335,7 @@ async function create() {
     toast('登录账号已变化，请切回原账号继续处理草稿', 'ri-error-warning-line')
     return
   }
-  try { capturePayload(capture.value) } catch(e) { toast(e instanceof Error?e.message:'属性无效','ri-error-warning-line'); return }
+  try { capturePayload(capture.value) } catch (e) { toast(e instanceof Error ? e.message : '属性无效', 'ri-error-warning-line'); return }
   const name = title.value.trim()
   if (!name) return
   if (!taskSaved.value && unavailableProject.value) {
@@ -245,14 +393,38 @@ async function create() {
     return
   }
   if (!active()) return
-  taskSaved.value=true;saveDraft()
-  if((tags.value.trim() || retryingLabels) && createdId) { try { if(!labels.ready)await labels.load();if(!active())return;if(!labels.ready)throw new Error('标签读取失败');await labels.save({...labels.get(createdId),tags:[...new Set(tags.value.split(/[,，]/).map(t=>t.trim()).filter(Boolean))]});if(!active())return } catch { if(!active())return;createState.value='error';toast('任务已保存，标签未保存，请重试','ri-error-warning-line');return } }
+  taskSaved.value = true; saveDraft()
+  if ((tags.value.trim() || retryingLabels) && createdId) {
+    try {
+      if (!labels.ready) await labels.load()
+      if (!active()) return
+      if (!labels.ready) throw new Error('标签读取失败')
+      await labels.save({
+        ...labels.get(createdId),
+        tags: [...new Set(tags.value.split(/[,，]/).map(t => t.trim()).filter(Boolean))],
+      })
+      if (!active()) return
+    } catch {
+      if (!active()) return
+      createState.value = 'error'
+      toast('任务已保存，标签未保存，请重试', 'ri-error-warning-line')
+      return
+    }
+  }
   try { localStorage.removeItem(DRAFT_KEY) } catch { /* 服务器已确认保存，不阻止关闭表单。 */ }
   ui.taskComposerLocked = false
   ui.closeModal()
   if (createdId && ui.modalOpenTaskAfterCreate) ui.openTask(createdId)
   toast(`任务「${name}」已创建`, 'ri-checkbox-circle-fill')
   ui.celebrate()
+}
+
+function onModalKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    event.preventDefault()
+    void create()
+  }
 }
 
 /** 收起只保存草稿；只有明确提交才创建任务，存储失败时保留当前表单。 */
@@ -267,321 +439,836 @@ useOverlayDismiss(() => true, requestClose)
 </script>
 
 <template>
-  <div v-dialog-focus class="modal task quick-task-popover" role="dialog" :aria-label="source ? '添加到待办' : '新建任务'">
+  <div
+    v-dialog-focus
+    class="modal task quick-task-popover"
+    role="dialog"
+    :aria-label="source ? '添加到待办' : '新建任务'"
+    @keydown="onModalKeydown"
+  >
     <div class="head">
       <div class="title">{{ source ? '添加到待办' : '新建任务' }}</div>
       <div class="spacer"></div>
-      <button class="close" type="button" aria-label="收起任务，保留草稿" :disabled="createState === 'submitting'" @click="requestClose"><i class="ri-close-line"></i></button>
+      <button
+        class="close"
+        type="button"
+        aria-label="收起任务，保留草稿"
+        :disabled="createState === 'submitting'"
+        @click="requestClose"
+      >
+        <i class="ri-close-line" aria-hidden="true"></i>
+      </button>
     </div>
-    <div class="modal-body">
-    <input
-      ref="titleInput" v-model="title"
-      class="title-input"
-      enterkeyhint="done"
-      placeholder="要完成什么？例如：整理证件盒"
-      @keydown.enter.prevent="!$event.isComposing && create()" :disabled="taskSaved || createState==='submitting'" aria-label="任务名称"
-    />
-    <TaskHashLabels :anchor="titleInput" v-model:tags="tags" :disabled="taskSaved || createState==='submitting'" />
-    <p v-if="legacyDraftAvailable" class="source-note">旧版草稿仍保存在此浏览器，因缺少账号标识未自动加载。
-      <button type="button" :disabled="!!title || !!desc || !!pendingTaskId" @click="restoreLegacyDraft">恢复旧版草稿</button>
-    </p>
 
-    <p v-if="source" class="source-note">来自：<a v-if="source.sourceUrl" :href="source.sourceUrl" target="_blank" rel="noopener noreferrer">{{ source.sourceTitle }}</a><span v-else>{{ source.sourceTitle }}</span>。原文保留不变。</p>
-    <label class="meta-field type-field"><span>类型</span><select v-model="workItemType" aria-label="工作项类型" class="compact-select" :disabled="taskSaved || createState==='submitting'"><option value="requirement">需求</option><option value="task">任务</option><option value="bug">缺陷</option></select></label>
-    <TaskCaptureFields :projects="openProjects" v-model="capture" :saved="taskSaved" :title="title" :disabled="createState==='submitting'" @title="title=$event" />
-    <div class="label">描述 <span class="label-hint">敲 ## 变标题、- 变列表；粘贴或拖入的截图会插在光标处</span></div>
-    <div class="desc-wrap">
-      <div v-if="pendingShot" class="source-note">
-        待插入截图 · {{ Math.ceil(pendingShot.size / 1024) }} KB
-        <button type="button" :disabled="!descriptionEditor" @click="insertPendingShot">上传并插入描述</button>
-        <button type="button" @click="pendingShot = undefined">移除</button>
+    <div class="modal-body">
+      <div class="task-hero">
+        <input
+          ref="titleInput"
+          v-model="title"
+          class="title-input"
+          enterkeyhint="done"
+          placeholder="要完成什么？例如：整理证件盒"
+          :disabled="fieldsDisabled"
+          aria-label="任务名称"
+          @keydown.enter.prevent="!$event.isComposing && create()"
+        />
+        <TaskHashLabels
+          :anchor="titleInput"
+          v-model:tags="tags"
+          :disabled="fieldsDisabled"
+        />
+
+        <div class="desc-wrap">
+          <MarkdownEditor
+            ref="descriptionEditor"
+            v-model="desc"
+            :readonly="fieldsDisabled"
+            advanced
+            compact
+            bare
+            hide-toolbar
+            hide-image-button
+            hide-character-count
+            allow-h1
+            disable-selection-menu
+            placeholder="添加描述… 支持 Markdown（## 标题、- 列表）、粘贴或拖入截图"
+            :min-height="112"
+            @upload-image="onUploadImage"
+          />
+        </div>
       </div>
-      <MarkdownEditor
-        ref="descriptionEditor"
-        v-model="desc"
-        :readonly="taskSaved || createState==='submitting'"
-        advanced compact bare hide-toolbar allow-h1 disable-selection-menu
-        placeholder="添加描述，输入 / 插入内容"
-        :min-height="110"
-        @upload-image="onUploadImage"
-      />
-    </div>
+
+      <div v-if="timePreview && !taskSaved" class="task-soft-strip task-soft-strip--accent" role="status">
+        <i class="ri-sparkling-line" aria-hidden="true"></i>
+        <span class="strip-text">
+          识别到排期：{{ timePreview.startAt.replace('T', ' ') || timePreview.start }}
+        </span>
+        <div class="strip-actions">
+          <button type="button" class="strip-btn strip-btn--primary" :disabled="fieldsDisabled" @click="applyTimePreview">
+            采用
+          </button>
+          <button type="button" class="strip-btn" :disabled="fieldsDisabled" @click="dismissedTimeTitle = title">
+            忽略
+          </button>
+        </div>
+      </div>
+
+      <div v-if="pendingShot" class="task-soft-strip source-note">
+        <i class="ri-image-add-line" aria-hidden="true"></i>
+        <span class="strip-text">待插入截图 · {{ Math.ceil(pendingShot.size / 1024) }} KB</span>
+        <div class="strip-actions">
+          <button type="button" class="strip-btn strip-btn--primary" :disabled="!descriptionEditor" @click="insertPendingShot">
+            上传并插入描述
+          </button>
+          <button type="button" class="strip-btn" @click="pendingShot = undefined">移除</button>
+        </div>
+      </div>
+
+      <div v-if="source" class="task-soft-strip source-note">
+        <i class="ri-links-line" aria-hidden="true"></i>
+        <span class="strip-text">
+          来自：<a v-if="source.sourceUrl" :href="source.sourceUrl" target="_blank" rel="noopener noreferrer">{{ source.sourceTitle }}</a><span v-else>{{ source.sourceTitle }}</span> · 原文保留不变
+        </span>
+      </div>
+
+      <div v-if="legacyDraftAvailable" class="task-soft-strip source-note">
+        <i class="ri-history-line" aria-hidden="true"></i>
+        <span class="strip-text">旧版草稿仍保存在此浏览器，因缺少账号标识未自动加载。</span>
+        <div class="strip-actions">
+          <button type="button" class="strip-btn strip-btn--primary" :disabled="!!title || !!desc || !!pendingTaskId" @click="restoreLegacyDraft">
+            恢复旧版草稿
+          </button>
+        </div>
+      </div>
+
+      <div v-if="taskSaved" class="task-soft-strip" role="status">
+        <i class="ri-information-line" aria-hidden="true"></i>
+        <span class="strip-text">任务已保存，可调整标签后重试同步，其他属性可在任务详情中修改。</span>
+      </div>
+
+      <div class="task-attr-section">
+        <div class="task-attr-bar" role="toolbar" aria-label="任务属性">
+          <button
+            type="button"
+            class="task-pill"
+            :class="{ 'is-active': !!project, 'is-open': attrPanelOpen && activeAttrSection === 'project' }"
+            :aria-expanded="attrPanelOpen && activeAttrSection === 'project'"
+            title="所属项目 / 清单"
+            @click="toggleAttrSection('project')"
+          >
+            <i :class="project ? 'ri-folder-3-line' : 'ri-inbox-line'" aria-hidden="true"></i>
+            <span class="task-pill-text">{{ projectPillLabel }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="task-pill"
+            :class="{ 'is-active': !!capture.due, 'is-open': attrPanelOpen && activeAttrSection === 'due' }"
+            :aria-expanded="attrPanelOpen && activeAttrSection === 'due'"
+            title="截止日期"
+            @click="toggleAttrSection('due')"
+          >
+            <i class="ri-calendar-event-line" aria-hidden="true"></i>
+            <span class="task-pill-text">{{ duePillLabel }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="task-pill"
+            :class="[`is-pr-${pr.toLowerCase()}`, { 'is-open': attrPanelOpen && activeAttrSection === 'priority' }]"
+            :aria-expanded="attrPanelOpen && activeAttrSection === 'priority'"
+            title="优先级"
+            @click="toggleAttrSection('priority')"
+          >
+            <i class="ri-flag-fill" aria-hidden="true"></i>
+            <span class="task-pill-text">{{ pr }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="task-pill"
+            :class="{ 'is-active': hasSchedule, 'is-open': attrPanelOpen && activeAttrSection === 'schedule' }"
+            :aria-expanded="attrPanelOpen && activeAttrSection === 'schedule'"
+            title="执行日期与时段"
+            @click="toggleAttrSection('schedule')"
+          >
+            <i class="ri-time-line" aria-hidden="true"></i>
+            <span class="task-pill-text">{{ schedulePillLabel }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="task-pill"
+            :class="{
+              'is-active': workItemType !== 'task' || tagList.length > 0,
+              'is-open': attrPanelOpen && activeAttrSection === 'more',
+            }"
+            :aria-expanded="attrPanelOpen && activeAttrSection === 'more'"
+            title="工作项类型与标签"
+            @click="toggleAttrSection('more')"
+          >
+            <i class="ri-price-tag-3-line" aria-hidden="true"></i>
+            <span class="task-pill-text">{{ morePillLabel }}</span>
+          </button>
+        </div>
+
+        <div v-if="tagList.length" class="task-tags-row">
+          <TaskLabelChip
+            v-for="tag in tagList"
+            :key="tag"
+            :tag="tag"
+            removable
+            :disabled="createState === 'submitting'"
+            @remove="removeTag(tag)"
+          />
+        </div>
+
+        <details
+          ref="attrDetailsRef"
+          class="task-attr-details"
+          :open="attrPanelOpen"
+          @toggle="onAttrDetailsToggle"
+        >
+          <summary class="sr-only">清单、日期、优先级与排期</summary>
+          <div class="task-attr-panel">
+            <div class="task-quick-due-row">
+              <span class="task-quick-due-label">快捷截止</span>
+              <button
+                type="button"
+                class="task-mini-chip"
+                :class="{ 'is-selected': capture.due === dueDate('今天') }"
+                :disabled="fieldsDisabled"
+                @click="setQuickDue('今天')"
+              >
+                今天
+              </button>
+              <button
+                type="button"
+                class="task-mini-chip"
+                :class="{ 'is-selected': capture.due === dueDate('明天') }"
+                :disabled="fieldsDisabled"
+                @click="setQuickDue('明天')"
+              >
+                明天
+              </button>
+              <button
+                type="button"
+                class="task-mini-chip"
+                :class="{ 'is-selected': capture.due === dueDate('下周一') }"
+                :disabled="fieldsDisabled"
+                @click="setQuickDue('下周一')"
+              >
+                下周一
+              </button>
+              <button
+                v-if="capture.due"
+                type="button"
+                class="task-mini-chip task-mini-chip--clear"
+                :disabled="fieldsDisabled"
+                @click="setQuickDue('')"
+              >
+                清除
+              </button>
+            </div>
+
+            <div class="task-attr-grid">
+              <label class="task-attr-field">
+                <span>所属清单</span>
+                <select
+                  ref="projectSelectRef"
+                  aria-label="所属清单"
+                  :value="capture.project"
+                  :disabled="fieldsDisabled"
+                  @input="updateCapture('project', $event)"
+                >
+                  <option value="">收集箱</option>
+                  <option v-if="unavailableProject" :value="capture.project">当前清单暂不可用</option>
+                  <option v-for="p in openProjects" :key="p.id" :value="p.id">{{ p.name }}</option>
+                </select>
+              </label>
+
+              <label class="task-attr-field">
+                <span>优先级</span>
+                <select
+                  ref="prioritySelectRef"
+                  aria-label="优先级"
+                  :value="capture.pr"
+                  :disabled="fieldsDisabled"
+                  @input="updateCapture('pr', $event)"
+                >
+                  <option v-for="level in ['P0', 'P1', 'P2', 'P3']" :key="level" :value="level">
+                    {{ level }}
+                  </option>
+                </select>
+              </label>
+
+              <label class="task-attr-field">
+                <span>截止日期</span>
+                <input
+                  ref="dueInputRef"
+                  aria-label="截止日期"
+                  type="date"
+                  :value="capture.due"
+                  :disabled="fieldsDisabled"
+                  @input="updateCapture('due', $event)"
+                />
+              </label>
+
+              <label class="task-attr-field">
+                <span>执行日期</span>
+                <input
+                  ref="startInputRef"
+                  aria-label="执行日期"
+                  type="date"
+                  :value="capture.start"
+                  :disabled="fieldsDisabled || !!capture.startAt"
+                  @input="updateCapture('start', $event)"
+                />
+              </label>
+
+              <label class="task-attr-field">
+                <span>开始时间</span>
+                <input
+                  aria-label="开始时间"
+                  type="datetime-local"
+                  :value="capture.startAt"
+                  :disabled="fieldsDisabled"
+                  @input="updateCapture('startAt', $event)"
+                />
+              </label>
+
+              <label class="task-attr-field">
+                <span>结束时间</span>
+                <input
+                  aria-label="结束时间"
+                  type="datetime-local"
+                  :value="capture.endAt"
+                  :disabled="fieldsDisabled"
+                  @input="updateCapture('endAt', $event)"
+                />
+              </label>
+
+              <label class="task-attr-field">
+                <span>工作项类型</span>
+                <select
+                  v-model="workItemType"
+                  aria-label="工作项类型"
+                  :disabled="fieldsDisabled"
+                >
+                  <option value="requirement">需求</option>
+                  <option value="task">任务</option>
+                  <option value="bug">缺陷</option>
+                </select>
+              </label>
+
+              <label class="task-attr-field">
+                <span>标签</span>
+                <input
+                  ref="tagsInputRef"
+                  :value="capture.tags"
+                  placeholder="用逗号分隔"
+                  :disabled="createState === 'submitting'"
+                  maxlength="820"
+                  @input="updateCapture('tags', $event)"
+                />
+              </label>
+            </div>
+
+            <p class="task-attr-footnote">执行安排与截止日期独立，按上海时间记录。</p>
+          </div>
+        </details>
+      </div>
     </div>
 
     <div class="foot">
-      <span v-if="createState === 'error'" class="create-error" role="alert"><i class="ri-error-warning-line"></i>{{ taskSaved ? '任务已保存，标签尚未同步，请重试' : data.taskSaveError(pendingTaskId ?? '') || '保存尚未确认，输入仍保留在当前窗口' }}</span>
-      <span v-else-if="draftState === 'error'" class="draft-state" role="alert">草稿未能写入本机，请保持弹窗打开。<button type="button" @click="saveDraft">重试</button></span>
-      <span v-else class="draft-state"><i :class="draftState === 'saving' ? 'ri-loader-4-line spin' : 'ri-checkbox-circle-line'"></i>{{ draftState === 'saving' ? '正在保存草稿' : '草稿已保存' }}</span>
+      <span v-if="createState === 'error'" class="create-error" role="alert">
+        <i class="ri-error-warning-line" aria-hidden="true"></i>
+        {{ taskSaved ? '任务已保存，标签尚未同步，请重试' : data.taskSaveError(pendingTaskId ?? '') || '保存尚未确认，输入仍保留在当前窗口' }}
+      </span>
+      <span v-else-if="draftState === 'error'" class="draft-state" role="alert">
+        草稿未能写入本机，请保持弹窗打开。
+        <button type="button" class="draft-retry-btn" @click="saveDraft">重试</button>
+      </span>
+      <span v-else class="draft-state">
+        <i :class="draftState === 'saving' ? 'ri-loader-4-line spin' : 'ri-checkbox-circle-line'" aria-hidden="true"></i>
+        {{ draftState === 'saving' ? '正在保存草稿' : '草稿已保存' }}
+      </span>
       <div class="spacer"></div>
-      <button class="btn-ghost" :disabled="createState === 'submitting'" @click="requestClose">收起</button>
-      <button class="btn-primary" :disabled="!title.trim() || createState === 'submitting'" @click="create">
-        <i v-if="createState === 'submitting'" class="ri-loader-4-line spin"></i>
-        {{ createState === 'submitting' ? (taskSaved ? '保存标签中…' : '正在创建') : taskSaved ? '重试标签' : createState === 'error' ? '重试创建' : '创建任务' }}
+      <button type="button" class="btn-ghost" :disabled="createState === 'submitting'" @click="requestClose">
+        收起
+      </button>
+      <button
+        type="button"
+        class="btn-primary"
+        :title="`快捷提交 (${submitShortcutLabel})`"
+        :disabled="!title.trim() || createState === 'submitting'"
+        @click="create"
+      >
+        <i v-if="createState === 'submitting'" class="ri-loader-4-line spin" aria-hidden="true"></i>
+        <template v-if="createState === 'submitting'">
+          {{ taskSaved ? '保存标签中…' : '正在创建' }}
+        </template>
+        <template v-else-if="taskSaved">重试标签</template>
+        <template v-else-if="createState === 'error'">重试创建</template>
+        <template v-else>
+          <span>创建任务</span>
+          <kbd class="task-kbd" aria-hidden="true">{{ submitShortcutLabel }}</kbd>
+        </template>
       </button>
     </div>
   </div>
 </template>
 
 <style scoped>
-.meta-row { display: flex; gap: 8px; align-items: end; margin-top: 12px; }
-.meta-field { display: grid; gap: 5px; min-width: 0; flex: 1; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
-.type-field { flex: 0 0 110px; }
-.schedule-details { margin-top: 12px; padding: 9px 10px; border: 1px solid var(--wao-line-control); border-radius: 8px; }
-.schedule-details summary { display: flex; align-items: center; gap: 7px; color: var(--wao-text-2); font-size: var(--wao-font-help); cursor: pointer; list-style: none; }
-.schedule-details summary::-webkit-details-marker { display: none; }
-.schedule-details summary span { margin-left: auto; color: var(--wao-text-faint); }
-.compact-select { width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--wao-line); border-radius: 8px; background: var(--wao-bg-card); color: var(--wao-text); }
-.source-note { margin: 8px 0 14px; font-size: var(--wao-font-caption); line-height: 1.6; color: var(--wao-text-weak); overflow-wrap: anywhere; }
-.source-note a { color: var(--wao-primary-text); }
 .modal {
   position: fixed;
   top: 64px;
   left: auto;
   right: 16px;
   box-sizing: border-box;
-  width: min(460px, calc(100vw - 24px));
+  width: min(500px, calc(100vw - 24px));
   max-height: calc(100dvh - 80px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: var(--wao-bg-card);
-  border-radius: 14px;
-  z-index: 1100;
-  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-modal);
+  z-index: var(--wao-z-dropdown);
+  border: 1px solid var(--wao-line);
   box-shadow: var(--wao-shadow-modal);
+  color: var(--wao-text);
   padding: 0;
 }
-.modal-body { min-height: 0; overflow-y: auto; padding: 0 14px 14px; }
-.spacer {
-  flex: 1;
-}
+
 .head {
   display: flex;
   align-items: center;
   flex: none;
-  padding: 14px 14px 8px;
+  padding: var(--wao-space-2) var(--wao-space-2) 6px 18px;
 }
+
 .title {
-  font-size: var(--wao-font-card-title);
-  font-weight: 700;
+  font-size: var(--wao-font-section);
+  font-weight: var(--wao-weight-heading);
+  line-height: var(--wao-line-heading);
+  color: var(--wao-text);
 }
+
+.spacer {
+  flex: 1;
+}
+
 .close {
-  width: 28px;
-  height: 28px;
-  border: none;
-  background: none;
-  border-radius: 7px;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--wao-radius-control);
   cursor: pointer;
   color: var(--wao-text-3);
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  font-size: var(--wao-font-section);
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
 }
-.close:hover {
-  background: var(--wao-bg-hover-2);
+
+.close:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
-.close:disabled { cursor: wait; opacity: .45; }
-.close i {
-  font-size: 16px;
+
+.close:disabled {
+  cursor: wait;
+  opacity: 0.45;
 }
+
+.modal-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 18px var(--wao-space-2);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
+}
+
+/* 绝对主角：无套娃的标题 + 描述书写区 */
+.task-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .title-input {
-  margin-top: 14px;
+  box-sizing: border-box;
   width: 100%;
-  height: 40px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: 9px;
-  padding: 0 12px;
-  font-size: var(--wao-font-body);
-  background: var(--wao-bg-card);
+  padding: 6px 2px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--wao-divider);
+  border-radius: 0;
+  font-family: inherit;
+  font-size: var(--wao-font-card-title);
+  font-weight: var(--wao-weight-heading);
+  line-height: var(--wao-line-heading);
+  background: transparent;
   color: var(--wao-text);
   outline: none;
+  transition: border-color 0.14s ease;
 }
-.title-input:focus {
-  border-color: var(--wao-primary);
-  box-shadow: 0 0 0 3px rgba(67, 88, 214, 0.12);
-}
-.label {
-  margin-top: 14px;
-  font-size: var(--wao-font-help);
+
+.title-input::placeholder {
   color: var(--wao-text-3);
+  font-weight: var(--wao-weight-body);
 }
-.label-hint {
-  margin-left: 6px;
-  color: var(--wao-text-faint);
+
+.title-input:focus {
+  border-bottom-color: var(--wao-primary);
 }
+
+.title-input:disabled {
+  opacity: 0.65;
+}
+
 .desc-wrap {
-  margin-top: 6px;
+  margin-top: 2px;
 }
-.img-grid {
-  margin-top: 8px;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-  gap: 8px;
+
+.desc-wrap :deep(.md-editor-wrap.block-controls) {
+  margin-inline-start: 0;
 }
-.img-cell {
-  position: relative;
-  aspect-ratio: 1;
-  border: 1px solid var(--wao-line);
-  border-radius: 8px;
-  overflow: hidden;
-  background: var(--wao-divider);
+
+.desc-wrap :deep(.block-controls .md-body) {
+  padding-inline-start: 2px;
 }
-.img-cell img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
+
+.desc-wrap :deep(.block-drag-handle) {
+  display: none;
 }
-.img-del {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 18px;
-  height: 18px;
-  border: none;
-  border-radius: 5px;
-  background: rgba(23, 25, 35, 0.6);
-  color: #fff;
-  cursor: pointer;
+
+/* 1 层柔和浅底轻条（待插入截图 / 来源 / 识别排期 / 旧草稿） */
+.task-soft-strip {
   display: flex;
   align-items: center;
-  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
-.img-del i {
-  font-size: 12px;
+
+.task-soft-strip--accent {
+  background: var(--wao-primary-tint);
+  color: var(--wao-primary-text);
 }
-.add-img {
-  margin-top: 8px;
-  height: 30px;
-  padding: 0 12px;
-  border: 1px dashed var(--wao-line-strong);
-  background: none;
-  border-radius: 8px;
+
+.task-soft-strip > i {
+  flex-shrink: 0;
   font-size: var(--wao-font-body);
-  color: var(--wao-text-3);
-  cursor: pointer;
+  color: var(--wao-primary-text);
+}
+
+.strip-text {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.strip-text a {
+  color: var(--wao-primary-text);
+  text-decoration: none;
+}
+
+.strip-text a:hover {
+  text-decoration: underline;
+}
+
+.strip-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
-.add-img:hover {
-  border-color: var(--wao-primary);
-  color: var(--wao-primary-text);
-}
-.add-img i {
-  font-size: 15px;
-}
-.pills {
-  margin-top: 6px;
-  display: flex;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-.schedule-switch {
-  display: inline-flex;
-  margin-top: 6px;
-  padding: 2px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: 8px;
-}
-.schedule-switch button {
-  height: 27px;
-  padding: 0 11px;
+
+.strip-btn {
+  padding: 3px 9px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.strip-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+}
+
+.strip-btn--primary {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+
+.strip-btn--primary:hover:not(:disabled) {
+  background: var(--wao-primary-soft-2);
+}
+
+.strip-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 紧凑底栏属性胶囊与按需展开 1 层轻面板 */
+.task-attr-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-1);
+}
+
+.task-attr-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.task-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  line-height: 1.3;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.task-pill:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.task-pill.is-active {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+
+.task-pill.is-pr-p0 {
+  background: var(--wao-p0-bg);
+  color: var(--wao-p0);
+  font-weight: var(--wao-weight-heading);
+}
+
+.task-pill.is-pr-p1 {
+  background: var(--wao-p1-bg);
+  color: var(--wao-p1);
+  font-weight: var(--wao-weight-heading);
+}
+
+.task-pill.is-pr-p2 {
+  background: var(--wao-p2-bg);
+  color: var(--wao-p2);
+  font-weight: var(--wao-weight-heading);
+}
+
+.task-pill.is-pr-p3 {
+  background: var(--wao-p3-bg);
+  color: var(--wao-p3);
+}
+
+.task-pill.is-open {
+  box-shadow: var(--wao-focus-ring);
+}
+
+.task-pill > i {
+  flex-shrink: 0;
+  font-size: var(--wao-font-help);
+}
+
+.task-pill-text {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-tags-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.task-attr-details {
+  margin: 0;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.task-attr-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-sub);
+}
+
+.task-quick-due-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.task-quick-due-label {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  margin-right: 2px;
+}
+
+.task-mini-chip {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.task-mini-chip:hover:not(:disabled) {
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+}
+
+.task-mini-chip.is-selected {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+
+.task-mini-chip--clear {
   background: transparent;
   color: var(--wao-text-3);
-  cursor: pointer;
 }
-.schedule-switch button.on { background: var(--wao-primary); color: #fff; }
-.range-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
-.range-fields label { display: grid; gap: 4px; font-size: var(--wao-font-help); color: var(--wao-text-3); }
-.range-fields input {
-  height: 36px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: 8px;
-  padding: 0 8px;
-  color: var(--wao-text);
-  background: var(--wao-bg-card);
+
+.task-mini-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
-.pill {
-  height: 28px;
-  padding: 0 11px;
-  border: 1px solid var(--wao-line-control);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-3);
-  border-radius: 999px;
-  font-size: var(--wao-font-caption);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.pill.on {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  border-color: #c7d0f1;
-}
-.pill .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 2px;
-}
-.two-col {
-  margin-top: 14px;
+
+.task-attr-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--wao-space-1);
 }
-.seg-row {
-  margin-top: 6px;
-  display: flex;
-  gap: 7px;
-}
-.seg {
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--wao-line-control);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-3);
-  border-radius: 8px;
-  font-size: var(--wao-font-body);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.seg.on {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  border-color: #c7d0f1;
-}
-.seg.pr {
+
+.task-attr-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
   font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
 }
-.av {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #ccc;
-  color: #fff;
-  font-size: 9.5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+
+.task-attr-field input,
+.task-attr-field select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-family: inherit;
+  font-size: var(--wao-font-help);
+  outline: none;
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
 }
+
+.task-attr-field input:focus,
+.task-attr-field select:focus {
+  border-color: var(--wao-primary);
+  box-shadow: var(--wao-focus-ring);
+}
+
+.task-attr-field input:disabled,
+.task-attr-field select:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.task-attr-footnote {
+  margin: 0;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  line-height: 1.4;
+}
+
+/* 底栏 */
 .foot {
   flex: none;
   margin-top: 0;
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 64px;
-  padding: 10px 14px;
+  min-height: 54px;
+  padding: 10px 18px;
   border-top: 1px solid var(--wao-divider);
   background: var(--wao-bg-card);
 }
-.foot .create-error, .foot .draft-state { min-width: 0; overflow-wrap: anywhere; }
+
+.foot .create-error,
+.foot .draft-state {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .draft-state {
   font-size: var(--wao-font-caption);
   color: var(--wao-success-strong);
@@ -589,52 +1276,98 @@ useOverlayDismiss(() => true, requestClose)
   align-items: center;
   gap: 5px;
 }
+
+.draft-retry-btn {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font: inherit;
+  cursor: pointer;
+}
+
 .create-error {
-  color: var(--wao-danger);
+  color: var(--wao-danger-strong);
   font-size: var(--wao-font-help);
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
+
 .spin {
   animation: waoSpin 0.9s linear infinite;
 }
+
 @keyframes waoSpin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
+
 .btn-ghost {
   height: 34px;
   padding: 0 14px;
-  border: 1px solid var(--wao-line-strong);
+  border: 1px solid var(--wao-line-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
-  border-radius: 8px;
+  border-radius: var(--wao-radius-control);
+  font-family: inherit;
   font-size: var(--wao-font-body);
   cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease;
 }
-.btn-ghost:hover {
+
+.btn-ghost:hover:not(:disabled) {
   background: var(--wao-bg-hover);
 }
+
 .btn-primary {
   height: 34px;
-  padding: 0 16px;
+  padding: 0 14px;
   background: var(--wao-primary);
-  color: #fff;
-  border: none;
-  border-radius: 8px;
+  color: var(--wao-on-primary);
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  font-family: inherit;
   font-size: var(--wao-font-body);
-  font-weight: 500;
+  font-weight: var(--wao-weight-heading);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
+  white-space: nowrap;
+  transition: background-color 0.14s ease;
 }
+
 .btn-ghost:disabled,
-.btn-primary:disabled { cursor: not-allowed; opacity: .58; }
+.btn-primary:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
 .btn-primary:hover:not(:disabled) {
   background: var(--wao-primary-hover);
 }
+
+.task-kbd {
+  padding: 1px 5px;
+  border-radius: var(--wao-radius-checkbox);
+  border: 1px solid var(--wao-kbd-border);
+  background: transparent;
+  color: currentColor;
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+  line-height: 1.3;
+}
+
+:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
 /* 与快速小记一致：窄屏留出边距，内容区滚动，操作区保持可见。 */
 @media (max-width: 760px) {
   .modal {
@@ -642,34 +1375,66 @@ useOverlayDismiss(() => true, requestClose)
     right: 12px;
     max-height: calc(100dvh - 24px);
   }
-  .close { width: 44px; height: 44px; }
-  .head {
-    background: var(--wao-bg-card);
-    padding: 14px 14px 8px;
+
+  .close {
+    width: 44px;
+    height: 44px;
   }
-  .modal-body { padding: 0 14px 18px; }
-  .type-field { flex-basis: 94px; }
-  /* 16px 是 iOS Safari 不自动放大页面的下限，比美观重要 */
+
+  .head {
+    padding: 12px 14px 6px;
+  }
+
+  .modal-body {
+    padding: 4px 14px 16px;
+  }
+
   .title-input {
-    height: 46px;
     font-size: var(--wao-font-card-title);
   }
-  .pill,
-  .seg {
-    height: 34px;
+
+  .task-attr-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .range-fields { grid-template-columns: 1fr; }
+
   .foot {
     flex-wrap: wrap;
-    gap: 8px;
+    gap: var(--wao-space-1);
     padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
-    background: var(--wao-bg-card);
-    border-top: 1px solid var(--wao-divider);
   }
-  .foot .spacer { display: none; }
+
+  .foot .spacer {
+    display: none;
+  }
+
   .draft-state,
-  .create-error { width: 100%; }
+  .create-error {
+    width: 100%;
+  }
+
   .btn-ghost,
-  .btn-primary { flex: 1; height: 44px; font-size: var(--wao-font-body); }
+  .btn-primary {
+    flex: 1;
+    height: 44px;
+    font-size: var(--wao-font-body);
+  }
+
+  .task-kbd {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .task-pill,
+  .task-attr-field input,
+  .task-attr-field select {
+    min-height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
 }
 </style>
