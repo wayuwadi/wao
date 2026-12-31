@@ -22,8 +22,8 @@ const busy = ref(false)
 const recording = ref(false)
 let pauseActive = false
 const rows = [
-  ['words', '英文单词', '查询英文单词后自动收录，例如 curious。', 'ri-font-size'],
-  ['phrases', '英文短语', '包括普通搭配和动词短语，例如 pursuing a goal。', 'ri-double-quotes-l'],
+  ['words', '英文单词', '查询单词后自动收录', 'ri-font-size'],
+  ['phrases', '英文短语', '查询短语搭配后自动收录', 'ri-double-quotes-l'],
 ] as const
 
 function update(field: keyof LookupOptions, value: boolean) {
@@ -136,14 +136,13 @@ onBeforeUnmount(() => {
 <template>
   <section class="lookup-settings">
     <h1>查词与翻译</h1>
-    <p>设置即时生效。收录的词条归当前账号，在登录的设备间同步。</p>
     <h2 data-field="lookup-keys">划词工具条</h2>
     <WaoCard class="group">
       <AiSettingsToggleRow
         title="在 WAO 中划词"
         control-label="在 WAO 中划词"
         icon="ri-cursor-line"
-        description="在消息、小记、知识库和待办正文中选中文字，显示查词、解释、保存和复制。"
+        description="选中正文文字显示查词与保存浮条"
         :model-value="options.toolbar"
         @update:model-value="update('toolbar', $event)"
       />
@@ -152,7 +151,7 @@ onBeforeUnmount(() => {
           title="在其他 App 中划词"
           control-label="在其他 App 中划词"
           icon="ri-mac-line"
-          description="授权后默认开启。拖选或双击文字显示浮条，仅在本机读取选区，点击翻译、解释或保存才发送给 AI。"
+          description="拖选文字显示浮条，点击操作后才发送给 AI"
           :model-value="current.enabled"
           :disabled="busy"
           @update:model-value="apply(() => mac!.toggle($event))"
@@ -163,10 +162,11 @@ onBeforeUnmount(() => {
               >辅助功能权限 ·
               {{ granted === undefined ? '待检测' : granted ? '已授权' : '未授权' }}</strong
             >
-            <p>{{ granted ? '支持提供文字选区的应用，密码框不会触发。' : '请在系统设置 → 隐私与安全性 → 辅助功能中允许当前 WAO。授权后自动生效。' }}</p>
+            <p>{{ granted ? '支持可读选区的应用，密码框不触发' : '在系统设置 → 辅助功能中允许 WAO' }}</p>
           </div>
           <WaoButton
             v-if="!granted"
+            variant="secondary"
             :disabled="busy"
             @click="apply(() => desktop!.openScreenshotPermissions!('accessibility'))"
             >打开系统设置</WaoButton
@@ -176,10 +176,11 @@ onBeforeUnmount(() => {
         <div class="detail">
           <div>
             <strong>全局查词快捷键</strong>
-            <p>这台 Mac 通用。选中文字后按快捷键，核对内容并回车查询。</p>
+            <p>选中文字后按快捷键查询</p>
           </div>
           <div class="keys">
             <WaoButton
+              variant="secondary"
               aria-label="录制划词快捷键"
               :disabled="busy"
               @click="beginRecording"
@@ -223,7 +224,6 @@ onBeforeUnmount(() => {
         @update:model-value="update(key, $event)"
       />
     </WaoCard>
-    <p>整句、追问和解释不会自动收录。任何翻译结果都可以手动加入单词本。以上偏好仅保存在本机。</p>
   </section>
 </template>
 <style scoped>

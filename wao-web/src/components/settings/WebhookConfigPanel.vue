@@ -398,6 +398,20 @@ async function sendTest(item: FeishuWebhookEndpoint) {
     }
   }
 }
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+  if (pane.value === 'receiver') {
+    event.preventDefault()
+    void changePane('settings')
+    return
+  }
+  if (mode.value === 'new' && !dirty.value) {
+    event.preventDefault()
+    const fallback = endpoints.value[0]
+    if (fallback) selectForm(fallback)
+    else mode.value = 'none'
+  }
+}
 function beforeUnload(event: BeforeUnloadEvent) {
   if ((dirty.value && (form.url?.trim() || storageError.value)) || saving.value) {
     event.preventDefault()
@@ -408,6 +422,7 @@ onBeforeRouteLeave(confirmLeave)
 onBeforeRouteUpdate((to, from) => (to.query.area !== from.query.area ? confirmLeave() : true))
 onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload)
+  window.addEventListener('keydown', onKeydown)
   if (canManage.value) void load()
   else loading.value = false
 })
@@ -416,6 +431,7 @@ onBeforeUnmount(() => {
   listGeneration++
   activityGeneration++
   window.removeEventListener('beforeunload', beforeUnload)
+  window.removeEventListener('keydown', onKeydown)
 })
 useSaveBeforeRefresh(async () => {
   if (pane.value !== 'receiver' && dirty.value && !(await save()))
@@ -435,11 +451,10 @@ defineExpose({ confirmLeave })
       <header class="bot-header">
         <div>
           <h2>机器人</h2>
-          <p>统一管理群通知与 @ 收集，沿用现有配置。</p>
         </div>
         <button type="button" class="ghost" @click="showReceiver">接收应用与群</button
         ><button
-          class="primary small"
+          :class="mode === 'none' || pane !== 'settings' ? 'primary small' : 'ghost small'"
           type="button"
           :disabled="loading || saving"
           @click="startCreate"
@@ -617,10 +632,8 @@ defineExpose({ confirmLeave })
                         placeholder="飞书 @ 元数据中的机器人标识"
                     /></label>
                     <div class="info">
-                      <strong>按消息发送者归属</strong>
-                      <p>
-                        待办创建人和负责人、小记作者均使用发送者的绑定账号。未绑定或身份冲突时拒绝保存。
-                      </p>
+                      <strong>按发送者绑定账号归属</strong>
+                      <p>未绑定或身份冲突时拒绝保存。</p>
                       <button type="button" class="text-button" @click="showReceiver">
                         配置接收应用与目标群
                       </button>
@@ -752,9 +765,6 @@ defineExpose({ confirmLeave })
                       }}
                       · {{ captureVerified ? '已有真实保存记录' : '@ 快捷记录尚未验证' }}
                     </p>
-                    <small
-                      >仅接收飞书事件，不定时读取群消息或表情；发送测试不代表事件接收已验证。</small
-                    >
                   </div></template
                 >
                 <div class="bot-actions">
@@ -859,12 +869,12 @@ h3 {
 }
 .config-row {
   border: 1px solid var(--wao-line);
-  border-radius: 14px;
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
 }
 .config-row.selected {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-soft);
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-sub);
 }
 button {
   font: inherit;
@@ -891,10 +901,10 @@ button:disabled {
   flex: none;
   width: 36px;
   height: 36px;
-  border-radius: 10px;
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  font-size: 20px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-title);
 }
 .config-summary {
   display: grid;
@@ -945,8 +955,9 @@ button:disabled {
   font-size: var(--wao-font-body);
 }
 .detail-tabs button[aria-pressed='true'] {
-  color: var(--wao-primary-text);
-  font-weight: 650;
+  color: var(--wao-text);
+  font-weight: 600;
+  border-bottom: 2px solid var(--wao-text);
 }
 .editor,
 .intro,
@@ -1018,21 +1029,30 @@ code {
 }
 .primary,
 .ghost {
-  border: 1px solid var(--wao-line);
+  border: 1px solid var(--wao-line-control);
   min-height: 36px;
   padding: 7px 12px;
-  border-radius: 9px;
+  border-radius: var(--wao-radius-control);
   white-space: normal;
-  background: none;
+  background: var(--wao-bg-card);
   color: var(--wao-text-2);
+}
+.ghost:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .primary {
   background: var(--wao-primary);
-  color: white;
-  border-color: transparent;
+  color: var(--wao-on-primary);
+  border-color: var(--wao-primary);
 }
-.primary.small {
-  display: flex;
+.primary:hover:not(:disabled) {
+  background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
+}
+.primary.small,
+.ghost.small {
+  display: inline-flex;
   align-items: center;
   gap: 5px;
 }
@@ -1047,18 +1067,21 @@ code {
 .info,
 .draft-hint,
 .receiver-status {
-  padding: 13px;
-  border-radius: 10px;
-  background: var(--wao-primary-soft);
+  padding: 12px 14px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line);
   font-size: var(--wao-font-help);
-  line-height: 1.65;
+  line-height: 1.6;
+  color: var(--wao-text-2);
 }
 .info p {
-  margin: 6px 0;
+  margin: 4px 0 6px;
+  color: var(--wao-text-3);
 }
 .draft-hint {
   margin: 0;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
 }
 .text-button {
   border: 0;
