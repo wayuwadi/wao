@@ -49,7 +49,7 @@ watch(src, async (next) => {
     loaded.value = true
     emit('load')
   }
-})
+}, { immediate: true })
 </script>
 
 <template>
