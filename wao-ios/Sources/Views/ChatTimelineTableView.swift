@@ -43,6 +43,13 @@ struct ChatScrollToBottomCommand: Equatable {
 struct ChatJumpToSeqCommand: Equatable {
     let token: Int
     let seq: Int
+    let animated: Bool
+
+    init(token: Int, seq: Int, animated: Bool = true) {
+        self.token = token
+        self.seq = seq
+        self.animated = animated
+    }
 }
 
 /// High-determinism 120Hz UIKit UITableView chat timeline container.
@@ -348,10 +355,10 @@ struct ChatTimelineTableView<RowContent: View>: UIViewRepresentable {
                 }
             }
 
-            // Explicit jump-to-seq request (search / unread jump).
+            // Explicit jump-to-seq request (search / unread jump / branch root jump).
             if let jumpCmd = newParent.jumpToSeqCommand, jumpCmd.token != lastJumpToSeqToken {
                 lastJumpToSeqToken = jumpCmd.token
-                scrollToMessage(seq: jumpCmd.seq, in: tableView, animated: true)
+                scrollToMessage(seq: jumpCmd.seq, in: tableView, animated: jumpCmd.animated)
             } else if let pendingSeq = pendingJumpSeq, rowIndexByID[.message(pendingSeq)] != nil {
                 pendingJumpSeq = nil
                 scrollToMessage(seq: pendingSeq, in: tableView, animated: false)

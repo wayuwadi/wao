@@ -68,7 +68,7 @@ struct OrcaTwinNoticeRow: View {
     }
 }
 
-/// 原生 ✨分身 / ✨AI 白底青边旗舰卡片视图（单层外框，保留顶部标识、Markdown、复制/转小记，底栏升级为「纯净上下文 · 分支回复」）。
+/// 原生 ✨分身 / ✨AI 白底青边旗舰卡片视图（单层外框，保留顶部标识与 Markdown，主聊天底栏提供「分支回复」，分支内次级操作收敛至长按菜单）。
 struct OrcaTwinMessageView: View {
     let seq: Int
     let bodyText: String
@@ -317,9 +317,13 @@ struct OrcaTwinMessageView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("twinExpand-\(seq)")
 
-                Spacer(minLength: 4)
+                if !inThreadContext {
+                    Spacer(minLength: 4)
 
-                utilityChipsRow
+                    utilityChipsRow
+                } else {
+                    Spacer(minLength: 0)
+                }
             }
             .padding(.horizontal, 13)
             .padding(.bottom, 9)
@@ -348,11 +352,13 @@ struct OrcaTwinMessageView: View {
 
                 OrcaTwinMarkdownView(markdown: bodyText, linksEnabled: linksEnabled)
 
-                HStack(spacing: 6) {
-                    utilityChipsRow
-                    Spacer(minLength: 0)
+                if !inThreadContext {
+                    HStack(spacing: 6) {
+                        utilityChipsRow
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, 2)
                 }
-                .padding(.top, 2)
             }
             .padding(.horizontal, 13)
             .padding(.top, 10)
@@ -389,19 +395,7 @@ struct OrcaTwinMessageView: View {
                 .frame(height: 0.75)
 
             HStack(alignment: .center, spacing: 8) {
-                HStack(spacing: 4) {
-                    Image(systemName: "leaf")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(OrcaTwinPalette.cyanInk.opacity(0.85))
-                    Text("分支纯净上下文")
-                        .font(.system(size: 11.5, weight: .regular))
-                        .foregroundStyle(OrcaTwinPalette.mutedInk)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.9)
-                }
-                .accessibilityIdentifier("twinContextCue-\(seq)")
-
-                Spacer(minLength: 6)
+                Spacer(minLength: 0)
 
                 Button(action: onBranchReply) {
                     HStack(spacing: 4) {

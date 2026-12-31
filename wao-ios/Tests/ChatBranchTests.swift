@@ -533,4 +533,127 @@ struct ChatBranchTests {
         #expect(twinLayout.allItems.contains { $0.kind == .copy && $0.copyKind == .plainTextStripped })
         #expect(twinLayout.allItems.contains { $0.kind == .copyMarkdown && $0.copyKind == .markdownSource })
     }
+
+    // MARK: - 6. Timezone Alignment Regression (Naive CST / UTC Z / Offset)
+
+    @Test func timestampFormattingAlignsNaiveCSTUtcZAndOffsetWithout8HourDrift() throws {
+        let shanghai = TimeZone(identifier: "Asia/Shanghai")!
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let losAngeles = TimeZone(identifier: "America/Los_Angeles")!
+        let nowCST = try #require(ChatTimestampFormatter.parse("2026-12-31T16:30:00", naiveTimeZone: shanghai))
+
+        // Root naive CST 15:58 vs UTC Z reply 07:59 -> 15:58 and 15:59 (zero -8h drift)
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-31T15:58:00", now: nowCST, displayTimeZone: shanghai) == "15:58")
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-31T07:59:00Z", now: nowCST, displayTimeZone: shanghai) == "15:59")
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-31T07:59:12.345678Z", now: nowCST, displayTimeZone: shanghai) == "15:59")
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-31T15:59:00+08:00", now: nowCST, displayTimeZone: shanghai) == "15:59")
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-31T15:59:00+0800", now: nowCST, displayTimeZone: shanghai) == "15:59")
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-30T23:59:00-08:00", now: nowCST, displayTimeZone: shanghai) == "15:59")
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-31 15:59:00", now: nowCST, displayTimeZone: shanghai) == "15:59")
+
+        // Cross-day UTC midnight rollover: 2026-12-30T17:30:00Z is 2026-12-31 01:30 CST (same day)
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-30T17:30:00Z", now: nowCST, displayTimeZone: shanghai) == "01:30")
+        // Previous day in CST renders MM/dd
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-30T15:59:00Z", now: nowCST, displayTimeZone: shanghai) == "12/30")
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-30T15:58:00", now: nowCST, displayTimeZone: shanghai) == "12/30")
+
+        // Display timezone consistency across UTC and America/Los_Angeles
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-31T15:58:00", now: nowCST, displayTimeZone: utc) == "07:58")
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-31T07:59:00Z", now: nowCST, displayTimeZone: utc) == "07:59")
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-31T15:58:00", now: nowCST, displayTimeZone: losAngeles) == "12/30")
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-12-31T07:59:00Z", now: nowCST, displayTimeZone: losAngeles) == "12/30")
+
+        // Exact epoch equality across naive CST, +08:00, and UTC Z
+        let naiveDate = try #require(ChatTimestampFormatter.parse("2026-12-31T15:59:00"))
+        let utcDate = try #require(ChatTimestampFormatter.parse("2026-12-31T07:59:00Z"))
+        let offsetDate = try #require(ChatTimestampFormatter.parse("2026-12-31T15:59:00+08:00"))
+        #expect(naiveDate == utcDate)
+        #expect(naiveDate == offsetDate)
+
+        // Format helper emits naive server LocalDateTime in Asia/Shanghai
+        #expect(ChatTimestampFormatter.formatServerLocalISO(utcDate, timeZone: shanghai) == "2026-12-31T15:59:00")
+
+        // Unparseable or date-only inputs safely fall back unchanged
+        #expect(ChatTimestampFormatter.shortTime(for: "2026-11-19", now: nowCST, displayTimeZone: shanghai) == "2026-11-19")
+        #expect(ChatTimestampFormatter.shortTime(for: "", now: nowCST, displayTimeZone: shanghai) == "")
+        #expect(ChatTimestampFormatter.shortTime(for: "not-a-timestamp", now: nowCST, displayTimeZone: shanghai) == "not-a-timestamp")
+        #expect(ChatTimestampFormatter.parse("2026-02-31T10:00:00") == nil)
+    }
+
+    // MARK: - 7. Out-of-Window Anchor Jump Merge & Inner Context Menu Integrity
+
+    @Test func timelineAnchorPageHandlesContiguousAndDisjointJumpWindows() {
+        #expect(ChatBranchPresentation.anchorFetchBeforeSeq(for: 6330) == 6351)
+
+        // Contiguous window merges cleanly without replacing existing messages
+        var contiguousTimeline = Timeline()
+        let recent = (100...105).map { seq in
+            Message(seq: seq, senderId: "peer", author: "小雨", body: "m\(seq)", createdAt: "2026-12-31T15:58:00", recalled: false, revision: 0)
+        }
+        contiguousTimeline.merge(MessagePage(reactions: nil, messages: recent, attachments: nil))
+        let overlap = (95...101).map { seq in
+            Message(seq: seq, senderId: "peer", author: "小雨", body: "m\(seq)", createdAt: "2026-12-31T15:55:00", recalled: false, revision: 0)
+        }
+        let didReplaceContiguous = contiguousTimeline.applyAnchorPage(
+            MessagePage(reactions: nil, messages: overlap, attachments: nil),
+            before: 102
+        )
+        #expect(didReplaceContiguous == false)
+        #expect(contiguousTimeline.messages.map(\.seq) == Array(95...105))
+
+        // Disjoint older anchor window replaces persisted window while preserving local pending rows (seq <= 0)
+        var disjointTimeline = Timeline()
+        let pending = Message(seq: 0, senderId: "demo", author: "阿林", body: "本地待发", createdAt: "2026-12-31T16:10:00", nonce: "n-pending", recalled: false, revision: 0)
+        let latest = (500...520).map { seq in
+            Message(seq: seq, senderId: "peer", author: "小雨", body: "m\(seq)", createdAt: "2026-12-31T16:00:00", recalled: false, revision: 0)
+        }
+        disjointTimeline.upsert(MessagePage(reactions: nil, messages: [pending] + latest, attachments: nil))
+        let anchorBatch = (100...159).map { seq in
+            Message(seq: seq, senderId: "peer", author: "小雨", body: "old-\(seq)", createdAt: "2026-12-31T14:00:00", recalled: false, revision: 0)
+        }
+        let didReplaceDisjoint = disjointTimeline.applyAnchorPage(
+            MessagePage(reactions: nil, messages: anchorBatch, attachments: nil),
+            before: 160
+        )
+        #expect(didReplaceDisjoint == true)
+        #expect(disjointTimeline.hasEarlier == true)
+        #expect(disjointTimeline.messages.contains(where: { $0.seq == 0 && $0.nonce == "n-pending" }))
+        #expect(disjointTimeline.messages.contains(where: { $0.seq == 120 }))
+        #expect(!disjointTimeline.messages.contains(where: { $0.seq == 510 }))
+    }
+
+    @Test func branchInnerContextMenuRetainsTodoNoteAndCopyWithoutRecursiveBranch() {
+        let ownTwin = Message(
+            seq: 102, senderId: "bot:g1", author: "娃哥（分身）",
+            body: "### 回复内容\n- 要点", createdAt: "2026-12-31T07:59:30Z", recalled: false, revision: 2,
+            meta: MessageMeta(kind: "orca_twin", state: .succeeded, groupBotId: "g1")
+        )
+        let layout = ChatMessageMenuModel.layout(
+            for: ownTwin, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false,
+            allowBranchReply: false
+        )
+        let kinds = layout.allItems.map(\.kind)
+        #expect(!kinds.contains(.branchReply))
+        #expect(kinds.contains(.collect))
+        #expect(kinds.contains(.note))
+        #expect(kinds.contains(.copy))
+        #expect(kinds.contains(.copyMarkdown))
+        #expect(kinds.contains(.aiExplain))
+        #expect(kinds.contains(.copyLink))
+        #expect(kinds.contains(.recall))
+        #expect(kinds.contains(.delete))
+
+        let ownHuman = Message(
+            seq: 103, senderId: "demo", author: "阿林",
+            body: "分支里的普通消息", createdAt: "2026-12-31T08:00:00Z", recalled: false, revision: 0
+        )
+        let humanLayout = ChatMessageMenuModel.layout(
+            for: ownHuman, mine: true, files: [], hasOwnTodo: true, hasOwnNote: true, selecting: false,
+            allowBranchReply: false
+        )
+        #expect(humanLayout.quickCards.first(where: { $0.kind == .collect })?.title == "取消转待办")
+        #expect(humanLayout.quickCards.first(where: { $0.kind == .note })?.title == "取消转小记")
+        #expect(humanLayout.allItems.contains { $0.kind == .edit })
+        #expect(!humanLayout.allItems.contains { $0.kind == .branchReply })
+    }
 }

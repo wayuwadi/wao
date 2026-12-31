@@ -13,16 +13,31 @@ enum ChatBranchPalette {
     static let pillSecondaryInk = Color(red: 82/255, green: 96/255, blue: 114/255)    // #526072 (5.4:1 on pillFill)
     static let pillChevron = Color(red: 100/255, green: 116/255, blue: 139/255)       // #64748B
 
-    // Soft-green pure context micro-banner (WCAG AA > 6:1)
-    static let contextBannerFill = Color(red: 236/255, green: 249/255, blue: 242/255) // #ECF9F2
-    static let contextBannerBorder = Color(red: 193/255, green: 231/255, blue: 211/255) // #C1E7D3
-    static let contextBannerInk = Color(red: 4/255, green: 108/255, blue: 78/255)     // #046C4E (6.1:1 on bannerFill)
-
     // Composer mode segmented toggle
     static let toggleTrackFill = Color(red: 239/255, green: 242/255, blue: 246/255)   // #EFF2F6
     static let humanActiveFill = Color.white
     static let humanActiveBorder = Color(red: 203/255, green: 213/255, blue: 225/255) // #CBD5E1
     static let humanActiveInk = Color(red: 31/255, green: 41/255, blue: 55/255)       // #1F2937
+}
+
+private struct BranchRootCardButtonStyle: ButtonStyle {
+    let borderColor: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                configuration.isPressed
+                    ? Color(red: 243/255, green: 246/255, blue: 252/255)
+                    : Color.white,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(borderColor, lineWidth: 1)
+            }
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
 }
 
 // MARK: - WeCom-Style Summary Pill
@@ -138,8 +153,10 @@ struct ChatBranchView: View {
     let destination: ChatBranchDestination
     let bots: [ChatBotProfile]
     let onSummaryUpdated: ((MessageThreadSummary) -> Void)?
+    let onJumpToRoot: ((Int) -> Void)?
 
     @EnvironmentObject private var space: Workspace
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -189,11 +206,13 @@ struct ChatBranchView: View {
     init(
         destination: ChatBranchDestination,
         bots: [ChatBotProfile] = [],
-        onSummaryUpdated: ((MessageThreadSummary) -> Void)? = nil
+        onSummaryUpdated: ((MessageThreadSummary) -> Void)? = nil,
+        onJumpToRoot: ((Int) -> Void)? = nil
     ) {
         self.destination = destination
         self.bots = bots
         self.onSummaryUpdated = onSummaryUpdated
+        self.onJumpToRoot = onJumpToRoot
         _rootMessage = State(initialValue: destination.initialRootMessage)
         _originQuestion = State(initialValue: destination.initialOriginQuestion)
         let initialSummary = destination.initialRootMessage.threadSummary
@@ -443,13 +462,65 @@ struct ChatBranchView: View {
         .accessibilityIdentifier("chatBranchView-\(destination.rootSeq)")
     }
 
-    // MARK: - Pinned Root Context + Soft-Green Pure-Context Micro-Banner
+    // MARK: - Pinned Root Context
+
+    private func triggerJumpToRoot() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if focused {
+            UIApplication.shared.sendAction(
+                #selector(UIResponder.resignFirstResponder),
+                to: nil, from: nil, for: nil
+            )
+            focused = false
+        }
+        if let onJumpToRoot {
+            onJumpToRoot(rootMessage.seq)
+        } else {
+            dismiss()
+        }
+    }
+
+    private func rootMetaContent(isAssistantRoot: Bool, badgeKind: AssistantCardBadgeKind, showChevron: Bool) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            if isAssistantRoot {
+                HStack(spacing: 3) {
+                    Image(systemName: badgeKind.systemImage)
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(badgeKind.label)
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(OrcaTwinPalette.cyanInk)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2)
+                .background(OrcaTwinPalette.cyanFill, in: Capsule())
+                .overlay {
+                    Capsule().stroke(OrcaTwinPalette.cyanBorder, lineWidth: 0.7)
+                }
+            }
+
+            Text(rootMessage.author)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(OrcaTwinPalette.ink)
+                .lineLimit(1)
+
+            Text(rootMessage.createdAt.shortTime)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(OrcaTwinPalette.mutedInk)
+
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ChatBranchPalette.pillChevron)
+            }
+        }
+    }
 
     private var pinnedRootHeader: some View {
         let isAssistantRoot = rootMessage.isAssistantCardMessage
         let badgeKind: AssistantCardBadgeKind = rootMessage.isAiAnswerMessage ? .ai : .twin
         let snippet = ChatBranchPresentation.cleanRootSnippet(for: rootMessage, maxChars: 180)
         let isLongRoot = rootMessage.body.count > 88 || rootMessage.body.contains("\n")
+        let cardBorderColor = isAssistantRoot ? OrcaTwinPalette.cyanBorder : ChatBranchPalette.pillBorder
 
         return VStack(alignment: .leading, spacing: 8) {
             if let origin = originQuestion, !origin.body.trimmed.isEmpty {
@@ -470,55 +541,39 @@ struct ChatBranchView: View {
                 .accessibilityIdentifier("branchOriginQuestion")
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .center, spacing: 6) {
-                    if isAssistantRoot {
-                        HStack(spacing: 3) {
-                            Image(systemName: badgeKind.systemImage)
-                                .font(.system(size: 9.5, weight: .semibold))
-                            Text(badgeKind.label)
-                                .font(.system(size: 10.5, weight: .semibold))
-                        }
-                        .foregroundStyle(OrcaTwinPalette.cyanInk)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(OrcaTwinPalette.cyanFill, in: Capsule())
-                        .overlay {
-                            Capsule().stroke(OrcaTwinPalette.cyanBorder, lineWidth: 0.7)
-                        }
-                    }
-
-                    Text(rootMessage.author)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(OrcaTwinPalette.ink)
-                        .lineLimit(1)
-
-                    Text(rootMessage.createdAt.shortTime)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(OrcaTwinPalette.mutedInk)
-
-                    Spacer(minLength: 4)
-
-                    if isLongRoot {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                rootExpanded.toggle()
+            if rootExpanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Button(action: triggerJumpToRoot) {
+                            HStack(alignment: .center, spacing: 6) {
+                                rootMetaContent(isAssistantRoot: isAssistantRoot, badgeKind: badgeKind, showChevron: true)
+                                Spacer(minLength: 4)
                             }
-                        } label: {
-                            HStack(spacing: 2.5) {
-                                Text(rootExpanded ? "收起" : "展开原文")
-                                    .font(.caption2.weight(.medium))
-                                Image(systemName: rootExpanded ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                            }
-                            .foregroundStyle(isAssistantRoot ? OrcaTwinPalette.cyanInk : Color.wao)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("branchRootToggle")
-                    }
-                }
+                        .accessibilityHint("点按定位回原消息")
+                        .accessibilityIdentifier("branchPinnedRootCard")
 
-                if rootExpanded {
+                        if isLongRoot {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    rootExpanded.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 2.5) {
+                                    Text("收起")
+                                        .font(.caption2.weight(.medium))
+                                    Image(systemName: "chevron.up")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                }
+                                .foregroundStyle(isAssistantRoot ? OrcaTwinPalette.cyanInk : Color.wao)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("branchRootToggle")
+                        }
+                    }
+
                     ScrollView(.vertical, showsIndicators: true) {
                         if isAssistantRoot {
                             OrcaTwinMarkdownView(markdown: rootMessage.body, linksEnabled: true)
@@ -535,49 +590,67 @@ struct ChatBranchView: View {
                         }
                     }
                     .frame(maxHeight: 168)
-                } else {
-                    Text(snippet)
-                        .font(.footnote)
-                        .foregroundStyle(OrcaTwinPalette.ink)
-                        .lineLimit(2)
-                        .lineSpacing(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9.5)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(isAssistantRoot ? OrcaTwinPalette.cyanBorder : ChatBranchPalette.pillBorder, lineWidth: 1)
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("branchPinnedRootCard")
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9.5)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(cardBorderColor, lineWidth: 1)
+                }
+            } else {
+                ZStack(alignment: .topTrailing) {
+                    Button(action: triggerJumpToRoot) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .center, spacing: 6) {
+                                rootMetaContent(isAssistantRoot: isAssistantRoot, badgeKind: badgeKind, showChevron: isLongRoot)
+                                Spacer(minLength: isLongRoot ? 76 : 4)
+                                if !isLongRoot {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(ChatBranchPalette.pillChevron)
+                                }
+                            }
 
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.shield.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(ChatBranchPalette.contextBannerInk)
-                Text("仅含本分支纯净上下文")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ChatBranchPalette.contextBannerInk)
-                Spacer(minLength: 4)
-                if responderBinding.isBound {
-                    Text("绑定：\(responderBinding.displayName)")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(ChatBranchPalette.contextBannerInk.opacity(0.85))
-                        .lineLimit(1)
+                            Text(snippet)
+                                .font(.footnote)
+                                .foregroundStyle(OrcaTwinPalette.ink)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(2)
+                                .lineSpacing(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9.5)
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(BranchRootCardButtonStyle(borderColor: cardBorderColor))
+                    .accessibilityHint("点按定位回原消息")
+                    .accessibilityIdentifier("branchPinnedRootCard")
+
+                    if isLongRoot {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                rootExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 2.5) {
+                                Text("展开原文")
+                                    .font(.caption2.weight(.medium))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                            }
+                            .foregroundStyle(isAssistantRoot ? OrcaTwinPalette.cyanInk : Color.wao)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 9.5)
+                        .padding(.trailing, 12)
+                        .accessibilityIdentifier("branchRootToggle")
+                    }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(ChatBranchPalette.contextBannerFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(ChatBranchPalette.contextBannerBorder, lineWidth: 0.75)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("branchPureContextBanner")
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
@@ -704,7 +777,7 @@ struct ChatBranchView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(OrcaTwinPalette.ink)
             Text(responderBinding.isBound
-                 ? "在这里继续追问「\(responderBinding.displayName)」，仅携带本分支纯净上下文，不打扰主聊天流。"
+                 ? "在这里继续追问「\(responderBinding.displayName)」，回复仅保留在本分支中。"
                  : "在这里围绕这条消息展开讨论，回复仅保留在本分支中。")
                 .font(.footnote)
                 .foregroundStyle(OrcaTwinPalette.mutedInk)
@@ -762,18 +835,6 @@ struct ChatBranchView: View {
         return VStack(spacing: 8) {
             if binding.isBound {
                 boundResponderToggleBar(binding: binding)
-            } else {
-                HStack(spacing: 5) {
-                    Image(systemName: "person.2")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(OrcaTwinPalette.mutedInk)
-                    Text("仅人工讨论 · 回复仅保留在本分支")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(OrcaTwinPalette.mutedInk)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 2)
-                .accessibilityIdentifier("branchHumanOnlyBanner")
             }
 
             HStack(alignment: .bottom, spacing: 8) {
@@ -1063,7 +1124,7 @@ struct ChatBranchView: View {
                 senderId: space.me,
                 author: meName,
                 body: text,
-                createdAt: ISO8601DateFormatter().string(from: Date()),
+                createdAt: ChatTimestampFormatter.formatServerLocalISO(Date()),
                 nonce: nonce,
                 recalled: false,
                 revision: 0,

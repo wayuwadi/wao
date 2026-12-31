@@ -1,22 +1,196 @@
 import Foundation
 
-private enum TodayDayCache {
-    private static let lock = NSLock()
-    private static var day = ""
-    private static var expires: TimeInterval = 0
+enum ChatTimestampFormatter {
+    static let serverBusinessTimeZone = TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 8 * 3600)!
 
-    static func current() -> String {
+    private static let cacheLock = NSLock()
+    private static var cachedDayKey = ""
+    private static var cachedZoneId = ""
+    private static var cachedDayExpires: TimeInterval = 0
+    private static let shortTimeCache = BoundedLRUCache<String, String>(capacity: 512)
+
+    private static func currentDayKey(in timeZone: TimeZone) -> String {
         let now = Date().timeIntervalSinceReferenceDate
-        lock.lock()
-        defer { lock.unlock() }
-        if now < expires && !day.isEmpty { return day }
-        let cal = Calendar.current
-        let date = Date(timeIntervalSinceReferenceDate: now)
-        let comps = cal.dateComponents([.year, .month, .day], from: date)
-        day = String(format: "%04d-%02d-%02d", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
-        // Recompute at most once per 30s (also catches midnight/timezone shifts promptly).
-        expires = now + 30
-        return day
+        let zoneId = timeZone.identifier
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if now < cachedDayExpires && cachedZoneId == zoneId && !cachedDayKey.isEmpty {
+            return cachedDayKey
+        }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let comps = cal.dateComponents([.year, .month, .day], from: Date(timeIntervalSinceReferenceDate: now))
+        cachedDayKey = String(format: "%04d-%02d-%02d", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
+        cachedZoneId = zoneId
+        cachedDayExpires = now + 30
+        return cachedDayKey
+    }
+
+    private static func parseDigits(_ bytes: ArraySlice<UInt8>, start: inout Int, count: Int) -> Int? {
+        guard start + count <= bytes.count else { return nil }
+        let base = bytes.startIndex
+        var value = 0
+        for offset in 0..<count {
+            let b = bytes[base + start + offset]
+            guard b >= 48 && b <= 57 else { return nil }
+            value = value * 10 + Int(b - 48)
+        }
+        start += count
+        return value
+    }
+
+    static func parse(_ raw: String, naiveTimeZone: TimeZone = serverBusinessTimeZone) -> Date? {
+        let trimmed = raw.trimmed
+        guard !trimmed.isEmpty else { return nil }
+        let bytes = ArraySlice(trimmed.utf8)
+        var idx = 0
+        let count = bytes.count
+        let base = bytes.startIndex
+
+        // YYYY-MM-DD[T ]HH:mm(:ss)?(.frac)?(Z|z|[+-]HH:?MM?)?
+        guard let year = parseDigits(bytes, start: &idx, count: 4),
+              idx < count, bytes[base + idx] == 45 else { return nil }
+        idx += 1
+        guard let month = parseDigits(bytes, start: &idx, count: 2),
+              (1...12).contains(month),
+              idx < count, bytes[base + idx] == 45 else { return nil }
+        idx += 1
+        guard let day = parseDigits(bytes, start: &idx, count: 2),
+              (1...31).contains(day),
+              idx < count, (bytes[base + idx] == 84 || bytes[base + idx] == 32) else { return nil }
+        idx += 1
+        guard let hour = parseDigits(bytes, start: &idx, count: 2),
+              (0...23).contains(hour),
+              idx < count, bytes[base + idx] == 58 else { return nil }
+        idx += 1
+        guard let minute = parseDigits(bytes, start: &idx, count: 2),
+              (0...59).contains(minute) else { return nil }
+
+        var second = 0
+        if idx < count && bytes[base + idx] == 58 {
+            idx += 1
+            guard let parsedSecond = parseDigits(bytes, start: &idx, count: 2),
+                  (0...59).contains(parsedSecond) else { return nil }
+            second = parsedSecond
+        }
+
+        var nanosecond = 0
+        if idx < count && bytes[base + idx] == 46 {
+            idx += 1
+            var fracDigits = 0
+            var multiplier = 100_000_000
+            while idx < count {
+                let b = bytes[base + idx]
+                guard b >= 48 && b <= 57 else { break }
+                if fracDigits < 9 {
+                    nanosecond += Int(b - 48) * multiplier
+                    multiplier /= 10
+                }
+                fracDigits += 1
+                idx += 1
+            }
+            guard fracDigits > 0 else { return nil }
+        }
+
+        let resolvedTimeZone: TimeZone
+        if idx == count {
+            resolvedTimeZone = naiveTimeZone
+        } else {
+            let marker = bytes[base + idx]
+            if marker == 90 || marker == 122 { // 'Z' or 'z'
+                idx += 1
+                guard idx == count else { return nil }
+                resolvedTimeZone = TimeZone(secondsFromGMT: 0)!
+            } else if marker == 43 || marker == 45 { // '+' or '-'
+                let sign = marker == 43 ? 1 : -1
+                idx += 1
+                guard let offsetHours = parseDigits(bytes, start: &idx, count: 2),
+                      (0...23).contains(offsetHours) else { return nil }
+                var offsetMinutes = 0
+                if idx < count {
+                    if bytes[base + idx] == 58 {
+                        idx += 1
+                        guard let parsedMins = parseDigits(bytes, start: &idx, count: 2),
+                              (0...59).contains(parsedMins) else { return nil }
+                        offsetMinutes = parsedMins
+                    } else if idx + 2 == count {
+                        guard let parsedMins = parseDigits(bytes, start: &idx, count: 2),
+                              (0...59).contains(parsedMins) else { return nil }
+                        offsetMinutes = parsedMins
+                    } else {
+                        return nil
+                    }
+                }
+                guard idx == count else { return nil }
+                let totalSeconds = sign * (offsetHours * 3600 + offsetMinutes * 60)
+                guard let tz = TimeZone(secondsFromGMT: totalSeconds) else { return nil }
+                resolvedTimeZone = tz
+            } else {
+                return nil
+            }
+        }
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = resolvedTimeZone
+        var comps = DateComponents()
+        comps.calendar = cal
+        comps.timeZone = resolvedTimeZone
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = hour
+        comps.minute = minute
+        comps.second = second
+        comps.nanosecond = nanosecond
+        guard let date = cal.date(from: comps) else { return nil }
+        let verify = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        guard verify.year == year, verify.month == month, verify.day == day,
+              verify.hour == hour, verify.minute == minute, verify.second == second else {
+            return nil
+        }
+        return date
+    }
+
+    static func formatServerLocalISO(_ date: Date = Date(), timeZone: TimeZone = serverBusinessTimeZone) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let c = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return String(
+            format: "%04d-%02d-%02dT%02d:%02d:%02d",
+            c.year ?? 0, c.month ?? 0, c.day ?? 0,
+            c.hour ?? 0, c.minute ?? 0, c.second ?? 0
+        )
+    }
+
+    static func shortTime(
+        for raw: String,
+        now: Date = Date(),
+        displayTimeZone: TimeZone = .current,
+        naiveTimeZone: TimeZone = serverBusinessTimeZone
+    ) -> String {
+        guard let parsed = parse(raw, naiveTimeZone: naiveTimeZone) else {
+            return raw
+        }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = displayTimeZone
+        let dateComps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: parsed)
+        let nowComps = cal.dateComponents([.year, .month, .day], from: now)
+        if dateComps.year == nowComps.year && dateComps.month == nowComps.month && dateComps.day == nowComps.day {
+            return String(format: "%02d:%02d", dateComps.hour ?? 0, dateComps.minute ?? 0)
+        }
+        return String(format: "%02d/%02d", dateComps.month ?? 0, dateComps.day ?? 0)
+    }
+
+    fileprivate static func cachedShortTime(for raw: String) -> String {
+        let tz = TimeZone.current
+        let dayKey = currentDayKey(in: tz)
+        let cacheKey = "\(tz.identifier)|\(dayKey)|\(raw)"
+        if let hit = shortTimeCache.get(cacheKey) {
+            return hit
+        }
+        let formatted = shortTime(for: raw, now: Date(), displayTimeZone: tz, naiveTimeZone: serverBusinessTimeZone)
+        shortTimeCache.set(formatted, for: cacheKey)
+        return formatted
     }
 }
 
@@ -24,13 +198,7 @@ extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
     static var requestID: String { UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "") }
     var shortTime: String {
-        let parts = split(whereSeparator: { $0 == "T" || $0 == " " })
-        guard parts.count > 1, parts[0].count == 10 else { return self }
-        let day = String(parts[0])
-        if day == TodayDayCache.current() {
-            return String(parts[1].prefix(5))
-        }
-        return String(day.suffix(5)).replacingOccurrences(of: "-", with: "/")
+        ChatTimestampFormatter.cachedShortTime(for: self)
     }
 }
 
@@ -1062,6 +1230,49 @@ struct Timeline: Codable, Equatable {
             hasConversions: page.conversions != nil
         )
         messages = byID.values.sorted { $0.seq < $1.seq }
+    }
+
+    @discardableResult
+    mutating func applyAnchorPage(_ page: MessagePage, before: Int) -> Bool {
+        let persistedIncoming = page.messages.filter { $0.seq > 0 }
+        let existingPersisted = messages.filter { $0.seq > 0 }
+        let incomingMax = persistedIncoming.map(\.seq).max()
+        let existingMin = existingPersisted.map(\.seq).min()
+
+        if existingPersisted.isEmpty || (incomingMax ?? 0) >= (existingMin ?? 0) - 1 {
+            merge(page, earlier: true, before: before)
+            return false
+        }
+
+        let responses = Dictionary(grouping: page.reactions ?? [], by: \.seq)
+        let grouped = Dictionary(grouping: page.attachments ?? [], by: \.seq)
+        let groupedConversions = Dictionary(grouping: page.conversions ?? [], by: \.seq)
+        let incomingNonces = Set(persistedIncoming.compactMap { $0.nonce?.trimmed }.filter { !$0.isEmpty })
+        let preservedPending = messages.filter { msg in
+            guard msg.seq <= 0 else { return false }
+            if let nonce = msg.nonce?.trimmed, !nonce.isEmpty, incomingNonces.contains(nonce) {
+                return false
+            }
+            return true
+        }
+
+        messages = preservedPending
+        files = [:]
+        reactions = [:]
+        conversions = [:]
+        hasEarlier = persistedIncoming.count == 60
+
+        var byID = Dictionary(uniqueKeysWithValues: messages.map { ($0.seq, $0) })
+        applyIncomingMessages(
+            page.messages,
+            into: &byID,
+            responses: responses,
+            grouped: grouped,
+            groupedConversions: groupedConversions,
+            hasConversions: page.conversions != nil
+        )
+        messages = byID.values.sorted { $0.seq < $1.seq }
+        return true
     }
 
     private mutating func applyIncomingMessages(
