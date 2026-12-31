@@ -14,6 +14,7 @@ import { fetchVoiceRecordings } from '@/api/voiceRecordings'
 import { ensureSelfRoom, send as sendConversationMessage } from '@/api/conversations'
 import { fetchAutoEvolveCurrent } from '@/api/autoEvolve'
 import { fetchWeReadBinding, fetchWeReadOverview } from '@/api/weread'
+import * as personalRecapUtils from '@/utils/personalRecap'
 
 vi.mock('@/api/voiceRecordings', () => ({
   fetchVoiceRecordings: vi.fn(async () => []),
@@ -362,5 +363,109 @@ describe('PersonalRecapModal', () => {
     await flushPromises()
     const fallbackToast = useToastHost().items.find((item) => item.text.includes('暂未定位到自我对话'))
     expect(fallbackToast?.action?.label).toBe('复制纯文本')
+  })
+
+  it('关闭态挂载与 store 变更时 0 次调用 buildPersonalRecap，打开后恢复计算、关闭后自动断开追踪', async () => {
+    const buildSpy = vi.spyOn(personalRecapUtils, 'buildPersonalRecap')
+    const data = useDataStore()
+    data.apiLive = false
+    data.kbs = [
+      { id: 'kb-notes', name: '小记', icon: 'ri-quill-pen-line', color: '#4358d6', project: null, desc: '', folders: [{ id: 'f-notes', name: '默认', docs: [] }], notes: true },
+    ]
+
+    const router = makeRouter()
+    const wrapper = mount(PersonalRecapModal, {
+      global: { plugins: [router], stubs: { teleport: true } },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    // 关闭态首次挂载：0 次调用
+    expect(buildSpy).toHaveBeenCalledTimes(0)
+
+    // 关闭态频繁变更 tasks / docs / kbs：仍为 0 次调用
+    data.tasks.push({
+      id: 't-closed-1',
+      title: '关闭态新增已完成待办',
+      project: 'p1',
+      status: '已完成',
+      pr: 'P1',
+      owner: 'u1',
+      parts: [],
+      due: '2026-12-30',
+      desc: '',
+      steps: [],
+      subs: [],
+      files: [],
+      docs: [],
+      linkTasks: [],
+      comments: [],
+      custom: [],
+      activity: [],
+      completedAt: '2026-12-30T15:00:00+08:00',
+    })
+    data.docs['d-closed-1'] = {
+      id: 'd-closed-1',
+      title: '关闭态新增小记',
+      author: 'u1',
+      created: '2026-12-30T16:00:00+08:00',
+      updated: '2026-12-30T16:00:00+08:00',
+      links: [],
+      blocks: [],
+      backlinks: [],
+      kbId: 'kb-notes',
+    }
+    await wrapper.vm.$nextTick()
+    await flushPromises()
+    expect(buildSpy).toHaveBeenCalledTimes(0)
+
+    // 打开弹窗：正常触发计算并渲染最新数据
+    const recap = usePersonalRecap()
+    recap.openModal('today')
+    await flushPromises()
+    expect(buildSpy.mock.calls.length).toBeGreaterThan(0)
+    expect(wrapper.get('[data-testid="recap-kpi-bar"]').text()).toContain('完成 1 项待办')
+    expect(wrapper.get('[data-testid="recap-kpi-bar"]').text()).toContain('记 1 篇沉淀')
+
+    // 关闭弹窗后再变更 store：不再触发 buildPersonalRecap
+    recap.closeModal()
+    await wrapper.vm.$nextTick()
+    await flushPromises()
+    const callsAfterClose = buildSpy.mock.calls.length
+
+    data.tasks.push({
+      id: 't-closed-2',
+      title: '关闭后再次新增待办',
+      project: 'p1',
+      status: '已完成',
+      pr: 'P2',
+      owner: 'u1',
+      parts: [],
+      due: '2026-12-30',
+      desc: '',
+      steps: [],
+      subs: [],
+      files: [],
+      docs: [],
+      linkTasks: [],
+      comments: [],
+      custom: [],
+      activity: [],
+      completedAt: '2026-12-30T17:00:00+08:00',
+    })
+    data.docs['d-closed-2'] = {
+      id: 'd-closed-2',
+      title: '关闭后再次新增小记',
+      author: 'u1',
+      created: '2026-12-30T17:30:00+08:00',
+      updated: '2026-12-30T17:30:00+08:00',
+      links: [],
+      blocks: [],
+      backlinks: [],
+      kbId: 'kb-notes',
+    }
+    await wrapper.vm.$nextTick()
+    await flushPromises()
+    expect(buildSpy).toHaveBeenCalledTimes(callsAfterClose)
   })
 })

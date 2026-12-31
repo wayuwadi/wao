@@ -1,3 +1,5 @@
+import { isNativeChatProtocol } from './conversationEvents'
+
 export interface TaskChangeItem {
   taskId: string
   action: 'upsert' | 'delete'
@@ -29,7 +31,7 @@ function parseChangeEvent(event?: Event): TaskChangeItem | null {
 
 /** SSE only invalidates; the store's normal reads keep authorization and draft protection. */
 export function connectTaskChanges(refresh: (hint?: TaskChangeHint) => void) {
-  if (typeof EventSource === 'undefined') return () => undefined
+  if (typeof EventSource === 'undefined' || isNativeChatProtocol()) return () => undefined
   const stream = new EventSource('/api/task-changes', { withCredentials: true })
   let timer: ReturnType<typeof setTimeout> | undefined
   let needFull = false

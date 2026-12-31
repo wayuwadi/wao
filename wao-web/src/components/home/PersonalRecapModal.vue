@@ -98,9 +98,12 @@ const saveNoteLabel = computed(() =>
 )
 
 watch(
-  () => [snap.value, tasksExpanded.value, docsExpanded.value, recap.degradedSources.value.length] as const,
   () => {
-    if (!recap.modalOpen.value) return
+    if (!recap.modalOpen.value) return null
+    return [snap.value, tasksExpanded.value, docsExpanded.value, recap.degradedSources.value.length] as const
+  },
+  (active) => {
+    if (!active) return
     void nextTick(() => {
       updateScrollFade()
     })

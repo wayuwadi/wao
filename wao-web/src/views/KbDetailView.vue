@@ -66,7 +66,7 @@ const chatSource = ref<{ kind: 'document' | 'drawing'; id: string }>()
 import { absoluteTime, relativeTime } from '@/utils/time'
 import { blocksToText, textToBlocks } from '@/utils/doc'
 import { resolvedRichContent, richHeadings } from '@/utils/richDoc'
-import { collectWikiBacklinks, type WikiBacklinkItem } from '@/utils/wikiBacklinks'
+import { buildWikiBacklinkIndex, touchWikiDocsShallow, type WikiBacklinkItem } from '@/utils/wikiBacklinks'
 import { useNow } from '@/composables/now'
 import ResourceMenu from '@/components/ui/ResourceMenu.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
@@ -660,15 +660,20 @@ function openLinkedTask(id: string) {
 }
 const backlinksExpanded = ref(true)
 const noteKbIds = computed(() => new Set(data.kbs.filter((item) => item.notes).map((item) => item.id)))
+const wikiBacklinkIndex = computed(() => {
+  touchWikiDocsShallow(data.docs)
+  return buildWikiBacklinkIndex(data.docs, {
+    noteKbIds: noteKbIds.value,
+  })
+})
 const backlinks = computed(() => {
   if (!docId.value) return []
-  return collectWikiBacklinks('doc', docId.value, Object.values(data.docs), base.value?.backlinks ?? [], {
-    noteKbIds: noteKbIds.value,
-    resolveTitle: (link) => linkName(link),
-  }).map((item) => ({
-    ...item,
-    icon: item.sourceType === 'note' ? 'ri-sticky-note-line' : 'ri-file-text-line',
-  }))
+  return wikiBacklinkIndex.value
+    .getBacklinks('doc', docId.value, base.value?.backlinks ?? [], (link) => linkName(link))
+    .map((item) => ({
+      ...item,
+      icon: item.sourceType === 'note' ? 'ri-sticky-note-line' : 'ri-file-text-line',
+    }))
 })
 
 function openBacklink(item: WikiBacklinkItem) {
