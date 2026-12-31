@@ -1820,7 +1820,7 @@ kbd {
   display: block;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
-  animation: waoPulse 1.6s ease-in-out infinite;
+  opacity: 0.72;
 }
 .material-skeleton-icon {
   width: 34px;
@@ -1849,12 +1849,6 @@ kbd {
   width: 68px;
   height: 12px;
   justify-self: end;
-}
-@media (prefers-reduced-motion: reduce) {
-  .material-skeleton-icon,
-  .material-skeleton-bar {
-    animation: none;
-  }
 }
 .row {
   display: grid;
