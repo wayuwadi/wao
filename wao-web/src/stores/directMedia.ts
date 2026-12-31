@@ -86,8 +86,22 @@ import {
   type MediaDeviceInventory,
   type MediaFailureKind,
 } from '@/utils/directMediaEngine'
-import type { LiveKitMediaTransport, RemoteControlChannel } from '@/utils/liveKitMediaTransport'
+import type {
+  DirectMediaAnnotationColor,
+  DirectMediaAnnotationKind,
+  DirectMediaAnnotationPayload,
+  DirectMediaAnnotationPoint,
+  LiveKitMediaTransport,
+  RemoteControlChannel,
+} from '@/utils/liveKitMediaTransport'
 import { useSessionStore } from './session'
+
+export type {
+  DirectMediaAnnotationColor,
+  DirectMediaAnnotationKind,
+  DirectMediaAnnotationPayload,
+  DirectMediaAnnotationPoint,
+}
 
 export const DIRECT_MEDIA_HEARTBEAT_MS = 10_000
 export const DIRECT_MEDIA_POLL_MS = 5_000
@@ -96,6 +110,12 @@ export const DIRECT_MEDIA_PIP_SCOPE_KEY = 'wao-direct-media-pip-scope-v1'
 export const REACTION_LIFETIME_MS = 1_600
 export const POINTER_PULSE_LIFETIME_MS = 1_200
 export const POINTER_DOT_IDLE_MS = 2_400
+export const ANNOTATION_HOLD_MS = 4_200
+export const ANNOTATION_FADE_MS = 800
+export const ANNOTATION_LIFETIME_MS = ANNOTATION_HOLD_MS + ANNOTATION_FADE_MS
+export const ANNOTATION_MAX_POINTS = 60
+export const ANNOTATION_COLORS: readonly DirectMediaAnnotationColor[] = ['amber', 'coral', 'indigo']
+const ANNOTATION_MAX_ITEMS = 24
 export const MUTED_HINT_MS = 4_000
 export const MUTED_HINT_COOLDOWN_MS = 20_000
 export const STAGE_ZOOMS = [100, 125, 150] as const
@@ -160,6 +180,44 @@ export interface PointerPulseItem {
   y: number
   senderName: string
   ts: number
+}
+
+export type AnnotationTool = 'none' | 'stroke' | 'rect'
+
+export interface ScreenAnnotationItem {
+  id: string
+  kind: 'stroke' | 'rect'
+  color: DirectMediaAnnotationColor
+  points: DirectMediaAnnotationPoint[]
+  senderName: string
+  ts: number
+  fading: boolean
+}
+
+function clampNorm(value: number): number {
+  const clamped = Math.max(0, Math.min(1, value))
+  return Math.round(clamped * 10_000) / 10_000
+}
+
+function decimateLocalPoints(
+  points: ReadonlyArray<DirectMediaAnnotationPoint>,
+  maxPoints = ANNOTATION_MAX_POINTS,
+): DirectMediaAnnotationPoint[] {
+  const valid: DirectMediaAnnotationPoint[] = []
+  for (const pt of points) {
+    if (!Array.isArray(pt) || pt.length !== 2) continue
+    const [x, y] = pt
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    valid.push([clampNorm(x), clampNorm(y)])
+  }
+  if (valid.length <= maxPoints || maxPoints < 2) return valid
+  const sampled: DirectMediaAnnotationPoint[] = []
+  const last = valid.length - 1
+  for (let i = 0; i < maxPoints; i += 1) {
+    const idx = Math.round((i * last) / (maxPoints - 1))
+    sampled.push(valid[idx]!)
+  }
+  return sampled
 }
 
 export type DirectMediaNoticeAction = 'open-settings' | 'retry'
@@ -380,6 +438,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const allowRemotePointer = ref(true)
   const remotePointerDot = ref<PointerDotState | null>(null)
   const pointerPulses = ref<PointerPulseItem[]>([])
+  const annotationTool = ref<AnnotationTool>('none')
+  const annotationColor = ref<DirectMediaAnnotationColor>('amber')
+  const annotations = ref<ScreenAnnotationItem[]>([])
   const screenPreset = ref<DirectMediaScreenPreset>('detail')
   const notice = ref<DirectMediaNotice | null>(null)
   const picker = ref<ScreenPickerState>({
@@ -395,6 +456,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
   let pointerPulseSeq = 0
   let pointerDotTimer: ReturnType<typeof setTimeout> | undefined
   const pointerPulseTimers = new Set<ReturnType<typeof setTimeout>>()
+  let annotationSeq = 0
+  const annotationHoldTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const annotationRemoveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   /* ---------------- 计时器 ---------------- */
   let heartbeat: ReturnType<typeof setInterval> | undefined
@@ -765,7 +829,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
     diagnostics.value = emptyDiagnostics()
     audioBlocked.value = false
     clearPointerVisuals()
+    clearAnnotationVisuals()
     pointerEnabled.value = false
+    annotationTool.value = 'none'
   }
 
   function syncEngine() {
@@ -853,6 +919,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
     created.pointer.onMessage((payload) => {
       if (engine === created) receivePointerEvent(payload)
     })
+    created.annotation.onMessage((payload) => {
+      if (engine === created) receiveAnnotationEvent(payload)
+    })
     if (screenPreset.value !== 'detail') void created.setScreenPreset(screenPreset.value)
     if (cameraTrack.value) void created.setLocalTrack('camera', cameraTrack.value)
     if (screenTrack.value) void created.setLocalTrack('screen', screenTrack.value)
@@ -926,7 +995,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
     const next = Boolean(enabled)
     if (pointerEnabled.value === next) return
     pointerEnabled.value = next
-    if (!next) {
+    if (next) {
+      annotationTool.value = 'none'
+    } else {
       sendPointerEvent('clear', 0, 0)
     }
   }
@@ -935,10 +1006,143 @@ export const useDirectMedia = defineStore('directMedia', () => {
     setPointerEnabled(!pointerEnabled.value)
   }
 
+  function clearAnnotationTimersFor(id: string) {
+    const hold = annotationHoldTimers.get(id)
+    if (hold !== undefined) {
+      clearTimeout(hold)
+      annotationHoldTimers.delete(id)
+    }
+    const remove = annotationRemoveTimers.get(id)
+    if (remove !== undefined) {
+      clearTimeout(remove)
+      annotationRemoveTimers.delete(id)
+    }
+  }
+
+  function clearAnnotationVisuals() {
+    for (const timer of annotationHoldTimers.values()) clearTimeout(timer)
+    for (const timer of annotationRemoveTimers.values()) clearTimeout(timer)
+    annotationHoldTimers.clear()
+    annotationRemoveTimers.clear()
+    annotations.value = []
+  }
+
+  function applyAnnotationVisual(payload: DirectMediaAnnotationPayload) {
+    if (payload.kind === 'clear') {
+      clearAnnotationVisuals()
+      return
+    }
+    if (payload.kind === 'rect' && payload.points.length !== 2) return
+    if (payload.kind === 'stroke' && payload.points.length < 2) return
+
+    clearAnnotationTimersFor(payload.id)
+    const item: ScreenAnnotationItem = {
+      id: payload.id,
+      kind: payload.kind,
+      color: payload.color,
+      points: payload.points.map(([x, y]) => [clampNorm(x), clampNorm(y)]),
+      senderName: payload.senderName,
+      ts: payload.ts,
+      fading: false,
+    }
+    const existing = annotations.value.filter((entry) => entry.id !== payload.id)
+    while (existing.length >= ANNOTATION_MAX_ITEMS) {
+      const evicted = existing.shift()
+      if (evicted) clearAnnotationTimersFor(evicted.id)
+    }
+    annotations.value = [...existing, item]
+
+    const holdTimer = setTimeout(() => {
+      annotationHoldTimers.delete(payload.id)
+      annotations.value = annotations.value.map((entry) =>
+        entry.id === payload.id ? { ...entry, fading: true } : entry,
+      )
+    }, ANNOTATION_HOLD_MS)
+    annotationHoldTimers.set(payload.id, holdTimer)
+
+    const removeTimer = setTimeout(() => {
+      annotationRemoveTimers.delete(payload.id)
+      annotations.value = annotations.value.filter((entry) => entry.id !== payload.id)
+    }, ANNOTATION_LIFETIME_MS)
+    annotationRemoveTimers.set(payload.id, removeTimer)
+  }
+
+  function receiveAnnotationEvent(payload: DirectMediaAnnotationPayload) {
+    if (screenOwner.value === 'me' && !allowRemotePointer.value) return
+    applyAnnotationVisual(payload)
+  }
+
+  function sendAnnotation(
+    kind: 'stroke' | 'rect',
+    points: ReadonlyArray<DirectMediaAnnotationPoint>,
+    color: DirectMediaAnnotationColor = annotationColor.value,
+  ): DirectMediaAnnotationPayload | null {
+    const normalized =
+      kind === 'rect'
+        ? points.length >= 2
+          ? decimateLocalPoints([points[0]!, points[points.length - 1]!], 2)
+          : []
+        : decimateLocalPoints(points, ANNOTATION_MAX_POINTS)
+    if (kind === 'rect' && normalized.length !== 2) return null
+    if (kind === 'stroke' && normalized.length < 2) return null
+
+    const id = `ann-${++annotationSeq}-${Date.now().toString(36)}`
+    const senderName = (session.account?.member.name || '我').trim().slice(0, 16)
+    const ts = Date.now()
+    const payload: DirectMediaAnnotationPayload = {
+      v: 1,
+      id,
+      kind,
+      color,
+      points: normalized,
+      senderName,
+      ts,
+    }
+    if (isLiveKitTransport(engine)) {
+      void engine.annotation.send(payload)
+    }
+    applyAnnotationVisual(payload)
+    return payload
+  }
+
+  function clearAnnotations(broadcast = true) {
+    clearAnnotationVisuals()
+    if (broadcast && isLiveKitTransport(engine)) {
+      const senderName = (session.account?.member.name || '我').trim().slice(0, 16)
+      void engine.annotation.send({
+        id: `clear-${++annotationSeq}-${Date.now().toString(36)}`,
+        kind: 'clear',
+        color: annotationColor.value,
+        points: [],
+        senderName,
+        ts: Date.now(),
+      })
+    }
+  }
+
+  function setAnnotationTool(tool: AnnotationTool) {
+    if (annotationTool.value === tool) return
+    annotationTool.value = tool
+    if (tool !== 'none' && pointerEnabled.value) {
+      setPointerEnabled(false)
+    }
+  }
+
+  function toggleAnnotationTool(tool: 'stroke' | 'rect') {
+    setAnnotationTool(annotationTool.value === tool ? 'none' : tool)
+  }
+
+  function setAnnotationColor(color: DirectMediaAnnotationColor) {
+    annotationColor.value = color
+  }
+
   function setAllowRemotePointer(allow: boolean) {
     const next = Boolean(allow)
     allowRemotePointer.value = next
-    if (!next) clearPointerVisuals()
+    if (!next) {
+      clearPointerVisuals()
+      clearAnnotationVisuals()
+    }
   }
 
   function toggleAllowRemotePointer() {
@@ -2329,6 +2533,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
   )
 
   onScopeDispose(() => {
+    clearPointerVisuals()
+    clearAnnotationVisuals()
     void stopAll('unload')
     stopSignalPolling()
     unsubscribeEvents()
@@ -2407,6 +2613,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
     allowRemotePointer,
     remotePointerDot,
     pointerPulses,
+    annotationTool,
+    annotationColor,
+    annotations,
     screenPreset,
     notice,
     picker,
@@ -2468,6 +2677,13 @@ export const useDirectMedia = defineStore('directMedia', () => {
     sendPointerEvent,
     receivePointerEvent,
     clearPointerVisuals,
+    setAnnotationTool,
+    toggleAnnotationTool,
+    setAnnotationColor,
+    sendAnnotation,
+    receiveAnnotationEvent,
+    clearAnnotations,
+    clearAnnotationVisuals,
     setScreenPreset,
     setStageZoom,
     cycleStageZoom,

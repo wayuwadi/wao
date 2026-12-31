@@ -1,7 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { STAGE_ZOOMS, useDirectMedia, type StageFocus, type StageZoom } from '@/stores/directMedia'
+import {
+  ANNOTATION_COLORS,
+  STAGE_ZOOMS,
+  useDirectMedia,
+  type DirectMediaAnnotationColor,
+  type DirectMediaAnnotationPoint,
+  type StageFocus,
+  type StageZoom,
+} from '@/stores/directMedia'
+import DirectMediaAnnotationLayer, {
+  type DraftScreenAnnotation,
+} from './DirectMediaAnnotationLayer.vue'
 import DirectMediaDevicePopover from './DirectMediaDevicePopover.vue'
+import DirectMediaFrameCapturePopover from './DirectMediaFrameCapturePopover.vue'
 import DirectMediaLinkStatus from './DirectMediaLinkStatus.vue'
 import DirectMediaPointerLayer from './DirectMediaPointerLayer.vue'
 import DirectMediaReactionBar from './DirectMediaReactionBar.vue'
@@ -28,6 +40,7 @@ const stageEl = ref<HTMLElement>()
 const viewport = ref<HTMLElement>()
 const pipsEl = ref<HTMLElement>()
 const deviceButton = ref<HTMLButtonElement>()
+const captureButton = ref<HTMLButtonElement>()
 const dragging = ref(false)
 const diagOpen = ref(false)
 const chromeVisible = ref(true)
@@ -35,6 +48,16 @@ const focusInChrome = ref(false)
 const pipCorner = ref<PipCorner>('br')
 const pipDragging = ref(false)
 const pipDragPos = ref<{ x: number; y: number } | null>(null)
+const screenVideoHasFrame = ref(false)
+const capturingFrame = ref(false)
+const draftAnnotation = ref<DraftScreenAnnotation | null>(null)
+const captureState = ref<{
+  previewUrl: string
+  blob: Blob
+  fileName: string
+  capturedAt: number
+} | null>(null)
+let annotationPointerId: number | null = null
 let dragStart: { x: number; y: number; panX: number; panY: number; pointerId: number } | null = null
 let pipDrag: {
   pointerId: number
@@ -62,7 +85,8 @@ const chromePinned = computed(
     media.mutedSpeechHint ||
     diagOpen.value ||
     focusInChrome.value ||
-    pipDragging.value,
+    pipDragging.value ||
+    !!captureState.value,
 )
 const chromeHidden = computed(() => immersive.value && !chromeVisible.value && !chromePinned.value)
 const pipInlineStyle = computed(() =>
@@ -86,15 +110,30 @@ const title = computed(() =>
 const screenLabel = computed(() => (owner.value === 'me' ? '我的屏幕' : `${props.peerName}的屏幕`))
 const zoomed = computed(() => screenFocused.value && media.stageZoom > 100)
 const pointerInteractive = computed(() => screenFocused.value && owner.value === 'peer' && media.pointerEnabled)
+const annotationInteractive = computed(() => screenFocused.value && media.annotationTool !== 'none')
 const showPointerOverlay = computed(
   () => screenFocused.value && (owner.value === 'peer' || media.allowRemotePointer),
 )
+const showAnnotationOverlay = computed(
+  () => screenFocused.value && (owner.value === 'peer' || media.allowRemotePointer || media.annotationTool !== 'none' || media.annotations.length > 0),
+)
+const canCaptureFrame = computed(() => screenFocused.value && screenVideoHasFrame.value)
+const ANNOTATION_COLOR_LABELS: Record<DirectMediaAnnotationColor, string> = {
+  amber: '琥珀黄',
+  coral: '珊瑚红',
+  indigo: '靛青蓝',
+}
 const SCREEN_PRESETS: ReadonlyArray<{ id: DirectMediaScreenPreset; label: string; title: string }> = [
   { id: 'detail', label: '文档清晰', title: '优先保清晰度（15fps，看代码/文档字迹更锐利）' },
   { id: 'motion', label: '视频流畅', title: '优先保帧率（30fps，看视频/动效更丝滑）' },
 ]
 const viewportLabel = computed(() => {
   if (!screenFocused.value) return `${main.value?.label ?? ''}（主画面），点击切回共享屏幕`
+  if (annotationInteractive.value) {
+    return media.annotationTool === 'stroke'
+      ? `${screenLabel.value}，画笔批注已开启，按住拖动勾画`
+      : `${screenLabel.value}，矩形框选已开启，按住拖动框选区域`
+  }
   if (pointerInteractive.value) return `${screenLabel.value}，激光笔已开启，移动指向或点击标注`
   return zoomed.value ? `${screenLabel.value}，可用方向键或拖动查看细节` : screenLabel.value
 })
@@ -135,6 +174,19 @@ function normalizedViewportPoint(event: PointerEvent | MouseEvent): { x: number;
 }
 
 function onPointerDown(event: PointerEvent) {
+  if (annotationInteractive.value && event.button === 0) {
+    const pt = normalizedViewportPoint(event)
+    if (!pt) return
+    const kind = media.annotationTool === 'rect' ? 'rect' : 'stroke'
+    viewport.value?.setPointerCapture?.(event.pointerId)
+    annotationPointerId = event.pointerId
+    draftAnnotation.value = {
+      kind,
+      color: media.annotationColor,
+      points: kind === 'rect' ? [[pt.x, pt.y], [pt.x, pt.y]] : [[pt.x, pt.y]],
+    }
+    return
+  }
   if (pointerInteractive.value && event.button === 0) {
     const pt = normalizedViewportPoint(event)
     if (pt) media.sendPointerEvent('pulse', pt.x, pt.y)
@@ -154,6 +206,26 @@ function onPointerDown(event: PointerEvent) {
 }
 
 function onPointerMove(event: PointerEvent) {
+  if (annotationPointerId !== null && event.pointerId === annotationPointerId && draftAnnotation.value) {
+    const pt = normalizedViewportPoint(event)
+    if (!pt) return
+    if (draftAnnotation.value.kind === 'rect') {
+      const start = draftAnnotation.value.points[0]!
+      draftAnnotation.value = {
+        ...draftAnnotation.value,
+        points: [start, [pt.x, pt.y]],
+      }
+      return
+    }
+    const prev = draftAnnotation.value.points[draftAnnotation.value.points.length - 1]
+    if (!prev || Math.hypot(pt.x - prev[0], pt.y - prev[1]) >= 0.004) {
+      draftAnnotation.value = {
+        ...draftAnnotation.value,
+        points: [...draftAnnotation.value.points, [pt.x, pt.y] as DirectMediaAnnotationPoint],
+      }
+    }
+    return
+  }
   if (pointerInteractive.value) {
     const pt = normalizedViewportPoint(event)
     if (pt) media.sendPointerEvent('move', pt.x, pt.y)
@@ -170,10 +242,92 @@ function onPointerLeave() {
 }
 
 function onPointerUp(event: PointerEvent) {
+  if (annotationPointerId !== null && event.pointerId === annotationPointerId) {
+    viewport.value?.releasePointerCapture?.(event.pointerId)
+    const draft = draftAnnotation.value
+    annotationPointerId = null
+    draftAnnotation.value = null
+    if (draft) {
+      if (draft.kind === 'rect' && draft.points.length >= 2) {
+        const [start, end] = [draft.points[0]!, draft.points[draft.points.length - 1]!]
+        if (Math.abs(end[0] - start[0]) >= 0.005 || Math.abs(end[1] - start[1]) >= 0.005) {
+          media.sendAnnotation('rect', [start, end], draft.color)
+        }
+      } else if (draft.kind === 'stroke' && draft.points.length >= 2) {
+        media.sendAnnotation('stroke', draft.points, draft.color)
+      }
+    }
+    return
+  }
   if (!dragStart || event.pointerId !== dragStart.pointerId) return
   viewport.value?.releasePointerCapture?.(event.pointerId)
   dragStart = null
   dragging.value = false
+}
+
+function formatCaptureFileName(ts: number): string {
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `wao-screen-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.png`
+}
+
+function closeCapturePopover() {
+  if (captureState.value?.previewUrl) {
+    try {
+      URL.revokeObjectURL(captureState.value.previewUrl)
+    } catch {
+      /* ignore revoke error */
+    }
+  }
+  captureState.value = null
+}
+
+function onMainVideoFrame() {
+  if (main.value?.key !== 'screen') return
+  screenVideoHasFrame.value = true
+  if (owner.value === 'me') media.setLocalScreenReady(true)
+}
+
+function syncScreenVideoFrameState() {
+  if (main.value?.key !== 'screen') {
+    screenVideoHasFrame.value = false
+    return
+  }
+  const video = viewport.value?.querySelector('video')
+  screenVideoHasFrame.value = Boolean(video && video.videoWidth > 0 && video.videoHeight > 0)
+}
+
+async function onCaptureFrame() {
+  if (!canCaptureFrame.value || capturingFrame.value) return
+  const video = viewport.value?.querySelector('video')
+  if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) {
+    screenVideoHasFrame.value = false
+    return
+  }
+  capturingFrame.value = true
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+    const blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((out) => resolve(out), 'image/png')
+    })
+    if (!blob) return
+    closeCapturePopover()
+    const capturedAt = Date.now()
+    const previewUrl = URL.createObjectURL(blob)
+    captureState.value = {
+      previewUrl,
+      blob,
+      fileName: formatCaptureFileName(capturedAt),
+      capturedAt,
+    }
+  } finally {
+    capturingFrame.value = false
+  }
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -416,14 +570,30 @@ watch(
   },
 )
 
+watch(
+  () => [main.value?.key, main.value?.stream] as const,
+  () => {
+    screenVideoHasFrame.value = false
+    draftAnnotation.value = null
+    annotationPointerId = null
+    closeCapturePopover()
+    void nextTick(syncScreenVideoFrameState)
+  },
+)
+
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
   document.addEventListener('fullscreenchange', onBrowserFullscreenChange)
   document.addEventListener('webkitfullscreenchange', onBrowserFullscreenChange)
+  void nextTick(syncScreenVideoFrameState)
 })
 
 onBeforeUnmount(() => {
   clearChromeTimer()
+  closeCapturePopover()
+  media.clearAnnotationVisuals()
+  draftAnnotation.value = null
+  annotationPointerId = null
   tryExitBrowserFullscreen()
   window.removeEventListener('keydown', onWindowKeydown)
   document.removeEventListener('fullscreenchange', onBrowserFullscreenChange)
@@ -484,7 +654,7 @@ onBeforeUnmount(() => {
             class="dm-ctl on-dark"
             :class="{ 'is-active': media.allowRemotePointer }"
             :aria-pressed="media.allowRemotePointer"
-            title="允许对方在共享画面上使用激光笔轻标注"
+            title="允许对方在共享画面上使用激光笔与白板批注"
             data-testid="dm-allow-pointer-toggle"
             @click="media.toggleAllowRemotePointer()"
           >
@@ -503,6 +673,82 @@ onBeforeUnmount(() => {
           >
             <i class="ri-focus-3-line" aria-hidden="true" />
             <span class="dm-tool-label">激光笔</span>
+          </button>
+          <button
+            v-if="screenFocused"
+            type="button"
+            class="dm-ctl on-dark"
+            :class="{ 'is-active': media.annotationTool === 'stroke' }"
+            :aria-pressed="media.annotationTool === 'stroke'"
+            aria-label="画笔批注"
+            title="画笔勾画临时批注（5 秒自动淡出）"
+            data-testid="dm-annotate-stroke"
+            @click="media.toggleAnnotationTool('stroke')"
+          >
+            <i class="ri-pencil-line" aria-hidden="true" />
+            <span class="dm-tool-label">画笔</span>
+          </button>
+          <button
+            v-if="screenFocused"
+            type="button"
+            class="dm-ctl on-dark"
+            :class="{ 'is-active': media.annotationTool === 'rect' }"
+            :aria-pressed="media.annotationTool === 'rect'"
+            aria-label="矩形框选"
+            title="矩形框选重点区域（5 秒自动淡出）"
+            data-testid="dm-annotate-rect"
+            @click="media.toggleAnnotationTool('rect')"
+          >
+            <i class="ri-shape-line" aria-hidden="true" />
+            <span class="dm-tool-label">框选</span>
+          </button>
+          <div
+            v-if="screenFocused && media.annotationTool !== 'none'"
+            class="dm-annotate-colors"
+            role="radiogroup"
+            aria-label="批注颜色"
+            data-testid="dm-annotate-colors"
+          >
+            <button
+              v-for="color in ANNOTATION_COLORS"
+              :key="color"
+              type="button"
+              role="radio"
+              class="dm-annotate-swatch"
+              :class="[`is-${color}`, { 'is-active': media.annotationColor === color }]"
+              :aria-checked="media.annotationColor === color"
+              :aria-label="ANNOTATION_COLOR_LABELS[color]"
+              :title="ANNOTATION_COLOR_LABELS[color]"
+              :data-testid="`dm-annotate-color-${color}`"
+              @click="media.setAnnotationColor(color)"
+            />
+          </div>
+          <button
+            v-if="screenFocused && owner === 'me'"
+            type="button"
+            class="dm-ctl on-dark"
+            aria-label="清空批注"
+            title="立即清空双方画面上的全部临时批注"
+            data-testid="dm-annotate-clear"
+            @click="media.clearAnnotations(true)"
+          >
+            <i class="ri-eraser-line" aria-hidden="true" />
+            <span class="dm-tool-label">清空批注</span>
+          </button>
+          <button
+            v-if="screenFocused"
+            ref="captureButton"
+            type="button"
+            class="dm-ctl on-dark"
+            :class="{ 'is-active': !!captureState }"
+            :disabled="!canCaptureFrame || capturingFrame"
+            aria-label="截帧"
+            :title="canCaptureFrame ? '截取当前共享画面（发私聊或存小记）' : '等待活跃视频帧后可截帧'"
+            data-testid="dm-capture-frame"
+            @click="onCaptureFrame"
+          >
+            <i class="ri-camera-line" aria-hidden="true" />
+            <span class="dm-tool-label">截帧</span>
           </button>
           <div v-if="screenFocused" class="dm-zoom" role="radiogroup" aria-label="画面缩放">
             <button
@@ -613,10 +859,10 @@ onBeforeUnmount(() => {
             ref="viewport"
             class="dm-stage-viewport"
             :class="{
-              'is-pannable': zoomed && !pointerInteractive,
+              'is-pannable': zoomed && !pointerInteractive && !annotationInteractive,
               'is-dragging': dragging,
               'is-swappable': !screenFocused,
-              'is-pointer-active': pointerInteractive,
+              'is-pointer-active': pointerInteractive || annotationInteractive,
             }"
             tabindex="0"
             :role="screenFocused ? undefined : 'button'"
@@ -646,12 +892,17 @@ onBeforeUnmount(() => {
               :pan="screenFocused ? media.stagePan : { x: 0, y: 0 }"
               :initial="main.key === 'screen' ? (owner === 'me' ? '我' : peerInitial) : main.initial"
               :placeholder="main.placeholder"
-              @frame="main.key === 'screen' && owner === 'me' && media.setLocalScreenReady(true)"
+              @frame="onMainVideoFrame"
             />
             <DirectMediaPointerLayer
               v-if="showPointerOverlay"
               :dot="media.remotePointerDot"
               :pulses="media.pointerPulses"
+            />
+            <DirectMediaAnnotationLayer
+              v-if="showAnnotationOverlay"
+              :items="media.annotations"
+              :draft="draftAnnotation"
             />
             <span
               v-if="screenFocused && owner === 'me'"
@@ -767,6 +1018,17 @@ onBeforeUnmount(() => {
         v-if="media.devicePanelOpen && deviceButton"
         :anchor="deviceButton"
         @close="media.setDevicePanel(false)"
+      />
+      <DirectMediaFrameCapturePopover
+        v-if="captureState && captureButton"
+        :anchor="captureButton"
+        :room-id="roomId"
+        :peer-name="peerName"
+        :preview-url="captureState.previewUrl"
+        :blob="captureState.blob"
+        :file-name="captureState.fileName"
+        :captured-at="captureState.capturedAt"
+        @close="closeCapturePopover"
       />
     </section>
   </Teleport>
@@ -909,13 +1171,54 @@ onBeforeUnmount(() => {
 }
 
 .dm-zoom,
-.dm-preset-group {
+.dm-preset-group,
+.dm-annotate-colors {
   display: inline-flex;
+  align-items: center;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--wao-dm-stage-control-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-dm-stage-control-bg);
+}
+
+.dm-annotate-colors {
+  gap: 5px;
+  padding: 3px 6px;
+}
+
+.dm-ui .dm-annotate-colors > button.dm-annotate-swatch[type='button'] {
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  min-height: 14px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+.dm-ui .dm-annotate-colors > button.dm-annotate-swatch.is-amber[type='button'] {
+  background: var(--wao-warning);
+}
+
+.dm-ui .dm-annotate-colors > button.dm-annotate-swatch.is-coral[type='button'] {
+  background: var(--wao-danger);
+}
+
+.dm-ui .dm-annotate-colors > button.dm-annotate-swatch.is-indigo[type='button'] {
+  background: var(--wao-primary);
+}
+
+.dm-ui .dm-annotate-colors > button.dm-annotate-swatch.is-active[type='button'] {
+  border-color: var(--wao-dm-stage-text);
+  transform: scale(1.12);
+}
+
+.dm-ui .dm-annotate-colors > button.dm-annotate-swatch[type='button']:focus-visible {
+  outline: 2px solid var(--wao-dm-stage-text);
+  outline-offset: 2px;
 }
 
 .dm-ui .dm-zoom > button.dm-zoom-option[type='button'],
@@ -1251,6 +1554,12 @@ onBeforeUnmount(() => {
   top: 16px;
 }
 
+@container dm-stage (max-width: 820px) {
+  .dm-tool-label {
+    display: none;
+  }
+}
+
 @container dm-stage (max-width: 680px) {
   .dm-stage-body.has-pips {
     grid-template-columns: minmax(0, 1fr);
@@ -1266,9 +1575,6 @@ onBeforeUnmount(() => {
     width: 112px;
     height: 63px;
   }
-  .dm-tool-label {
-    display: none;
-  }
   .dm-stage-dock {
     grid-template-columns: auto auto;
     justify-content: space-between;
@@ -1283,8 +1589,12 @@ onBeforeUnmount(() => {
   .dm-stage-pip-tip,
   .dm-stage-swap-tip,
   .dm-stage.is-immersive .dm-stage-bar,
-  .dm-stage.is-immersive .dm-stage-dock {
+  .dm-stage.is-immersive .dm-stage-dock,
+  .dm-ui .dm-annotate-colors > button.dm-annotate-swatch[type='button'] {
     transition: none;
+  }
+  .dm-ui .dm-annotate-colors > button.dm-annotate-swatch.is-active[type='button'] {
+    transform: none;
   }
 }
 </style>

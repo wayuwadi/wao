@@ -9,6 +9,9 @@ import { useDirectMedia } from '@/stores/directMedia'
 import { useSessionStore } from '@/stores/session'
 import { DIRECT_MEDIA_CONNECTION_ERROR_MAX_BYTES, type DirectMediaPipAction, type DirectMediaPipState, type WaoDirectMediaBridge } from '@/types/directMedia'
 import {
+  ANNOTATE_MAX_BYTES,
+  ANNOTATE_MAX_POINTS,
+  ANNOTATE_TOPIC,
   LiveKitMediaTransport,
   POINTER_MAX_BYTES,
   POINTER_MOVE_MIN_INTERVAL_MS,
@@ -16,9 +19,13 @@ import {
   REMOTE_CONTROL_TOPIC,
   buildLiveKitRoomOptions,
   buildTrackPublishOptions,
+  decimateAnnotationPoints,
+  encodeScreenAnnotationPayload,
   encodeScreenPointerPayload,
   extractLiveKitTelemetry,
+  parseScreenAnnotationPayload,
   parseScreenPointerPayload,
+  type DirectMediaAnnotationPayload,
   type LiveKitRoomLike,
 } from '@/utils/liveKitMediaTransport'
 import { FakeStream, FakeTrack } from './directMediaFakes'
@@ -724,6 +731,139 @@ describe('useDirectMedia + LiveKit SFU 集成、桥接契约与诊断面板', ()
     })
     await expect(transport.setScreenPreset('motion')).resolves.toBe(false)
     expect(screenTrack.contentHint).toBe('motion')
+
+    transport.close()
+  })
+
+  it('wao.annotate.v1 DataChannel：reliable=true、< 2KB、画笔抽稀 <= 60 点、非白名单 topic 与非法载荷静默丢弃', async () => {
+    let latestRoom!: FakeLiveKitRoom
+    const transport = new LiveKitMediaTransport({
+      myMemberId: 'alice',
+      fetchToken: async () => mockLiveKitToken(11),
+      createRoom: (opts) => {
+        latestRoom = new FakeLiveKitRoom(opts)
+        return latestRoom
+      },
+      createStream: (tracks) => new FakeStream(tracks as unknown as FakeTrack[]) as unknown as MediaStream,
+    })
+    await flushPromises()
+
+    const received: Array<{ payload: DirectMediaAnnotationPayload; from: string }> = []
+    transport.annotation.onMessage((payload, from) => {
+      received.push({ payload, from })
+    })
+
+    // 1. 超过 60 点的自由画笔发送前自动抽稀至 <= 60 点，且载荷 < 2048B、reliable: true
+    const densePoints: Array<[number, number]> = Array.from({ length: 120 }, (_, i) => [
+      i / 119,
+      Math.min(1, Math.max(0, 0.2 + 0.6 * (i / 119))),
+    ])
+    const decimated = decimateAnnotationPoints(densePoints)
+    expect(decimated).toHaveLength(ANNOTATE_MAX_POINTS)
+    expect(decimated[0]).toEqual([0, 0.2])
+    expect(decimated[decimated.length - 1]).toEqual([1, 0.8])
+
+    const sentStroke = await transport.annotation.send({
+      id: 'stroke-1',
+      kind: 'stroke',
+      color: 'amber',
+      points: densePoints,
+      senderName: '娃哥',
+      ts: 1001,
+    })
+    const sentRect = await transport.annotation.send({
+      id: 'rect-1',
+      kind: 'rect',
+      color: 'coral',
+      points: [[0.15, 0.2], [0.65, 0.72]],
+      senderName: '娃哥',
+      ts: 1002,
+    })
+    const sentClear = await transport.annotation.send({
+      id: 'clear-1',
+      kind: 'clear',
+      color: 'indigo',
+      points: [],
+      senderName: '娃哥',
+      ts: 1003,
+    })
+
+    expect(sentStroke).toBe(true)
+    expect(sentRect).toBe(true)
+    expect(sentClear).toBe(true)
+    expect(latestRoom.dataPublished).toHaveLength(3)
+    for (const item of latestRoom.dataPublished) {
+      expect(item.options).toEqual({ reliable: true, topic: ANNOTATE_TOPIC })
+      expect(item.data.byteLength).toBeLessThan(ANNOTATE_MAX_BYTES)
+    }
+    const decodedStroke = JSON.parse(new TextDecoder().decode(latestRoom.dataPublished[0]!.data)) as DirectMediaAnnotationPayload
+    expect(decodedStroke.points.length).toBeLessThanOrEqual(ANNOTATE_MAX_POINTS)
+
+    // 2. 接收端：合法载荷放行，非白名单 topic / 超 2KB / 越界坐标 / 非法枚举一律静默丢弃
+    const validRectBytes = encodeScreenAnnotationPayload({
+      v: 1,
+      id: 'remote-rect-1',
+      kind: 'rect',
+      color: 'indigo',
+      points: [[0.2, 0.25], [0.7, 0.8]],
+      senderName: '娃弟',
+      ts: 2001,
+    })!
+    latestRoom.emit(RoomEvent.DataReceived, validRectBytes, { identity: 'bob' }, undefined, ANNOTATE_TOPIC)
+    expect(received).toHaveLength(1)
+    expect(received[0]!.from).toBe('bob')
+    expect(received[0]!.payload.id).toBe('remote-rect-1')
+
+    // 非白名单 topic
+    latestRoom.emit(RoomEvent.DataReceived, validRectBytes, { identity: 'bob' }, undefined, 'wao.annotate.v99')
+    expect(received).toHaveLength(1)
+
+    // 超 2KB 载荷
+    const oversized = new TextEncoder().encode(
+      JSON.stringify({
+        v: 1,
+        id: 'oversized-1',
+        kind: 'stroke',
+        color: 'amber',
+        points: Array.from({ length: 180 }, () => [0.1234, 0.5678]),
+        senderName: '娃弟',
+        ts: 2002,
+      }),
+    )
+    expect(oversized.byteLength).toBeGreaterThanOrEqual(ANNOTATE_MAX_BYTES)
+    expect(parseScreenAnnotationPayload(oversized, ANNOTATE_TOPIC)).toBeNull()
+    latestRoom.emit(RoomEvent.DataReceived, oversized, { identity: 'bob' }, undefined, ANNOTATE_TOPIC)
+    expect(received).toHaveLength(1)
+
+    // 越界坐标（< 0 或 > 1）
+    const outOfBounds = new TextEncoder().encode(
+      JSON.stringify({
+        v: 1,
+        id: 'oob-1',
+        kind: 'rect',
+        color: 'coral',
+        points: [[-0.05, 0.2], [0.8, 1.2]],
+        senderName: '娃弟',
+        ts: 2003,
+      }),
+    )
+    latestRoom.emit(RoomEvent.DataReceived, outOfBounds, { identity: 'bob' }, undefined, ANNOTATE_TOPIC)
+    expect(received).toHaveLength(1)
+
+    // 超过 60 点的非法远端 stroke
+    const tooManyPoints = new TextEncoder().encode(
+      JSON.stringify({
+        v: 1,
+        id: 'too-many-1',
+        kind: 'stroke',
+        color: 'amber',
+        points: Array.from({ length: 61 }, () => [0.5, 0.5]),
+        senderName: '娃弟',
+        ts: 2004,
+      }),
+    )
+    latestRoom.emit(RoomEvent.DataReceived, tooManyPoints, { identity: 'bob' }, undefined, ANNOTATE_TOPIC)
+    expect(received).toHaveLength(1)
 
     transport.close()
   })

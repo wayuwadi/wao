@@ -50,9 +50,30 @@ export const POINTER_MAX_BYTES = 256
 /** 激光笔 move 事件最小发送间隔（约 66ms，严格限制 <= 15Hz）。 */
 export const POINTER_MOVE_MIN_INTERVAL_MS = 67
 
+export const ANNOTATE_TOPIC = 'wao.annotate.v1'
+export const ANNOTATE_MAX_BYTES = 2048
+export const ANNOTATE_MAX_POINTS = 60
+
+export type DirectMediaAnnotationKind = 'stroke' | 'rect' | 'clear'
+export type DirectMediaAnnotationColor = 'amber' | 'coral' | 'indigo'
+export type DirectMediaAnnotationPoint = [number, number]
+
+export interface DirectMediaAnnotationPayload {
+  v: 1
+  id: string
+  kind: DirectMediaAnnotationKind
+  color: DirectMediaAnnotationColor
+  points: DirectMediaAnnotationPoint[]
+  senderName: string
+  ts: number
+}
+
 const POINTER_KINDS = new Set<DirectMediaPointerKind>(['move', 'pulse', 'clear'])
+const ANNOTATION_KINDS = new Set<DirectMediaAnnotationKind>(['stroke', 'rect', 'clear'])
+const ANNOTATION_COLORS = new Set<DirectMediaAnnotationColor>(['amber', 'coral', 'indigo'])
 
 export type ScreenPointerHandler = (payload: DirectMediaPointerPayload, fromIdentity: string) => void
+export type ScreenAnnotationHandler = (payload: DirectMediaAnnotationPayload, fromIdentity: string) => void
 
 function roundCoord(value: number): number {
   return Math.round(value * 10_000) / 10_000
@@ -185,6 +206,214 @@ export class ScreenPointerChannel {
 
   dispose(): void {
     this.lastMoveSentAt = -Infinity
+    this.handlers.clear()
+  }
+}
+
+/** 将归一化画笔轨迹点集抽稀至 <= maxPoints（保留首尾点），并四舍五入至 4 位小数。 */
+export function decimateAnnotationPoints(
+  points: ReadonlyArray<DirectMediaAnnotationPoint>,
+  maxPoints = ANNOTATE_MAX_POINTS,
+): DirectMediaAnnotationPoint[] {
+  const valid: DirectMediaAnnotationPoint[] = []
+  for (const pt of points) {
+    if (!Array.isArray(pt) || pt.length !== 2) continue
+    const [x, y] = pt
+    if (!isNormalizedCoord(x) || !isNormalizedCoord(y)) continue
+    valid.push([roundCoord(x), roundCoord(y)])
+  }
+  if (valid.length <= maxPoints || maxPoints < 2) return valid
+  const sampled: DirectMediaAnnotationPoint[] = []
+  const last = valid.length - 1
+  for (let i = 0; i < maxPoints; i += 1) {
+    const idx = Math.round((i * last) / (maxPoints - 1))
+    sampled.push(valid[idx]!)
+  }
+  return sampled
+}
+
+/**
+ * 校验并解析 `wao.annotate.v1` DataChannel 载荷：
+ * - 严格白名单 topic === 'wao.annotate.v1'
+ * - 严格字节数 < 2048B
+ * - 严格坐标 0 <= x <= 1, 0 <= y <= 1，画笔点集 <= 60 点
+ * 任一校验失败即返回 null（静默丢弃）。
+ */
+export function parseScreenAnnotationPayload(
+  payload: Uint8Array,
+  topic: string | undefined,
+): DirectMediaAnnotationPayload | null {
+  if (topic !== ANNOTATE_TOPIC) return null
+  if (!payload || payload.byteLength === 0 || payload.byteLength >= ANNOTATE_MAX_BYTES) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(payload))
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const raw = parsed as Partial<DirectMediaAnnotationPayload>
+  if (raw.v !== 1) return null
+  if (typeof raw.id !== 'string') return null
+  const id = raw.id.trim()
+  if (!id || id.length > 64) return null
+  if (typeof raw.kind !== 'string' || !ANNOTATION_KINDS.has(raw.kind as DirectMediaAnnotationKind)) return null
+  if (typeof raw.color !== 'string' || !ANNOTATION_COLORS.has(raw.color as DirectMediaAnnotationColor)) return null
+  if (!Array.isArray(raw.points)) return null
+  if (typeof raw.senderName !== 'string') return null
+  if (typeof raw.ts !== 'number' || !Number.isFinite(raw.ts)) return null
+
+  const kind = raw.kind as DirectMediaAnnotationKind
+  const points: DirectMediaAnnotationPoint[] = []
+  if (kind === 'clear') {
+    if (raw.points.length > 0) return null
+  } else {
+    if (kind === 'rect' && raw.points.length !== 2) return null
+    if (kind === 'stroke' && (raw.points.length < 2 || raw.points.length > ANNOTATE_MAX_POINTS)) return null
+    for (const item of raw.points) {
+      if (!Array.isArray(item) || item.length !== 2) return null
+      const [x, y] = item
+      if (!isNormalizedCoord(x) || !isNormalizedCoord(y)) return null
+      points.push([x, y])
+    }
+  }
+
+  return {
+    v: 1,
+    id,
+    kind,
+    color: raw.color as DirectMediaAnnotationColor,
+    points,
+    senderName: raw.senderName.trim().slice(0, 24),
+    ts: raw.ts,
+  }
+}
+
+/** 序列化白板批注载荷：松手前自动抽稀至 <= 60 点并确保 UTF-8 字节严格 < 2048B。 */
+export function encodeScreenAnnotationPayload(payload: DirectMediaAnnotationPayload): Uint8Array | null {
+  if (payload.v !== 1 || !ANNOTATION_KINDS.has(payload.kind) || !ANNOTATION_COLORS.has(payload.color)) return null
+  const id = (payload.id || '').trim().slice(0, 64)
+  if (!id || !Number.isFinite(payload.ts)) return null
+
+  const encoder = new TextEncoder()
+  const senderName = (payload.senderName || '').trim().slice(0, 16)
+
+  if (payload.kind === 'clear') {
+    const bytes = encoder.encode(
+      JSON.stringify({
+        v: 1,
+        id,
+        kind: 'clear',
+        color: payload.color,
+        points: [],
+        senderName,
+        ts: Math.round(payload.ts),
+      }),
+    )
+    return bytes.byteLength < ANNOTATE_MAX_BYTES ? bytes : null
+  }
+
+  for (const pt of payload.points) {
+    if (!Array.isArray(pt) || pt.length !== 2 || !isNormalizedCoord(pt[0]) || !isNormalizedCoord(pt[1])) {
+      return null
+    }
+  }
+
+  if (payload.kind === 'rect') {
+    if (payload.points.length !== 2) return null
+    const points: DirectMediaAnnotationPoint[] = [
+      [roundCoord(payload.points[0]![0]), roundCoord(payload.points[0]![1])],
+      [roundCoord(payload.points[1]![0]), roundCoord(payload.points[1]![1])],
+    ]
+    const bytes = encoder.encode(
+      JSON.stringify({
+        v: 1,
+        id,
+        kind: 'rect',
+        color: payload.color,
+        points,
+        senderName,
+        ts: Math.round(payload.ts),
+      }),
+    )
+    return bytes.byteLength < ANNOTATE_MAX_BYTES ? bytes : null
+  }
+
+  if (payload.points.length < 2) return null
+  let maxPoints = ANNOTATE_MAX_POINTS
+  while (maxPoints >= 2) {
+    const points = decimateAnnotationPoints(payload.points, maxPoints)
+    if (points.length < 2) return null
+    const bytes = encoder.encode(
+      JSON.stringify({
+        v: 1,
+        id,
+        kind: 'stroke',
+        color: payload.color,
+        points,
+        senderName,
+        ts: Math.round(payload.ts),
+      }),
+    )
+    if (bytes.byteLength < ANNOTATE_MAX_BYTES) return bytes
+    maxPoints = Math.floor(maxPoints * 0.75)
+  }
+  return null
+}
+
+/**
+ * LiveKit DataChannel 临时白板批注通道（`wao.annotate.v1`）：
+ * - 统一使用 reliable: true、topic: 'wao.annotate.v1'
+ * - 发送前自动抽稀至 <= 60 点并严格限制载荷 < 2KB
+ * - 接收端严格校验白名单 topic、字节 < 2KB 与归一化坐标 [0, 1]
+ */
+export class ScreenAnnotationChannel {
+  private readonly handlers = new Set<ScreenAnnotationHandler>()
+
+  constructor(
+    private readonly publishBytes: (payload: Uint8Array, reliable: boolean, topic: string) => Promise<void>,
+  ) {}
+
+  get topic(): typeof ANNOTATE_TOPIC {
+    return ANNOTATE_TOPIC
+  }
+
+  async send(
+    input: Omit<DirectMediaAnnotationPayload, 'v' | 'ts'> & { ts?: number },
+  ): Promise<boolean> {
+    const bytes = encodeScreenAnnotationPayload({
+      v: 1,
+      id: input.id,
+      kind: input.kind,
+      color: input.color,
+      points: input.points,
+      senderName: input.senderName,
+      ts: input.ts ?? Date.now(),
+    })
+    if (!bytes) return false
+    await this.publishBytes(bytes, true, ANNOTATE_TOPIC)
+    return true
+  }
+
+  onMessage(handler: ScreenAnnotationHandler): () => void {
+    this.handlers.add(handler)
+    return () => this.handlers.delete(handler)
+  }
+
+  handleIncoming(payload: Uint8Array, topic: string | undefined, fromIdentity: string): boolean {
+    const parsed = parseScreenAnnotationPayload(payload, topic)
+    if (!parsed) return false
+    for (const handler of [...this.handlers]) {
+      try {
+        handler(parsed, fromIdentity)
+      } catch {
+        /* 单个订阅者异常不影响其余监听者 */
+      }
+    }
+    return true
+  }
+
+  dispose(): void {
     this.handlers.clear()
   }
 }
@@ -582,6 +811,7 @@ export class LiveKitMediaTransport {
   readonly transportMode = 'livekit' as const
   readonly remoteControl: RemoteControlChannel
   readonly pointer: ScreenPointerChannel
+  readonly annotation: ScreenAnnotationChannel
 
   private room: LiveKitRoomLike | null = null
   private connected = false
@@ -724,6 +954,10 @@ export class LiveKitMediaTransport {
       this.pointer.handleIncoming(payload, topic, identity)
       return
     }
+    if (topic === ANNOTATE_TOPIC) {
+      this.annotation.handleIncoming(payload, topic, identity)
+      return
+    }
     this.remoteControl.handleIncoming(payload, topic, identity)
   }
 
@@ -734,6 +968,7 @@ export class LiveKitMediaTransport {
     }
     this.remoteControl = new RemoteControlChannel(publishBytes)
     this.pointer = new ScreenPointerChannel(publishBytes)
+    this.annotation = new ScreenAnnotationChannel(publishBytes)
     void this.connect()
   }
 
@@ -850,6 +1085,7 @@ export class LiveKitMediaTransport {
     this.stopStats()
     this.remoteControl.dispose()
     this.pointer.dispose()
+    this.annotation.dispose()
     const current = this.room
     this.room = null
     if (current) {
