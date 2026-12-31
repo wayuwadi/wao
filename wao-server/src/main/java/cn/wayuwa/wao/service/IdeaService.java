@@ -3,12 +3,16 @@ package cn.wayuwa.wao.service;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.NotFoundException;
+import cn.wayuwa.wao.domain.AiTaskRunEntity;
 import cn.wayuwa.wao.domain.IdeaArtifactEntity;
 import cn.wayuwa.wao.domain.IdeaArtifactKind;
 import cn.wayuwa.wao.domain.IdeaEntity;
@@ -49,6 +53,7 @@ public class IdeaService {
     private static final Set<String> ITERATION_STATES = java.util.Arrays.stream(IdeaIterationStatus.values()).map(Enum::name).collect(java.util.stream.Collectors.toUnmodifiableSet());
     private static final Set<String> ACTIVE_RUNS = Set.of("queued", "claimed", "running");
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    static final int CHUNK_SIZE = 500;
 
     private final IdeaMapper ideas;
     private final IdeaArtifactMapper artifacts;
@@ -76,8 +81,39 @@ public class IdeaService {
 
     /** 列出团队共享点子；查询参数由前端本地组合筛选，避免首版引入分页分歧。 */
     public List<IdeaDto> list() {
-        return ideas.selectList(new LambdaQueryWrapper<IdeaEntity>().orderByDesc(IdeaEntity::getUpdatedAt))
-                .stream().map(this::toDto).toList();
+        List<IdeaEntity> rows = ideas.selectList(ideaSummaryQuery().orderByDesc(IdeaEntity::getUpdatedAt));
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        List<String> ideaIds = rows.stream()
+                .map(IdeaEntity::getId)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        Map<String, List<IdeaDto.Artifact>> artifactsByIdea = loadArtifactsByIdea(ideaIds);
+        Map<String, List<IdeaTaskLinkEntity>> linksByIdea = loadTaskLinksByIdea(ideaIds);
+        List<String> taskIds = linksByIdea.values().stream()
+                .flatMap(List::stream)
+                .map(IdeaTaskLinkEntity::getTaskId)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        Map<String, TaskEntity> taskById = loadTasksForLinks(taskIds);
+        Map<String, List<IdeaDto.Iteration>> iterationsByIdea = loadIterationsByIdea(ideaIds);
+        Map<String, List<IdeaDto.ResearchRun>> researchRunsByIdea = loadResearchRunsByIdea(ideaIds);
+        List<IdeaDto> out = new ArrayList<>(rows.size());
+        for (IdeaEntity e : rows) {
+            List<IdeaDto.TaskLink> taskLinks = linksByIdea.getOrDefault(e.getId(), List.of()).stream()
+                    .map(link -> taskLink(link, taskById.get(link.getTaskId())))
+                    .toList();
+            out.add(buildDto(
+                    e,
+                    artifactsByIdea.getOrDefault(e.getId(), List.of()),
+                    taskLinks,
+                    iterationsByIdea.getOrDefault(e.getId(), List.of()),
+                    researchRunsByIdea.getOrDefault(e.getId(), List.of())));
+        }
+        return out;
     }
 
     /** 读取一条完整点子档案。 */
@@ -171,8 +207,21 @@ public class IdeaService {
         e.setUpdatedAt(now()); ideas.updateById(e); return toDto(e);
     }
 
-    /** 关联一篇已存在知识文档。 */
-    public List<IdeaDto.Artifact> listArtifacts(String id) { return get(id).artifacts(); }
+    /** 列出点子关联的知识文档资产。 */
+    public List<IdeaDto.Artifact> listArtifacts(String id) {
+        require(id);
+        List<IdeaArtifactEntity> rows = artifacts.selectList(new LambdaQueryWrapper<IdeaArtifactEntity>()
+                .select(
+                        IdeaArtifactEntity::getId,
+                        IdeaArtifactEntity::getKind,
+                        IdeaArtifactEntity::getDocId,
+                        IdeaArtifactEntity::getTitle,
+                        IdeaArtifactEntity::getCreatedBy,
+                        IdeaArtifactEntity::getCreatedAt)
+                .eq(IdeaArtifactEntity::getIdeaId, id)
+                .orderByDesc(IdeaArtifactEntity::getCreatedAt));
+        return rows == null ? List.of() : rows.stream().map(this::artifact).toList();
+    }
 
     /** 关联一篇已存在知识文档。 */
     @Transactional
@@ -200,12 +249,12 @@ public class IdeaService {
         }
         IdeaTaskLinkEntity existing = links.selectOne(new LambdaQueryWrapper<IdeaTaskLinkEntity>()
                 .eq(IdeaTaskLinkEntity::getIdeaId, id).eq(IdeaTaskLinkEntity::getTaskId, task.id()));
-        if (existing != null) return taskLink(existing);
+        if (existing != null) return taskLink(existing, task.title(), task.status());
         IdeaTaskLinkEntity link = new IdeaTaskLinkEntity(); link.setId(id("itl")); link.setIdeaId(id);
         link.setTaskId(task.id()); link.setRequiredMvp(!Boolean.FALSE.equals(req.requiredMvp()));
         Long count = links.selectCount(new LambdaQueryWrapper<IdeaTaskLinkEntity>().eq(IdeaTaskLinkEntity::getIdeaId, id));
         link.setOrd(count == null ? 1 : count.intValue() + 1); link.setCreatedBy(actor); link.setCreatedAt(now());
-        links.insert(link); touch(idea); return taskLink(link);
+        links.insert(link); touch(idea); return taskLink(link, task.title(), task.status());
     }
 
     /** 只解除关系，不删除任务。 */
@@ -268,8 +317,17 @@ public class IdeaService {
         if (StringUtils.hasText(idea.getProjectId())) {
             return projectService.get(idea.getProjectId(), actor);
         }
-        List<TaskEntity> linkedTasks = snapshot.tasks().stream().map(IdeaDto.TaskLink::taskId)
-                .map(taskMapper::selectById).filter(java.util.Objects::nonNull).toList();
+        List<String> taskIds = snapshot.tasks().stream()
+                .map(IdeaDto.TaskLink::taskId)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        Map<String, TaskEntity> taskById = loadTaskProjects(taskIds);
+        List<TaskEntity> linkedTasks = snapshot.tasks().stream()
+                .map(IdeaDto.TaskLink::taskId)
+                .map(id -> id == null ? null : taskById.get(id))
+                .filter(java.util.Objects::nonNull)
+                .toList();
         Set<String> taskProjects = linkedTasks.stream().map(TaskEntity::getProjectId)
                 .filter(StringUtils::hasText).collect(java.util.stream.Collectors.toSet());
         boolean everyTaskBelongsToAProject = linkedTasks.size() == snapshot.tasks().size()
@@ -303,37 +361,310 @@ public class IdeaService {
 
     private void validateMvpReady(String ideaId) {
         List<IdeaTaskLinkEntity> required = links.selectList(new LambdaQueryWrapper<IdeaTaskLinkEntity>()
-                .eq(IdeaTaskLinkEntity::getIdeaId, ideaId).eq(IdeaTaskLinkEntity::getRequiredMvp, true));
-        if (required.isEmpty()) throw new BadRequestException("请至少关联一条必做 MVP 任务");
+                .select(IdeaTaskLinkEntity::getTaskId)
+                .eq(IdeaTaskLinkEntity::getIdeaId, ideaId)
+                .eq(IdeaTaskLinkEntity::getRequiredMvp, true));
+        if (required == null || required.isEmpty()) throw new BadRequestException("请至少关联一条必做 MVP 任务");
+        List<String> taskIds = required.stream()
+                .map(IdeaTaskLinkEntity::getTaskId)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        Map<String, TaskEntity> taskById = loadTaskStatuses(taskIds);
+        Set<String> activeAiTaskIds = loadActiveAiTaskIds(taskIds);
         for (IdeaTaskLinkEntity link : required) {
-            TaskEntity task = taskMapper.selectById(link.getTaskId());
+            TaskEntity task = link.getTaskId() == null ? null : taskById.get(link.getTaskId());
             if (task == null || !Set.of("待验证", "已完成").contains(task.getStatus()))
                 throw new BadRequestException("必做 MVP 任务尚未进入待验证或已完成：" + link.getTaskId());
-            Long active = aiRuns.selectCount(new LambdaQueryWrapper<cn.wayuwa.wao.domain.AiTaskRunEntity>()
-                    .eq(cn.wayuwa.wao.domain.AiTaskRunEntity::getTaskId, link.getTaskId())
-                    .in(cn.wayuwa.wao.domain.AiTaskRunEntity::getStatus, ACTIVE_RUNS));
-            if (active != null && active > 0) throw new BadRequestException("必做 MVP 任务仍有 AI 在运行");
+            if (activeAiTaskIds.contains(link.getTaskId()))
+                throw new BadRequestException("必做 MVP 任务仍有 AI 在运行");
         }
     }
 
     private IdeaDto toDto(IdeaEntity e) {
-        List<IdeaDto.Artifact> a = artifacts.selectList(new LambdaQueryWrapper<IdeaArtifactEntity>()
-                .eq(IdeaArtifactEntity::getIdeaId, e.getId()).orderByDesc(IdeaArtifactEntity::getCreatedAt)).stream().map(this::artifact).toList();
-        List<IdeaDto.TaskLink> t = links.selectList(new LambdaQueryWrapper<IdeaTaskLinkEntity>()
-                .eq(IdeaTaskLinkEntity::getIdeaId, e.getId()).orderByAsc(IdeaTaskLinkEntity::getOrd)).stream().map(this::taskLink).toList();
-        List<IdeaDto.Iteration> it = iterations.selectList(new LambdaQueryWrapper<IdeaIterationEntity>()
-                .eq(IdeaIterationEntity::getIdeaId, e.getId()).orderByDesc(IdeaIterationEntity::getCreatedAt)).stream().map(this::iteration).toList();
-        List<IdeaDto.ResearchRun> rr = researchRuns.selectList(new LambdaQueryWrapper<IdeaResearchRunEntity>()
-                .eq(IdeaResearchRunEntity::getIdeaId, e.getId()).orderByDesc(IdeaResearchRunEntity::getCreatedAt)).stream().map(this::researchRun).toList();
+        List<IdeaArtifactEntity> artifactRows = artifacts.selectList(new LambdaQueryWrapper<IdeaArtifactEntity>()
+                .select(
+                        IdeaArtifactEntity::getId,
+                        IdeaArtifactEntity::getKind,
+                        IdeaArtifactEntity::getDocId,
+                        IdeaArtifactEntity::getTitle,
+                        IdeaArtifactEntity::getCreatedBy,
+                        IdeaArtifactEntity::getCreatedAt)
+                .eq(IdeaArtifactEntity::getIdeaId, e.getId())
+                .orderByDesc(IdeaArtifactEntity::getCreatedAt));
+        List<IdeaDto.Artifact> a = artifactRows == null ? List.of()
+                : artifactRows.stream().map(this::artifact).toList();
+
+        List<IdeaTaskLinkEntity> linkRows = links.selectList(new LambdaQueryWrapper<IdeaTaskLinkEntity>()
+                .select(
+                        IdeaTaskLinkEntity::getId,
+                        IdeaTaskLinkEntity::getTaskId,
+                        IdeaTaskLinkEntity::getRequiredMvp,
+                        IdeaTaskLinkEntity::getOrd,
+                        IdeaTaskLinkEntity::getCreatedBy,
+                        IdeaTaskLinkEntity::getCreatedAt)
+                .eq(IdeaTaskLinkEntity::getIdeaId, e.getId())
+                .orderByAsc(IdeaTaskLinkEntity::getOrd));
+        List<IdeaDto.TaskLink> t;
+        if (linkRows == null || linkRows.isEmpty()) {
+            t = List.of();
+        } else {
+            List<String> taskIds = linkRows.stream()
+                    .map(IdeaTaskLinkEntity::getTaskId)
+                    .filter(StringUtils::hasText)
+                    .distinct()
+                    .toList();
+            Map<String, TaskEntity> taskById = loadTasksForLinks(taskIds);
+            t = linkRows.stream().map(link -> taskLink(link, taskById.get(link.getTaskId()))).toList();
+        }
+
+        List<IdeaIterationEntity> iterationRows = iterations.selectList(new LambdaQueryWrapper<IdeaIterationEntity>()
+                .select(
+                        IdeaIterationEntity::getId,
+                        IdeaIterationEntity::getTaskId,
+                        IdeaIterationEntity::getAiRunId,
+                        IdeaIterationEntity::getObjective,
+                        IdeaIterationEntity::getAcceptanceCriteria,
+                        IdeaIterationEntity::getStatus,
+                        IdeaIterationEntity::getFeedback,
+                        IdeaIterationEntity::getResultSummary,
+                        IdeaIterationEntity::getReportUrl,
+                        IdeaIterationEntity::getCreatedBy,
+                        IdeaIterationEntity::getCreatedAt,
+                        IdeaIterationEntity::getFinishedAt)
+                .eq(IdeaIterationEntity::getIdeaId, e.getId())
+                .orderByDesc(IdeaIterationEntity::getCreatedAt));
+        List<IdeaDto.Iteration> it = iterationRows == null ? List.of()
+                : iterationRows.stream().map(this::iteration).toList();
+
+        List<IdeaResearchRunEntity> researchRows = researchRuns.selectList(new LambdaQueryWrapper<IdeaResearchRunEntity>()
+                .select(
+                        IdeaResearchRunEntity::getId,
+                        IdeaResearchRunEntity::getStatus,
+                        IdeaResearchRunEntity::getErrorText,
+                        IdeaResearchRunEntity::getDocId,
+                        IdeaResearchRunEntity::getMemberId,
+                        IdeaResearchRunEntity::getCreatedAt,
+                        IdeaResearchRunEntity::getFinishedAt)
+                .eq(IdeaResearchRunEntity::getIdeaId, e.getId())
+                .orderByDesc(IdeaResearchRunEntity::getCreatedAt));
+        List<IdeaDto.ResearchRun> rr = researchRows == null ? List.of()
+                : researchRows.stream().map(this::researchRun).toList();
+
+        return buildDto(e, a, t, it, rr);
+    }
+
+    private IdeaDto buildDto(
+            IdeaEntity e,
+            List<IdeaDto.Artifact> a,
+            List<IdeaDto.TaskLink> t,
+            List<IdeaDto.Iteration> it,
+            List<IdeaDto.ResearchRun> rr) {
         return new IdeaDto(e.getId(), e.getTitle(), nz(e.getRawIdea()), nz(e.getProblemText()), nz(e.getTargetOutcome()),
                 e.getPriority(), e.getStage(), e.getCreatedBy(), e.getOwnerId(), e.getProjectId(), detail(e), a, t, it, rr,
                 text(e.getCreatedAt()), text(e.getUpdatedAt()));
     }
 
-    private IdeaDto.TaskLink taskLink(IdeaTaskLinkEntity e) {
-        TaskEntity task = taskMapper.selectById(e.getTaskId());
-        return new IdeaDto.TaskLink(e.getId(), e.getTaskId(), task == null ? "任务已不存在" : task.getTitle(),
-                task == null ? "" : task.getStatus(), Boolean.TRUE.equals(e.getRequiredMvp()), e.getOrd() == null ? 0 : e.getOrd(),
+    private static LambdaQueryWrapper<IdeaEntity> ideaSummaryQuery() {
+        return new LambdaQueryWrapper<IdeaEntity>().select(
+                IdeaEntity::getId,
+                IdeaEntity::getTitle,
+                IdeaEntity::getRawIdea,
+                IdeaEntity::getProblemText,
+                IdeaEntity::getTargetOutcome,
+                IdeaEntity::getPriority,
+                IdeaEntity::getStage,
+                IdeaEntity::getCreatedBy,
+                IdeaEntity::getOwnerId,
+                IdeaEntity::getProjectId,
+                IdeaEntity::getDetailJson,
+                IdeaEntity::getCreatedAt,
+                IdeaEntity::getUpdatedAt);
+    }
+
+    private Map<String, List<IdeaDto.Artifact>> loadArtifactsByIdea(List<String> ideaIds) {
+        if (ideaIds == null || ideaIds.isEmpty()) return Map.of();
+        Map<String, List<IdeaDto.Artifact>> grouped = new HashMap<>();
+        for (int i = 0; i < ideaIds.size(); i += CHUNK_SIZE) {
+            List<String> chunk = ideaIds.subList(i, Math.min(i + CHUNK_SIZE, ideaIds.size()));
+            List<IdeaArtifactEntity> rows = artifacts.selectList(new LambdaQueryWrapper<IdeaArtifactEntity>()
+                    .select(
+                            IdeaArtifactEntity::getId,
+                            IdeaArtifactEntity::getIdeaId,
+                            IdeaArtifactEntity::getKind,
+                            IdeaArtifactEntity::getDocId,
+                            IdeaArtifactEntity::getTitle,
+                            IdeaArtifactEntity::getCreatedBy,
+                            IdeaArtifactEntity::getCreatedAt)
+                    .in(IdeaArtifactEntity::getIdeaId, chunk)
+                    .orderByDesc(IdeaArtifactEntity::getCreatedAt));
+            if (rows == null) continue;
+            for (IdeaArtifactEntity row : rows) {
+                grouped.computeIfAbsent(row.getIdeaId(), k -> new ArrayList<>()).add(artifact(row));
+            }
+        }
+        return grouped;
+    }
+
+    private Map<String, List<IdeaTaskLinkEntity>> loadTaskLinksByIdea(List<String> ideaIds) {
+        if (ideaIds == null || ideaIds.isEmpty()) return Map.of();
+        Map<String, List<IdeaTaskLinkEntity>> grouped = new HashMap<>();
+        for (int i = 0; i < ideaIds.size(); i += CHUNK_SIZE) {
+            List<String> chunk = ideaIds.subList(i, Math.min(i + CHUNK_SIZE, ideaIds.size()));
+            List<IdeaTaskLinkEntity> rows = links.selectList(new LambdaQueryWrapper<IdeaTaskLinkEntity>()
+                    .select(
+                            IdeaTaskLinkEntity::getId,
+                            IdeaTaskLinkEntity::getIdeaId,
+                            IdeaTaskLinkEntity::getTaskId,
+                            IdeaTaskLinkEntity::getRequiredMvp,
+                            IdeaTaskLinkEntity::getOrd,
+                            IdeaTaskLinkEntity::getCreatedBy,
+                            IdeaTaskLinkEntity::getCreatedAt)
+                    .in(IdeaTaskLinkEntity::getIdeaId, chunk)
+                    .orderByAsc(IdeaTaskLinkEntity::getOrd));
+            if (rows == null) continue;
+            for (IdeaTaskLinkEntity row : rows) {
+                grouped.computeIfAbsent(row.getIdeaId(), k -> new ArrayList<>()).add(row);
+            }
+        }
+        return grouped;
+    }
+
+    private Map<String, List<IdeaDto.Iteration>> loadIterationsByIdea(List<String> ideaIds) {
+        if (ideaIds == null || ideaIds.isEmpty()) return Map.of();
+        Map<String, List<IdeaDto.Iteration>> grouped = new HashMap<>();
+        for (int i = 0; i < ideaIds.size(); i += CHUNK_SIZE) {
+            List<String> chunk = ideaIds.subList(i, Math.min(i + CHUNK_SIZE, ideaIds.size()));
+            List<IdeaIterationEntity> rows = iterations.selectList(new LambdaQueryWrapper<IdeaIterationEntity>()
+                    .select(
+                            IdeaIterationEntity::getId,
+                            IdeaIterationEntity::getIdeaId,
+                            IdeaIterationEntity::getTaskId,
+                            IdeaIterationEntity::getAiRunId,
+                            IdeaIterationEntity::getObjective,
+                            IdeaIterationEntity::getAcceptanceCriteria,
+                            IdeaIterationEntity::getStatus,
+                            IdeaIterationEntity::getFeedback,
+                            IdeaIterationEntity::getResultSummary,
+                            IdeaIterationEntity::getReportUrl,
+                            IdeaIterationEntity::getCreatedBy,
+                            IdeaIterationEntity::getCreatedAt,
+                            IdeaIterationEntity::getFinishedAt)
+                    .in(IdeaIterationEntity::getIdeaId, chunk)
+                    .orderByDesc(IdeaIterationEntity::getCreatedAt));
+            if (rows == null) continue;
+            for (IdeaIterationEntity row : rows) {
+                grouped.computeIfAbsent(row.getIdeaId(), k -> new ArrayList<>()).add(iteration(row));
+            }
+        }
+        return grouped;
+    }
+
+    private Map<String, List<IdeaDto.ResearchRun>> loadResearchRunsByIdea(List<String> ideaIds) {
+        if (ideaIds == null || ideaIds.isEmpty()) return Map.of();
+        Map<String, List<IdeaDto.ResearchRun>> grouped = new HashMap<>();
+        for (int i = 0; i < ideaIds.size(); i += CHUNK_SIZE) {
+            List<String> chunk = ideaIds.subList(i, Math.min(i + CHUNK_SIZE, ideaIds.size()));
+            List<IdeaResearchRunEntity> rows = researchRuns.selectList(new LambdaQueryWrapper<IdeaResearchRunEntity>()
+                    .select(
+                            IdeaResearchRunEntity::getId,
+                            IdeaResearchRunEntity::getIdeaId,
+                            IdeaResearchRunEntity::getStatus,
+                            IdeaResearchRunEntity::getErrorText,
+                            IdeaResearchRunEntity::getDocId,
+                            IdeaResearchRunEntity::getMemberId,
+                            IdeaResearchRunEntity::getCreatedAt,
+                            IdeaResearchRunEntity::getFinishedAt)
+                    .in(IdeaResearchRunEntity::getIdeaId, chunk)
+                    .orderByDesc(IdeaResearchRunEntity::getCreatedAt));
+            if (rows == null) continue;
+            for (IdeaResearchRunEntity row : rows) {
+                grouped.computeIfAbsent(row.getIdeaId(), k -> new ArrayList<>()).add(researchRun(row));
+            }
+        }
+        return grouped;
+    }
+
+    private Map<String, TaskEntity> loadTasksForLinks(List<String> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) return Map.of();
+        Map<String, TaskEntity> byId = new HashMap<>();
+        for (int i = 0; i < taskIds.size(); i += CHUNK_SIZE) {
+            List<String> chunk = taskIds.subList(i, Math.min(i + CHUNK_SIZE, taskIds.size()));
+            List<TaskEntity> rows = taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
+                    .select(TaskEntity::getId, TaskEntity::getTitle, TaskEntity::getStatus)
+                    .in(TaskEntity::getId, chunk));
+            if (rows == null) continue;
+            for (TaskEntity row : rows) {
+                if (row != null && row.getId() != null) {
+                    byId.put(row.getId(), row);
+                }
+            }
+        }
+        return byId;
+    }
+
+    private Map<String, TaskEntity> loadTaskStatuses(List<String> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) return Map.of();
+        Map<String, TaskEntity> byId = new HashMap<>();
+        for (int i = 0; i < taskIds.size(); i += CHUNK_SIZE) {
+            List<String> chunk = taskIds.subList(i, Math.min(i + CHUNK_SIZE, taskIds.size()));
+            List<TaskEntity> rows = taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
+                    .select(TaskEntity::getId, TaskEntity::getStatus)
+                    .in(TaskEntity::getId, chunk));
+            if (rows == null) continue;
+            for (TaskEntity row : rows) {
+                if (row != null && row.getId() != null) {
+                    byId.put(row.getId(), row);
+                }
+            }
+        }
+        return byId;
+    }
+
+    private Map<String, TaskEntity> loadTaskProjects(List<String> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) return Map.of();
+        Map<String, TaskEntity> byId = new HashMap<>();
+        for (int i = 0; i < taskIds.size(); i += CHUNK_SIZE) {
+            List<String> chunk = taskIds.subList(i, Math.min(i + CHUNK_SIZE, taskIds.size()));
+            List<TaskEntity> rows = taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
+                    .select(TaskEntity::getId, TaskEntity::getProjectId)
+                    .in(TaskEntity::getId, chunk));
+            if (rows == null) continue;
+            for (TaskEntity row : rows) {
+                if (row != null && row.getId() != null) {
+                    byId.put(row.getId(), row);
+                }
+            }
+        }
+        return byId;
+    }
+
+    private Set<String> loadActiveAiTaskIds(List<String> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) return Set.of();
+        Set<String> active = new HashSet<>();
+        for (int i = 0; i < taskIds.size(); i += CHUNK_SIZE) {
+            List<String> chunk = taskIds.subList(i, Math.min(i + CHUNK_SIZE, taskIds.size()));
+            List<AiTaskRunEntity> rows = aiRuns.selectList(new LambdaQueryWrapper<AiTaskRunEntity>()
+                    .select(AiTaskRunEntity::getTaskId)
+                    .in(AiTaskRunEntity::getTaskId, chunk)
+                    .in(AiTaskRunEntity::getStatus, ACTIVE_RUNS));
+            if (rows == null) continue;
+            for (AiTaskRunEntity row : rows) {
+                if (row != null && StringUtils.hasText(row.getTaskId())) {
+                    active.add(row.getTaskId());
+                }
+            }
+        }
+        return active;
+    }
+
+    private IdeaDto.TaskLink taskLink(IdeaTaskLinkEntity e, TaskEntity task) {
+        return taskLink(e, task == null ? "任务已不存在" : task.getTitle(), task == null ? "" : task.getStatus());
+    }
+
+    private IdeaDto.TaskLink taskLink(IdeaTaskLinkEntity e, String title, String status) {
+        return new IdeaDto.TaskLink(e.getId(), e.getTaskId(), title, status,
+                Boolean.TRUE.equals(e.getRequiredMvp()), e.getOrd() == null ? 0 : e.getOrd(),
                 e.getCreatedBy(), text(e.getCreatedAt()));
     }
     private IdeaDto.Artifact artifact(IdeaArtifactEntity e) { return new IdeaDto.Artifact(e.getId(), e.getKind(), e.getDocId(), e.getTitle(), e.getCreatedBy(), text(e.getCreatedAt())); }
