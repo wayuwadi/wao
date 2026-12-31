@@ -682,17 +682,21 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 | `GET /api/weread/peer/{memberId}/reading` | 校验共同私聊且对方 `bound && shareReadingEnabled`，服务端强制过滤 `secret == 1`，仅返回 7 天内最新 1 本公开在读书 |
 | `POST /api/weread/share-quote` | 提交 `{ roomId, bookId, bookTitle, chapterTitle?, quote, thought? }`，校验会话成员权限并强制拦截 `secret == 1`（返 HTTP 403），发送带 `meta_json: { kind: "weread_quote", ... }` 的聊天消息并广播 SSE |
 
-## 自进化（Auto-Evolve · `auto-evolve-v1 / v2`）
+## 自进化（Auto-Evolve · `auto-evolve-v1 / v2 / auto-evolve-v2-concurrency`）
 
-100% 复用既有 `MemberOrcaRelayService` + `AgyQuotaService` + `CodexQuotaService` + `/api/conversations/events` SSE 通道（0 新守护进程、0 新令牌体系），严格按 `CurrentMember` 属主私密隔离（跨人访问返回 HTTP `403`）。
+100% 复用既有 `MemberOrcaRelayService` + `AgyQuotaService` + `CodexQuotaService` + `/api/conversations/events` SSE 通道（0 新守护进程、0 新令牌体系、0 DB 迁移），严格按 `CurrentMember` 属主私密隔离（跨人访问返回 HTTP `403`）。
+
+- **0 DB 向后兼容持久化**：复用 `auto_evolve_session.events_json`（`MEDIUMTEXT`）。读取时若去首空白后以 `[` 开头（历史纯 `List<AutoEvolveEventDto>`），无损反序列化并回退 `maxConcurrency = 2`、`laneMode = "auto"`、`lanes = []`、`laneStates = []`；写入时落盘版本化信封 `{ "v": 2, "maxConcurrency", "laneMode", "lanes", "laneStates", "events" }`；对外 `AutoEvolveRunDto` 顶层仍返回干净 `events` 数组，并增补 `maxConcurrency`、`laneMode`、`lanes`、`laneStates` 4 字段。
+- **6 条正交互斥泳道（白名单）**：`web_ux`（Web 体验与减噪）、`perf_stability`（性能与稳定性）、`ios_native`（iOS 原生端）、`mac_desktop`（Mac 桌面端）、`server_sync`（服务端与同步）、`knowledge_tools`（知识库与效率工具），每条附带强制互斥 `exclusivePaths`。
+- **并发与分轨收敛**：`maxConcurrency` 仅允许 `{1, 2, 4, 6}`（默认 `2`）；`laneMode` 仅允许 `"auto" | "custom"`（默认 `"auto"`）。`auto` 按档位依序分派 `1 -> [web_ux]`、`2 -> [web_ux, ios_native]`、`4 -> [web_ux, perf_stability, ios_native, mac_desktop]`、`6 -> 全部 6 条`；`custom` 必填非空白名单泳道并去重保序，有效并发数自动收敛为 `min(requestedMaxConcurrency, lanes.size())`，确保同批次零冲突。
 
 | 路径 | 行为 |
 | --- | --- |
-| `GET /api/auto-evolve/current` | 返回 `{ active, recent, quotaHint: { agyWeeklyRemainPct?, agyFiveHourRemainPct?, codexRemainPct?, agyWeeklyResetAt?, agyFiveHourResetAt?, codexResetAt?, recommendedMinQuotaPct?, recommendReason? }, orcaOnline }`；`recent` 最多返回最近 20 条历史运行；`quotaHint` 复用已采集快照给出智能保护底线推荐（距周刷新 ≤24h 且周余量 ≥40% 推荐 `10%`，周余量 ≤25% 推荐 `20%`，其余默认 `15%`，无快照优雅返回 `null`） |
-| `GET /api/auto-evolve/runs?limit=20` | 严格按 `owner_member_id` 返回当前成员最近最多 `20` 条自进化运行记录（含 `startedAt`、`endedAt`、`stopReason`、`deliveredPrs`、`events`、`summaryMarkdown`），供「战报档案」视图展示 |
-| `POST /api/auto-evolve/runs` | 启动自进化会话 `{ durationMinutes?, stopAt?, maxRounds, minQuotaPct, scope, focusPrompt?, autoDecide }`；单活防重入（已有 `RUNNING`/`STOPPING` 返回 `409`），`maxRounds` 硬上限 `10`，`scope` 硬锁白名单 `all`/`pc`/`ios`/`polish`；落库后通过既有 Orca 中继下发结构化指令（桌面离线时返回友好 `notice` 而不报 `500`）并广播 SSE `auto_evolve_updated` |
-| `POST /api/auto-evolve/runs/{id}/stop` | 一键急停（Kill Switch）：置 `STOPPING/STOPPED`（`stopReason = MANUAL_STOP`），通过既有中继发送急停指令，生成收口战报并广播 SSE `auto_evolve_updated` |
-| `POST /api/auto-evolve/runs/{id}/heartbeat` | 供既有 `relay:node` Bearer 令牌或当前登录态上报每轮进展、已交付 PR 与收口战报；服务端实时校验 4 闸门（`status != RUNNING`、`now >= stopAt`、`currentRound >= maxRounds`、剩余额度 `<= minQuotaPct`），任一命中即自动刹车返回 `{ shouldContinue: false, stopReason, run }` 并收敛状态 |
+| `GET /api/auto-evolve/current` | 返回 `{ active, recent, quotaHint: { agyWeeklyRemainPct?, agyFiveHourRemainPct?, codexRemainPct?, agyWeeklyResetAt?, agyFiveHourResetAt?, codexResetAt?, recommendedMinQuotaPct?, recommendReason? }, orcaOnline }`；`recent` 最多返回最近 20 条历史运行；`active` 与 `recent` 均包含 `maxConcurrency`、`laneMode`、`lanes`、`laneStates`；`quotaHint` 复用已采集快照给出智能保护底线推荐（距周刷新 ≤24h 且周余量 ≥40% 推荐 `10%`，周余量 ≤25% 推荐 `20%`，其余默认 `15%`，无快照优雅返回 `null`） |
+| `GET /api/auto-evolve/runs?limit=20` | 严格按 `owner_member_id` 返回当前成员最近最多 `20` 条自进化运行记录（含 `startedAt`、`endedAt`、`stopReason`、`deliveredPrs`、`events`、`summaryMarkdown`、`maxConcurrency`、`laneMode`、`lanes`、`laneStates`），供「战报档案」视图展示 |
+| `POST /api/auto-evolve/runs` | 启动自进化会话 `{ durationMinutes?, stopAt?, maxRounds, minQuotaPct, scope, focusPrompt?, autoDecide, maxConcurrency?, laneMode?, lanes? }`；单活防重入（已有 `RUNNING`/`STOPPING` 返回 `409`），`maxRounds` 硬上限 `10`，`scope` 硬锁白名单 `all`/`pc`/`ios`/`polish`，并发档位与泳道白名单非法返回 `400`；初始化 `laneStates`（`status = "QUEUED"`, `mergedPrCount = 0`），通过既有 Orca 中继下发含 `maxConcurrency` 与各泳道 `exclusivePaths` 边界的结构化指令（桌面离线时返回友好 `notice` 而不报 `500`）并广播 SSE `auto_evolve_updated` |
+| `POST /api/auto-evolve/runs/{id}/stop` | 一键急停（Kill Switch）：将全部非终态泳道统一置为 `STOPPING/STOPPED`（`stopReason = MANUAL_STOP`），通过既有中继发送列明全部激活泳道 ID（`activeLanes`）的统一刹车指令，生成收口战报并广播 SSE `auto_evolve_updated` |
+| `POST /api/auto-evolve/runs/{id}/heartbeat` | 供既有 `relay:node` Bearer 令牌或当前登录态上报每轮进展、已交付 PR、可选 `laneStates`（按 `lane` 幂等合并 `status`/`currentTask`/`mergedPrCount` 并刷新 `updatedAt`，非法泳道/状态或负 PR 数返回 `400`）与收口战报；服务端实时校验 4 闸门（`status != RUNNING`、`now >= stopAt`、`currentRound >= maxRounds`、剩余额度 `<= minQuotaPct`），任一命中即自动刹车返回 `{ shouldContinue: false, stopReason, run }` 并收敛会话及非终态泳道状态 |
 
 ## 飞书多维表格到 WAO 任务入站幂等同步（`V266 task_external_sync`）
 
