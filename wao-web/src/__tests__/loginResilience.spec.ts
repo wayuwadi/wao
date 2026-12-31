@@ -240,3 +240,66 @@ it('Mac 复用已存账号不回填密码，切换邮箱立即停止复用，支
   expect(forget).toHaveBeenCalledOnce()
   expect(wrapper!.find('.login-options button').exists()).toBe(false)
 })
+
+it('桌面端已存密码与取消本机解锁展示柔和语义提示条、左对齐选项组及对称双次级入口', async () => {
+  const open = vi.fn().mockResolvedValue(account)
+  const forget = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('waoDesktop', {
+    open,
+    last: 'u1',
+    savedLogin: {
+      hint: async () => ({ email: 'demo@example.invalid', auto: true }),
+      forget,
+      notice: '已取消本机解锁',
+    },
+  })
+  await setup()
+  expect(wrapper!.find('.auth-brand-badge').exists()).toBe(true)
+  expect(wrapper!.find('.password-control.is-saved').exists()).toBe(true)
+  expect(wrapper!.find('.saved-status-pill').exists()).toBe(false)
+  expect(wrapper!.find('.email-submit i').exists()).toBe(false)
+  expect(wrapper!.find('.login-options-group').findAll('input[type=checkbox]')).toHaveLength(2)
+  expect(wrapper!.find('.forget-login').text()).toBe('清除已存密码')
+  const alert = wrapper!.get('[role=alert]')
+  expect(alert.classes()).toContain('auth-alert')
+  expect(alert.classes()).toContain('auth-alert--notice')
+  expect(alert.text()).toContain('已取消本机解锁')
+  expect(wrapper!.find('.auth-divider').text()).toContain('或使用本地方式')
+  const secondary = wrapper!.findAll('.desktop-methods.is-dual .secondary-entry')
+  expect(secondary).toHaveLength(2)
+  expect(secondary[0]!.text()).toContain('离线解锁')
+  expect(secondary[1]!.text()).toContain('独立本地空间')
+  await secondary[0]!.trigger('click')
+  await flushPromises()
+  expect(open).toHaveBeenCalledWith({ profile: 'u1' })
+})
+
+it('Web 端飞书模式仅保留头部单行左对齐副标题，不重复渲染居中副标题', async () => {
+  await setup()
+  expect(wrapper!.find('.auth-method-content .subtitle').exists()).toBe(false)
+  expect(wrapper!.get('.welcome-copy p').text()).toBe('使用飞书扫码，进入你的工作空间。')
+})
+
+it('夜幕赛博模式下弹窗继承赛博语义变量且不被 data-wao-theme=dark 覆盖', async () => {
+  document.documentElement.dataset.theme = 'dark'
+  document.documentElement.dataset.waoTime = 'cyber'
+  try {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/notes', component: { template: '<div />' } }],
+    })
+    await router.push('/notes')
+    wrapper = mount(AuthDialog, {
+      attachTo: document.body,
+      props: { target: '/notes', beforeNavigate: () => {}, theme: 'dark' },
+      global: { plugins: [router] },
+    })
+    await (wrapper.vm as unknown as { open: () => Promise<void> }).open()
+    const dialog = wrapper.get('dialog')
+    expect(dialog.classes()).toContain('is-cyber')
+    expect(dialog.attributes('data-wao-theme')).toBeUndefined()
+  } finally {
+    delete document.documentElement.dataset.waoTime
+    delete document.documentElement.dataset.theme
+  }
+})

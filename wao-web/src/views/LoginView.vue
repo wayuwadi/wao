@@ -69,7 +69,9 @@ onMounted(async () => {
 
     <section class="login-body" aria-labelledby="login-heading">
       <div class="login-card">
-        <WaoLogo wordmark tone="current" />
+        <div class="login-brand-mark" aria-hidden="true">
+          <WaoLogo tone="current" />
+        </div>
         <h1 id="login-heading" class="login-title">
           {{ session.authed ? '你已登录 WAO Life OS' : '登录 WAO Life OS' }}
         </h1>
@@ -106,8 +108,42 @@ onMounted(async () => {
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  background: var(--wao-bg);
+  background:
+    radial-gradient(
+      ellipse 88% 72% at 18% 12%,
+      color-mix(in srgb, var(--wao-primary) 10%, transparent) 0%,
+      color-mix(in srgb, var(--wao-primary) 5%, transparent) 28%,
+      color-mix(in srgb, var(--wao-primary) 1.5%, transparent) 54%,
+      transparent 78%
+    ),
+    radial-gradient(
+      ellipse 82% 68% at 84% 86%,
+      color-mix(in srgb, var(--wao-im-ice) 9%, transparent) 0%,
+      color-mix(in srgb, var(--wao-im-ice) 4.5%, transparent) 30%,
+      color-mix(in srgb, var(--wao-im-ice) 1.5%, transparent) 56%,
+      transparent 78%
+    ),
+    var(--wao-bg-page);
   color: var(--wao-text);
+}
+
+:global(:root[data-theme='dark'][data-wao-time='cyber']) .login-stage {
+  background:
+    radial-gradient(
+      ellipse 86% 70% at 18% 12%,
+      color-mix(in srgb, var(--wao-cyber-cyan) 12%, transparent) 0%,
+      color-mix(in srgb, var(--wao-cyber-cyan) 5.5%, transparent) 30%,
+      color-mix(in srgb, var(--wao-cyber-cyan) 1.8%, transparent) 56%,
+      transparent 78%
+    ),
+    radial-gradient(
+      ellipse 80% 66% at 84% 86%,
+      color-mix(in srgb, var(--wao-cyber-violet) 12%, transparent) 0%,
+      color-mix(in srgb, var(--wao-cyber-violet) 5.5%, transparent) 30%,
+      color-mix(in srgb, var(--wao-cyber-violet) 1.8%, transparent) 56%,
+      transparent 78%
+    ),
+    var(--wao-bg-page);
 }
 
 .login-header {
@@ -133,7 +169,7 @@ onMounted(async () => {
 }
 
 .home-link :deep(.wao-logo-name) {
-  font-size: 17px;
+  font-size: var(--wao-font-section);
 }
 
 .header-actions {
@@ -143,15 +179,26 @@ onMounted(async () => {
 }
 
 .header-login {
-  border: 1px solid var(--wao-line-strong);
-  background: transparent;
+  border: 1px solid var(--wao-line-control);
+  background: color-mix(in srgb, var(--wao-bg-card) 82%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   color: var(--wao-text);
-  border-radius: 24px;
-  padding: 9px 18px;
+  border-radius: var(--wao-radius-pill);
+  padding: 8px 18px;
   cursor: pointer;
   font: inherit;
   font-size: var(--wao-font-caption);
+  font-weight: 500;
   white-space: nowrap;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease;
+}
+
+.header-login:hover {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-card);
 }
 
 .header-login:focus-visible,
@@ -170,10 +217,20 @@ onMounted(async () => {
 
 .login-card {
   width: min(420px, 100%);
-  padding: 32px 28px;
+  padding: 36px 30px;
   border-radius: var(--wao-radius-modal);
-  border: 1px solid var(--wao-line);
-  background: var(--wao-bg-card);
+  border: 1px solid color-mix(in srgb, var(--wao-line) 74%, var(--wao-primary-line));
+  background:
+    radial-gradient(
+      ellipse 90% 48% at 50% 0%,
+      color-mix(in srgb, var(--wao-primary) 7%, transparent) 0%,
+      color-mix(in srgb, var(--wao-primary) 3%, transparent) 38%,
+      transparent 74%
+    ),
+    color-mix(in srgb, var(--wao-bg-card) 92%, transparent);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  box-shadow: var(--wao-water-rest-shadow);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -181,10 +238,38 @@ onMounted(async () => {
   gap: 14px;
 }
 
+.login-brand-mark {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border: 1px solid var(--wao-primary-line);
+  border-radius: var(--wao-radius-card);
+  background: linear-gradient(
+    145deg,
+    var(--wao-bg-card),
+    color-mix(in srgb, var(--wao-primary-soft) 84%, var(--wao-bg-card))
+  );
+  color: var(--wao-primary);
+  box-shadow: var(--wao-shadow-card-hover);
+}
+
+:global(:root[data-theme='dark']) .login-brand-mark {
+  color: var(--wao-primary-text);
+}
+
+:global(:root[data-theme='dark'][data-wao-time='cyber']) .login-brand-mark {
+  border-color: var(--wao-primary-line);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-card-hover);
+}
+
 .login-title {
   margin: 0;
   font-size: var(--wao-font-title);
   font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
   color: var(--wao-text);
 }
 
@@ -192,7 +277,7 @@ onMounted(async () => {
   margin: 0;
   font-size: var(--wao-font-body);
   line-height: 1.6;
-  color: var(--wao-text-2);
+  color: var(--wao-text-3);
 }
 
 .login-actions {
@@ -206,14 +291,23 @@ onMounted(async () => {
 
 .login-cta {
   border: 0;
-  border-radius: var(--wao-radius-pill);
+  border-radius: var(--wao-radius-nav);
   padding: 10px 22px;
   background: var(--wao-primary);
   color: var(--wao-on-primary);
   font: inherit;
   font-size: var(--wao-font-body);
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
+  box-shadow: var(--wao-ritual-shadow);
+  transition:
+    background-color 0.16s ease,
+    transform 0.12s ease;
+}
+
+.login-cta:hover {
+  background: var(--wao-primary-hover);
+  transform: translateY(-1px);
 }
 
 .login-back-link {
@@ -247,7 +341,17 @@ onMounted(async () => {
     padding: 8px 12px;
   }
   .login-card {
-    padding: 24px 20px;
+    padding: 26px 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header-login,
+  .login-cta {
+    transition: none;
+  }
+  .login-cta:hover {
+    transform: none;
   }
 }
 </style>
