@@ -64,6 +64,7 @@ public class WorkdayRhythmDashboardService {
     private static final Set<String> SYSTEM_KINDS = Set.of("PLAN", "CLOCK_IN", "CLOCK_OUT", "TIANREN");
     private static final int MIN_FOCUS_COUNT = 3;
     private static final int MAX_FOCUS_COUNT = 20;
+    static final int CHUNK_SIZE = 500;
 
     private final WorkdayRhythmSettingMapper settings;
     private final WorkdayRhythmChecklistItemMapper items;
@@ -305,7 +306,10 @@ public class WorkdayRhythmDashboardService {
         WorkdayRhythmDayEntity day = ensureDay(memberId, date);
         day = days.lock(memberId, date);
         if (StringUtils.hasText(day.getDocumentId())) {
-            DocEntity existing = docs.selectById(day.getDocumentId());
+            DocEntity existing = docs.selectOne(new LambdaQueryWrapper<DocEntity>()
+                    .select(DocEntity::getId)
+                    .eq(DocEntity::getId, day.getDocumentId())
+                    .last("LIMIT 1"));
             if (existing == null) throw new NotFoundException("当天文档绑定已损坏，请联系管理员");
             return knowledge.getDoc(existing.getId());
         }
@@ -330,10 +334,16 @@ public class WorkdayRhythmDashboardService {
 
     private void ensureDefaults(String memberId, WorkdayRhythmSettingEntity setting) {
         Map<String, WorkdayRhythmChecklistItemEntity> existing = new HashMap<>();
-        items.selectList(new LambdaQueryWrapper<WorkdayRhythmChecklistItemEntity>()
+        List<WorkdayRhythmChecklistItemEntity> storedDefaults = items.selectList(
+                new LambdaQueryWrapper<WorkdayRhythmChecklistItemEntity>()
+                        .select(WorkdayRhythmChecklistItemEntity::getId,
+                                WorkdayRhythmChecklistItemEntity::getSystemKey,
+                                WorkdayRhythmChecklistItemEntity::getActive)
                         .eq(WorkdayRhythmChecklistItemEntity::getMemberId, memberId)
-                        .in(WorkdayRhythmChecklistItemEntity::getSystemKey, SYSTEM_KINDS))
-                .forEach(item -> existing.put(item.getSystemKey(), item));
+                        .in(WorkdayRhythmChecklistItemEntity::getSystemKey, SYSTEM_KINDS));
+        if (storedDefaults != null) {
+            storedDefaults.forEach(item -> existing.put(item.getSystemKey(), item));
+        }
         ensureSystemItem(existing, memberId, "PLAN", "制定今日计划",
                 LocalTime.of(7, 0), LocalTime.of(9, 0), false, 10);
         ensureSystemItem(existing, memberId, "CLOCK_IN", "上班打卡",
@@ -349,6 +359,9 @@ public class WorkdayRhythmDashboardService {
         Map<String, WorkdayRhythmChecklistItemEntity> existing = new HashMap<>();
         WorkdayRhythmChecklistItemEntity stored = items.selectOne(
                 new LambdaQueryWrapper<WorkdayRhythmChecklistItemEntity>()
+                        .select(WorkdayRhythmChecklistItemEntity::getId,
+                                WorkdayRhythmChecklistItemEntity::getSystemKey,
+                                WorkdayRhythmChecklistItemEntity::getActive)
                         .eq(WorkdayRhythmChecklistItemEntity::getMemberId, memberId)
                         .eq(WorkdayRhythmChecklistItemEntity::getSystemKey, "TIANREN").last("LIMIT 1"));
         if (stored != null) existing.put("TIANREN", stored);
@@ -380,6 +393,9 @@ public class WorkdayRhythmDashboardService {
             items.insert(value);
         } catch (DuplicateKeyException ignored) {
             value = items.selectOne(new LambdaQueryWrapper<WorkdayRhythmChecklistItemEntity>()
+                    .select(WorkdayRhythmChecklistItemEntity::getId,
+                            WorkdayRhythmChecklistItemEntity::getSystemKey,
+                            WorkdayRhythmChecklistItemEntity::getActive)
                     .eq(WorkdayRhythmChecklistItemEntity::getMemberId, memberId)
                     .eq(WorkdayRhythmChecklistItemEntity::getSystemKey, kind).last("LIMIT 1"));
         }
@@ -394,11 +410,7 @@ public class WorkdayRhythmDashboardService {
         existing.forEach(value -> byItem.put(value.getItemId(), value));
         List<String> pendingIds = existing.stream().filter(value -> value.getCompletedAt() == null)
                 .map(WorkdayRhythmChecklistOccurrenceEntity::getId).toList();
-        Set<String> delivered = pendingIds.isEmpty() ? Set.of() : deliveries.selectList(
-                        new LambdaQueryWrapper<WorkdayRhythmReminderDeliveryEntity>()
-                                .in(WorkdayRhythmReminderDeliveryEntity::getOccurrenceId, pendingIds))
-                .stream().map(WorkdayRhythmReminderDeliveryEntity::getOccurrenceId)
-                .collect(java.util.stream.Collectors.toCollection(HashSet::new));
+        Set<String> delivered = deliveredOccurrenceIds(pendingIds);
         boolean raced = false;
         for (WorkdayRhythmChecklistItemEntity item : templates) {
             if (!applies(item, date, workday)) continue;
@@ -494,17 +506,90 @@ public class WorkdayRhythmDashboardService {
         return value;
     }
 
+    private Set<String> deliveredOccurrenceIds(List<String> occurrenceIds) {
+        if (occurrenceIds == null || occurrenceIds.isEmpty()) return Set.of();
+        List<String> distinctIds = occurrenceIds.stream().filter(StringUtils::hasText).distinct().toList();
+        if (distinctIds.isEmpty()) return Set.of();
+        Set<String> delivered = new HashSet<>();
+        for (int offset = 0; offset < distinctIds.size(); offset += CHUNK_SIZE) {
+            List<String> chunk = distinctIds.subList(offset, Math.min(offset + CHUNK_SIZE, distinctIds.size()));
+            List<WorkdayRhythmReminderDeliveryEntity> rows = deliveries.selectList(
+                    new LambdaQueryWrapper<WorkdayRhythmReminderDeliveryEntity>()
+                            .select(WorkdayRhythmReminderDeliveryEntity::getOccurrenceId)
+                            .in(WorkdayRhythmReminderDeliveryEntity::getOccurrenceId, chunk));
+            if (rows == null) continue;
+            for (WorkdayRhythmReminderDeliveryEntity row : rows) {
+                if (row != null && StringUtils.hasText(row.getOccurrenceId())) {
+                    delivered.add(row.getOccurrenceId());
+                }
+            }
+        }
+        return delivered;
+    }
+
     private List<WorkdayRhythmChecklistItemEntity> itemEntities(String memberId) {
-        return items.selectList(new LambdaQueryWrapper<WorkdayRhythmChecklistItemEntity>()
-                .eq(WorkdayRhythmChecklistItemEntity::getMemberId, memberId)
-                .isNull(WorkdayRhythmChecklistItemEntity::getDeletedAt)
-                .orderByAsc(WorkdayRhythmChecklistItemEntity::getOrd, WorkdayRhythmChecklistItemEntity::getCreatedAt));
+        List<WorkdayRhythmChecklistItemEntity> rows = items.selectList(
+                new LambdaQueryWrapper<WorkdayRhythmChecklistItemEntity>()
+                        .select(WorkdayRhythmChecklistItemEntity::getId,
+                                WorkdayRhythmChecklistItemEntity::getMemberId,
+                                WorkdayRhythmChecklistItemEntity::getKind,
+                                WorkdayRhythmChecklistItemEntity::getCategory,
+                                WorkdayRhythmChecklistItemEntity::getTitle,
+                                WorkdayRhythmChecklistItemEntity::getItemType,
+                                WorkdayRhythmChecklistItemEntity::getDurationSeconds,
+                                WorkdayRhythmChecklistItemEntity::getScheduleType,
+                                WorkdayRhythmChecklistItemEntity::getWeekdaysJson,
+                                WorkdayRhythmChecklistItemEntity::getStartTime,
+                                WorkdayRhythmChecklistItemEntity::getDueTime,
+                                WorkdayRhythmChecklistItemEntity::getDueNextDay,
+                                WorkdayRhythmChecklistItemEntity::getActive,
+                                WorkdayRhythmChecklistItemEntity::getOrd,
+                                WorkdayRhythmChecklistItemEntity::getNotifyDirect,
+                                WorkdayRhythmChecklistItemEntity::getNotifyChat,
+                                WorkdayRhythmChecklistItemEntity::getChatId,
+                                WorkdayRhythmChecklistItemEntity::getChatName,
+                                WorkdayRhythmChecklistItemEntity::getNotifyWebhook,
+                                WorkdayRhythmChecklistItemEntity::getWebhookId,
+                                WorkdayRhythmChecklistItemEntity::getWebhookName,
+                                WorkdayRhythmChecklistItemEntity::getReminderTime,
+                                WorkdayRhythmChecklistItemEntity::getReminderNextDay)
+                        .eq(WorkdayRhythmChecklistItemEntity::getMemberId, memberId)
+                        .isNull(WorkdayRhythmChecklistItemEntity::getDeletedAt)
+                        .orderByAsc(WorkdayRhythmChecklistItemEntity::getOrd, WorkdayRhythmChecklistItemEntity::getCreatedAt));
+        return rows == null ? List.of() : rows;
     }
 
     private List<WorkdayRhythmChecklistOccurrenceEntity> occurrences(String memberId, LocalDate date) {
-        return new ArrayList<>(occurrences.selectList(new LambdaQueryWrapper<WorkdayRhythmChecklistOccurrenceEntity>()
-                .eq(WorkdayRhythmChecklistOccurrenceEntity::getMemberId, memberId)
-                .eq(WorkdayRhythmChecklistOccurrenceEntity::getOccurrenceDate, date)));
+        List<WorkdayRhythmChecklistOccurrenceEntity> rows = occurrences.selectList(
+                new LambdaQueryWrapper<WorkdayRhythmChecklistOccurrenceEntity>()
+                        .select(WorkdayRhythmChecklistOccurrenceEntity::getId,
+                                WorkdayRhythmChecklistOccurrenceEntity::getItemId,
+                                WorkdayRhythmChecklistOccurrenceEntity::getOccurrenceDate,
+                                WorkdayRhythmChecklistOccurrenceEntity::getKind,
+                                WorkdayRhythmChecklistOccurrenceEntity::getCategory,
+                                WorkdayRhythmChecklistOccurrenceEntity::getTitle,
+                                WorkdayRhythmChecklistOccurrenceEntity::getItemType,
+                                WorkdayRhythmChecklistOccurrenceEntity::getDurationSeconds,
+                                WorkdayRhythmChecklistOccurrenceEntity::getTimerStartedAt,
+                                WorkdayRhythmChecklistOccurrenceEntity::getTimerElapsedSeconds,
+                                WorkdayRhythmChecklistOccurrenceEntity::getStartTime,
+                                WorkdayRhythmChecklistOccurrenceEntity::getDueTime,
+                                WorkdayRhythmChecklistOccurrenceEntity::getDueNextDay,
+                                WorkdayRhythmChecklistOccurrenceEntity::getReminderTime,
+                                WorkdayRhythmChecklistOccurrenceEntity::getReminderNextDay,
+                                WorkdayRhythmChecklistOccurrenceEntity::getNotifyDirect,
+                                WorkdayRhythmChecklistOccurrenceEntity::getNotifyChat,
+                                WorkdayRhythmChecklistOccurrenceEntity::getChatId,
+                                WorkdayRhythmChecklistOccurrenceEntity::getChatName,
+                                WorkdayRhythmChecklistOccurrenceEntity::getNotifyWebhook,
+                                WorkdayRhythmChecklistOccurrenceEntity::getWebhookId,
+                                WorkdayRhythmChecklistOccurrenceEntity::getWebhookName,
+                                WorkdayRhythmChecklistOccurrenceEntity::getCompletedAt,
+                                WorkdayRhythmChecklistOccurrenceEntity::getCompletedOnTime,
+                                WorkdayRhythmChecklistOccurrenceEntity::getCompletionSource)
+                        .eq(WorkdayRhythmChecklistOccurrenceEntity::getMemberId, memberId)
+                        .eq(WorkdayRhythmChecklistOccurrenceEntity::getOccurrenceDate, date));
+        return rows == null ? new ArrayList<>() : new ArrayList<>(rows);
     }
 
     private WorkdayRhythmChecklistOccurrenceEntity snapshot(WorkdayRhythmChecklistItemEntity item, LocalDate date) {
@@ -590,7 +675,15 @@ public class WorkdayRhythmDashboardService {
         if (day == null || !StringUtils.hasText(day.getDocumentId())) return new WorkdayRhythmDashboardDto.Document(null,
                 StringUtils.hasText(setting.getDocumentKbId()) && StringUtils.hasText(setting.getDocumentFolderId()) ? "READY" : "UNCONFIGURED",
                 setting.getDocumentKbId(), setting.getDocumentFolderId(), documentTitle(setting, date));
-        DocEntity doc = docs.selectById(day.getDocumentId());
+        DocEntity doc = docs.selectOne(new LambdaQueryWrapper<DocEntity>()
+                .select(DocEntity::getId,
+                        DocEntity::getKbId,
+                        DocEntity::getFolderId,
+                        DocEntity::getTitle,
+                        DocEntity::getAuthorId,
+                        DocEntity::getDeletedAt)
+                .eq(DocEntity::getId, day.getDocumentId())
+                .last("LIMIT 1"));
         if (doc != null && knowledgeAccess != null && !knowledgeAccess.documentVisible(doc, memberId)) doc = null;
         if (doc == null) return new WorkdayRhythmDashboardDto.Document(day.getDocumentId(), "MISSING", null, null, null);
         return new WorkdayRhythmDashboardDto.Document(doc.getId(), doc.getDeletedAt() == null ? "CREATED" : "TRASHED",
