@@ -263,6 +263,11 @@ function close() {
   remember()
   emit('close')
 }
+function onKeydown(event: KeyboardEvent) {
+  if (props.embedded || event.defaultPrevented || event.isComposing || event.key !== 'Escape') return
+  event.preventDefault()
+  close()
+}
 watch(
   () => session.userId,
   () => {
@@ -286,8 +291,10 @@ watch(
 onMounted(() => {
   restoreDraft()
   void load()
+  window.addEventListener('keydown', onKeydown)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
   remember()
   generation++
 })
@@ -297,16 +304,13 @@ onBeforeUnmount(() => {
   <SettingsDialogShell
     :embedded="embedded"
     title="天人一卦设置"
-    description="把解读、配图和飞书通知，在这里一起安排。"
     @close="close"
   >
     <AiSettingsLayout
       :items="items"
       :active="tab"
       :engine-visible="!isNotification"
-      :scope-note="
-        isNotification ? '行动通知总开关\n也影响精力补给和重点' : '仅用于天人一卦\n不会修改小记设置'
-      "
+      :scope-note="isNotification ? '仅保存通知设置' : '仅用于天人一卦'"
       @update:active="selectSection"
     >
       <template #engine
@@ -320,7 +324,7 @@ onBeforeUnmount(() => {
           :disabled="loading || saving"
           :error="catalogError || validationError"
           scope="天人"
-          description="仅用于卦象解读与配图，不影响小记。"
+          description=""
           @refresh="loadModels"
         />
         <p v-else role="status">
@@ -343,36 +347,25 @@ onBeforeUnmount(() => {
         :interpreting="props.interpreting"
         embedded
       />
-      <div v-else-if="isNotification" class="behavior-note">
-        <i class="ri-information-line" aria-hidden="true"></i
-        ><span>今天尚未起卦，起卦后可在这里查看飞书投递状态。保存设置不会立即发送通知。</span>
-      </div>
+      <p v-else-if="isNotification" class="quiet-note">
+        今日尚未起卦，起卦后可查看飞书投递状态。
+      </p>
       <fieldset v-if="draft && !isNotification" :disabled="saving || loading">
         <template v-if="tab === 'capabilities'"
           ><div class="section-heading">
-            <div>
-              <h3>解读与配图</h3>
-              <p>文字保存后，图片继续在后台生成。</p>
-            </div>
+            <h3>解读与配图</h3>
           </div>
           <AiSettingsToggleRow
             v-model="draft.autoImage"
             title="解读时一起配图"
-            description="配图与本次解读对应，展示变与不变。"
+            description="仅对后续新解读生效"
             icon="ri-image-line"
             control-label="解读时一起生成图片"
-          />
-          <div class="behavior-note">
-            <i class="ri-information-line" aria-hidden="true"></i
-            ><span> 只影响之后的新解读，已有解读与配图保留。配图失败可单独重试。 </span>
-          </div></template
+          /></template
         >
         <template v-else-if="tab === 'interpretationPrompt' || tab === 'imagePrompt'"
           ><div class="section-heading">
-            <div>
-              <h3>{{ tab === 'interpretationPrompt' ? '解读提示词' : '配图提示词' }}</h3>
-              <p>完整编辑这一步的表达方式。</p>
-            </div>
+            <h3>{{ tab === 'interpretationPrompt' ? '解读提示词' : '配图提示词' }}</h3>
             <span class="default-tag">{{
               draft[tab] ===
               (tab === 'interpretationPrompt'
@@ -424,7 +417,6 @@ onBeforeUnmount(() => {
               :loading="!!notificationPanel?.loading"
               :saving="!!notificationPanel?.saving"
               :error="!!notificationPanel?.error"
-              hint="只保存通知这一组，跨设备生效；不会立即发送通知"
             />
             <p v-if="aiPending" class="other-pending" role="status">
               AI 设置仍待保存，请切回 AI 分项保存。
@@ -475,7 +467,6 @@ onBeforeUnmount(() => {
               :loading="loading"
               :saving="saving"
               :error="!!(storageError || error || conflict)"
-              hint="本次保存模型、深度与两段提示词；通知这一组单独保存"
             />
             <p v-if="notificationDirty" class="other-pending" role="status">
               通知设置仍待保存，请到飞书通知保存。
@@ -502,7 +493,17 @@ onBeforeUnmount(() => {
 <style scoped>
 .other-pending {
   margin: 5px 0 0;
-  font-size: 11px;
+  font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
+}
+.quiet-note {
+  margin: var(--wao-space-1) 0 0;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.default-tag {
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  border: 1px solid var(--wao-line);
 }
 </style>

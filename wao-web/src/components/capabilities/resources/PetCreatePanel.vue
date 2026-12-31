@@ -212,23 +212,19 @@ onUnmounted(() => {
 })
 </script>
 <template>
-  <section style="max-width: 780px; margin: auto">
-    <h1>添加自己的宠物</h1>
-    <p class="hub-lead">
-      已有宠物包可以直接导入；已有完整动作图集可以制作可安装宠物。先私人保存，再决定是否公开分享。
-    </p>
-    <p class="hub-note">
-      只想使用宠物？<RouterLink to="/capabilities?type=Pet">去宠物仓库挑选</RouterLink>，无需准备素材或填写创建表单。
-    </p>
+  <section class="pet-create">
+    <header class="pet-header">
+      <h1>添加自己的宠物</h1>
+      <RouterLink class="pet-store-link" to="/capabilities?type=Pet">去宠物仓库挑选</RouterLink>
+    </header>
     <div v-if="loading" aria-busy="true"></div>
     <div v-if="error" class="hub-error" role="alert">
       {{ error }}
       <button v-if="!ready || !publisher" class="hub-button" @click="initialize">重新加载</button>
     </div>
-    <form v-if="!loading && ready && !publisher" class="hub-card" @submit.prevent="saveIdentity">
+    <form v-if="!loading && ready && !publisher" class="hub-card pet-card" @submit.prevent="saveIdentity">
       <h2>建立公开作者身份</h2>
-      <p class="hub-status" role="status">{{ draftStatus }}</p>
-      <p class="hub-note">与 Skill 仓库共用，公开页不展示内部账号信息。</p>
+      <p v-if="draftStatus" class="hub-status" role="status">{{ draftStatus }}</p>
       <label class="hub-field"
         >公开标识（建立后不可修改）<input
           v-model="identity.handle"
@@ -242,24 +238,20 @@ onUnmounted(() => {
           required
           maxlength="60"
           class="hub-input" /></label
-      ><button class="hub-button primary" :disabled="saving">
+      ><div class="hub-actions"><button class="hub-button primary" :disabled="saving">
         {{ saving ? '保存中…' : '保存作者身份' }}
-      </button>
+      </button></div>
     </form>
-    <form v-if="!loading && ready && publisher" class="hub-card" @submit.prevent="submit">
-      <p class="hub-note">发布者：{{ publisher.displayName }} · @{{ publisher.handle }}</p>
-      <fieldset :disabled="saving" style="border: 0; padding: 0; margin: 0">
+    <form v-if="!loading && ready && publisher" class="hub-card pet-card" @submit.prevent="submit">
+      <p class="pet-meta">发布者：{{ publisher.displayName }} · @{{ publisher.handle }}</p>
+      <fieldset :disabled="saving" class="pet-fieldset">
         <label class="hub-field"
           >创建方式<select v-model="form.mode" class="hub-input" @change="file = null">
             <option value="zip">上传已有宠物 ZIP</option>
             <option value="create">用自己的图集创造宠物</option>
           </select></label
         ><template v-if="form.mode === 'create'"
-          ><p class="hub-note">
-            准备一张包含全部动作的 PNG/WebP
-            图集。系统会自动识别格式；普通照片或单张角色图需要先制作成动作图集。
-          </p>
-          <label class="hub-field"
+          ><label class="hub-field"
             >宠物名称<input v-model="form.name" required maxlength="100" class="hub-input" /></label
           ><label class="hub-field"
             >角色描述<textarea
@@ -270,9 +262,8 @@ onUnmounted(() => {
               rows="3"
             ></textarea>
           </label>
-          <details class="hub-note">
+          <details class="pet-disclosure">
             <summary>高级选项：宠物标识</summary>
-            <p>系统自动生成安装目录标识，通常无需修改。仅支持小写英文、数字和连字符。</p>
             <label class="hub-field"
               >宠物标识<input
                 v-model="form.slug"
@@ -280,17 +271,16 @@ onUnmounted(() => {
                 required
                 maxlength="64"
                 pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                placeholder="仅支持小写英文、数字和连字符"
             /></label>
           </details>
-          <details class="hub-note">
+          <details class="pet-disclosure">
             <summary>如何制作图集？</summary>
-            <p>
-              使用绘图工具制作透明 PNG/WebP，每格
-              192×208。从上到下依次安排待机、向右跑、向左跑、挥手、跳跃、失败、等待、工作、审阅；各行动作帧数为
-              6、8、8、4、5、8、6、6、6。v2 最后两行放 16
-              个顺时针视线方向。你也可以委托自己的图像工具创作，再在这里检查动作。此入口负责真实素材组装，不自动生成图片。
+            <p class="hub-note">
+              透明 PNG/WebP，每格 192×208；依次为待机(6)、右跑(8)、左跑(8)、挥手(4)、跳跃(5)、失败(8)、等待(6)、工作(6)、审阅(6)，v2 末两行为 16 个视线方向。
             </p>
             <a
+              class="pet-ref-link"
               href="https://github.com/astandrik/codex-pets"
               target="_blank"
               rel="noopener noreferrer"
@@ -298,8 +288,7 @@ onUnmounted(() => {
             >
           </details></template
         ><label class="hub-field"
-          >{{ form.mode === 'zip' ? '选择宠物 ZIP' : '选择完整 PNG/WebP 图集' }}（最多 10
-          MiB）<input
+          >{{ form.mode === 'zip' ? '选择宠物 ZIP' : '选择完整 PNG/WebP 图集' }}（≤ 10 MiB）<input
             :key="form.mode"
             type="file"
             :accept="form.mode === 'zip' ? '.zip' : '.png,.webp'"
@@ -311,15 +300,9 @@ onUnmounted(() => {
         <p v-if="imageChecking" class="hub-status" role="status">正在识别图集并准备动作预览…</p>
         <p v-if="imageError" class="hub-error" role="alert">{{ imageError }}</p>
         <p v-if="imageValid" class="hub-note">
-          已自动识别{{
-            form.version === 1 ? '基础动作图集' : '含视线动作的图集'
-          }}。请检查下方动作预览后保存。
+          已自动识别{{ form.version === 1 ? '基础动作图集' : '含视线动作的图集' }}，请确认下方预览。
         </p>
         <RepositoryPetPreview v-if="preview && imageValid" :src="preview" :version="form.version" />
-        <p v-if="form.mode === 'zip'" class="hub-note">
-          ZIP 包含 pet.json、spritesheet.png / spritesheet.webp，可选
-          README.md、LICENSE；可有一层共同根目录。保存时校验内容，错误时保留草稿。
-        </p>
         <label class="hub-field"
           >素材来源 / 原作者<input
             v-model="form.source"
@@ -336,10 +319,7 @@ onUnmounted(() => {
             <option>Apache-2.0</option>
           </select></label
         >
-        <p class="hub-note">
-          保留所有权利不等于拥有他人素材的分享权。保存不会自动公开；公开时还需要确认你拥有分享权限。
-        </p>
-        <p class="hub-status" role="status">{{ draftStatus }}</p>
+        <p v-if="draftStatus" class="hub-status" role="status">{{ draftStatus }}</p>
         <button v-if="draftFailed" type="button" class="hub-button" @click="persist">
           重试保存草稿
         </button>
@@ -355,3 +335,57 @@ onUnmounted(() => {
     </form>
   </section>
 </template>
+
+<style scoped>
+.pet-create {
+  max-width: 780px;
+  margin: 0 auto;
+}
+.pet-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--wao-space-2);
+  margin-bottom: var(--wao-space-2);
+}
+.pet-header h1 {
+  margin: 0;
+  font-size: var(--wao-font-title);
+  color: var(--wao-text);
+}
+.pet-store-link,
+.pet-ref-link {
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  text-decoration: underline;
+}
+.pet-store-link:hover,
+.pet-ref-link:hover {
+  color: var(--wao-text);
+}
+.pet-card {
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
+  box-shadow: none;
+}
+.pet-meta {
+  margin: 0 0 var(--wao-space-2);
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+}
+.pet-fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.pet-disclosure {
+  margin: var(--wao-space-1) 0;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+}
+.pet-disclosure summary {
+  cursor: pointer;
+  color: var(--wao-text-2);
+}
+</style>

@@ -166,7 +166,7 @@ onBeforeUnmount(() => refreshPoller.stop())
     <template v-else-if="loaded">
       <div v-if="!officialAccounts.length" class="benefit-line"><span><i class="ri-ticket-2-line"></i>重置卡（手工）</span><b>{{ saved.resetCards === null ? '未设置' : `${saved.resetCards} 张` }}</b></div>
       <div class="benefit-line"><span>Pro 到期</span><b>{{ saved.proExpiresOn ? saved.proExpiresOn.replace(/-/g, '/') : '未设置' }}</b></div>
-      <p class="benefit-countdown" :class="{ soon: daysLeft !== null && daysLeft <= 7 }">{{ expiryLabel }}<span v-if="daysLeft !== null && daysLeft > 0"> · 让额度变成成果</span></p>
+      <p class="benefit-countdown" :class="{ soon: daysLeft !== null && daysLeft <= 7 }">{{ expiryLabel }}</p>
     </template>
     <p v-else-if="!error">登录后配置你的权益</p>
     <div v-for="account in officialAccounts" :key="account.key" class="official-reset" :title="`同步于 ${account.lastSyncedAt}`">
@@ -175,8 +175,7 @@ onBeforeUnmount(() => refreshPoller.stop())
     <form v-if="editing" class="benefit-editor" @submit.prevent="save">
       <label>重置卡数量<input v-model="draft.resetCards" aria-label="重置卡数量" type="number" min="0" max="9999" step="1" placeholder="未设置" :disabled="saving" @input="persistDraft" /></label>
       <label>Pro 到期日期<input v-model="draft.proExpiresOn" aria-label="Pro 到期日期" type="date" :disabled="saving" @input="persistDraft" /></label>
-      <p>手动记录；使用重置卡或续费后可修改。留空可清除。</p>
-      <footer><button type="button" :disabled="saving" @click="editing = false">收起</button><button type="submit" :disabled="saving">{{ saving ? '保存中…' : error ? '重试保存' : '保存' }}</button></footer>
+      <footer><button type="button" :disabled="saving" @click="editing = false">收起</button><button class="primary" type="submit" :disabled="saving">{{ saving ? '保存中…' : error ? '重试保存' : '保存' }}</button></footer>
     </form>
     <p v-if="error" class="benefit-error" role="alert">{{ error }} <button v-if="!loaded" type="button" :disabled="loading" @click="load">重试读取</button></p>
     <p v-if="draftWarning" class="benefit-error" role="alert">{{ draftWarning }}</p>
@@ -217,9 +216,14 @@ footer { justify-content: flex-end; font-size: 11px; }
 .compact .benefit-editor { order: 4; }
 .compact > [role] { order: 5; }
 .neutral { color: var(--wao-text); border-color: var(--wao-line); }
-.neutral header, .neutral .benefit-line span, .neutral p { color: var(--wao-text-2); }
-.neutral button { color: var(--wao-primary-text); border-color: var(--wao-line-control); background: var(--wao-bg-card); }
-.neutral button:hover:not(:disabled) { background: var(--wao-primary-soft); }
-.neutral .benefit-error, .neutral .benefit-countdown.soon { color: var(--wao-warning-text, var(--wao-primary-text)); }
+.neutral header, .neutral .benefit-line span, .neutral p { color: var(--wao-text-3); }
+.neutral .official-reset { padding-top: 6px; border-top: 1px solid var(--wao-divider); }
+.neutral .official-reset small { opacity: 1; color: var(--wao-text-3); }
+.neutral button { color: var(--wao-text-2); border-color: var(--wao-line-control); background: var(--wao-bg-card); border-radius: var(--wao-radius-control); }
+.neutral button:hover:not(:disabled) { background: var(--wao-bg-hover); color: var(--wao-text); }
+.neutral button.primary { background: var(--wao-primary); border-color: var(--wao-primary); color: var(--wao-on-primary); }
+.neutral button.primary:hover:not(:disabled) { background: var(--wao-primary-hover); color: var(--wao-on-primary); }
+.neutral .benefit-countdown.soon { color: var(--wao-warning-strong); }
+.neutral .benefit-error { color: var(--wao-danger-strong); }
 @media (max-width: 520px) { .compact { column-gap: 12px; } .compact .benefit-line b { font-size: 17px; } .compact .benefit-line:nth-of-type(2) b { font-size: 12px; } }
 </style>
