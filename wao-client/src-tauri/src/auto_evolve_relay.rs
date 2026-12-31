@@ -3,9 +3,10 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{HashSet, VecDeque},
-    path::Path,
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    thread,
     time::Duration,
 };
 
@@ -29,6 +30,240 @@ pub(crate) const STATUS_STOPPING: &str = "STOPPING";
 pub(crate) const STATUS_STOPPED: &str = "STOPPED";
 pub(crate) const STATUS_COMPLETED: &str = "COMPLETED";
 pub(crate) const STATUS_FAILED: &str = "FAILED";
+
+pub(crate) const CONTRACT_VERSION_V2_CONCURRENCY: &str = "auto-evolve-v2-concurrency";
+pub(crate) const LANE_MODE_AUTO: &str = "auto";
+pub(crate) const LANE_MODE_CUSTOM: &str = "custom";
+pub(crate) const DEFAULT_FALLBACK_CONCURRENCY: usize = 1;
+pub(crate) const MAX_ALLOWED_CONCURRENCY: usize = 6;
+
+pub(crate) const LANE_WEB_UX: &str = "web_ux";
+pub(crate) const LANE_PERF_STABILITY: &str = "perf_stability";
+pub(crate) const LANE_IOS_NATIVE: &str = "ios_native";
+pub(crate) const LANE_MAC_DESKTOP: &str = "mac_desktop";
+pub(crate) const LANE_SERVER_SYNC: &str = "server_sync";
+pub(crate) const LANE_KNOWLEDGE_TOOLS: &str = "knowledge_tools";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LaneSpec {
+    pub(crate) id: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) exclusive_paths: &'static [&'static str],
+}
+
+/// 6 条正交互斥泳道（与服务端 `AutoEvolveService.buildLaneSpecs()` 100% 精确对齐）。
+pub(crate) const CANONICAL_LANE_SPECS: &[LaneSpec] = &[
+    LaneSpec {
+        id: LANE_WEB_UX,
+        label: "Web 体验与减噪",
+        exclusive_paths: &[
+            "wao-web/src/components/",
+            "wao-web/src/views/（排除知识库/小记/待办）",
+        ],
+    },
+    LaneSpec {
+        id: LANE_PERF_STABILITY,
+        label: "性能与稳定性",
+        exclusive_paths: &[
+            "wao-web/src/composables/",
+            "wao-web/src/utils/",
+            "wao-web/src/__tests__/perf*",
+        ],
+    },
+    LaneSpec {
+        id: LANE_IOS_NATIVE,
+        label: "iOS 原生端",
+        exclusive_paths: &["wao-ios/"],
+    },
+    LaneSpec {
+        id: LANE_MAC_DESKTOP,
+        label: "Mac 桌面端",
+        exclusive_paths: &["wao-client/"],
+    },
+    LaneSpec {
+        id: LANE_SERVER_SYNC,
+        label: "服务端与同步",
+        exclusive_paths: &["wao-server/", "docs/api.md"],
+    },
+    LaneSpec {
+        id: LANE_KNOWLEDGE_TOOLS,
+        label: "知识库与效率工具",
+        exclusive_paths: &[
+            "wao-web/src/views/Knowledge*",
+            "wao-web/src/views/Notes*",
+            "wao-web/src/views/Todo*",
+            "wao-web/src/components/knowledge/",
+            "wao-web/src/components/notes/",
+            "wao-web/src/components/todo/",
+        ],
+    },
+];
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+pub(crate) fn lane_spec_by_id(raw: &str) -> Option<&'static LaneSpec> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    CANONICAL_LANE_SPECS
+        .iter()
+        .find(|spec| spec.id == normalized)
+}
+
+pub(crate) fn sanitize_lanes<'a, I: IntoIterator<Item = &'a str>>(raw_lanes: I) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in raw_lanes {
+        if let Some(spec) = lane_spec_by_id(item) {
+            if seen.insert(spec.id) {
+                out.push(spec.id.to_owned());
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn merge_lanes(primary: &[String], secondary: &[String]) -> Vec<String> {
+    sanitize_lanes(
+        primary
+            .iter()
+            .chain(secondary.iter())
+            .map(String::as_str),
+    )
+}
+
+pub(crate) fn normalize_max_concurrency(raw: Option<i32>) -> usize {
+    match raw {
+        Some(v @ (1 | 2 | 4 | 6)) => v as usize,
+        _ => DEFAULT_FALLBACK_CONCURRENCY,
+    }
+}
+
+pub(crate) fn normalize_lane_mode(raw: Option<&str>) -> String {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some(LANE_MODE_CUSTOM) => LANE_MODE_CUSTOM.to_owned(),
+        _ => LANE_MODE_AUTO.to_owned(),
+    }
+}
+
+pub(crate) fn default_auto_lanes(max_concurrency: usize) -> Vec<String> {
+    match max_concurrency {
+        1 => vec![LANE_WEB_UX.to_owned()],
+        2 => vec![LANE_WEB_UX.to_owned(), LANE_IOS_NATIVE.to_owned()],
+        4 => vec![
+            LANE_WEB_UX.to_owned(),
+            LANE_PERF_STABILITY.to_owned(),
+            LANE_IOS_NATIVE.to_owned(),
+            LANE_MAC_DESKTOP.to_owned(),
+        ],
+        6 => CANONICAL_LANE_SPECS
+            .iter()
+            .map(|spec| spec.id.to_owned())
+            .collect(),
+        _ => vec![LANE_WEB_UX.to_owned()],
+    }
+}
+
+pub(crate) fn resolve_effective_concurrency(
+    raw_max_concurrency: Option<i32>,
+    lane_mode: &str,
+    lanes: &[String],
+) -> usize {
+    if lane_mode == LANE_MODE_CUSTOM {
+        if lanes.is_empty() {
+            return DEFAULT_FALLBACK_CONCURRENCY;
+        }
+        return match raw_max_concurrency {
+            Some(v @ (1 | 2 | 4 | 6)) => (v as usize).min(lanes.len()),
+            Some(v)
+                if v > 0
+                    && (v as usize) == lanes.len()
+                    && lanes.len() <= MAX_ALLOWED_CONCURRENCY =>
+            {
+                lanes.len()
+            }
+            _ => DEFAULT_FALLBACK_CONCURRENCY,
+        };
+    }
+    let tier = normalize_max_concurrency(raw_max_concurrency);
+    if lanes.is_empty() {
+        tier
+    } else {
+        tier.min(lanes.len())
+    }
+}
+
+pub(crate) fn format_lane_boundaries(lanes: &[String]) -> String {
+    let mut lines = Vec::new();
+    for lane_id in sanitize_lanes(lanes.iter().map(String::as_str)) {
+        if let Some(spec) = lane_spec_by_id(&lane_id) {
+            lines.push(format!(
+                "  - {} ({}): {}",
+                spec.id,
+                spec.label,
+                spec.exclusive_paths.join(" | ")
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn is_lane_terminal_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_uppercase().as_str(),
+        STATUS_STOPPED | STATUS_COMPLETED | STATUS_FAILED
+    )
+}
+
+pub(crate) fn count_active_lanes(lanes: &[String], lane_states: &[AutoEvolveLaneState]) -> usize {
+    if !lane_states.is_empty() {
+        let mut active = HashSet::new();
+        for ls in lane_states {
+            if !is_lane_terminal_status(&ls.status) {
+                if let Some(spec) = lane_spec_by_id(&ls.lane) {
+                    active.insert(spec.id);
+                }
+            }
+        }
+        return active.len();
+    }
+    sanitize_lanes(lanes.iter().map(String::as_str)).len()
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AutoEvolveLaneState {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) lane: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) label: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) exclusive_paths: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) current_task: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) merged_pr_count: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AutoEvolveLaneStatePatch {
+    pub(crate) lane: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) current_task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) merged_pr_count: Option<i32>,
+}
 
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_DEDUPE_ENTRIES: usize = 256;
@@ -312,6 +547,14 @@ pub(crate) struct AutoEvolveUpdatedEvent {
     pub(crate) delivered_pr_count: Option<i32>,
     #[serde(default)]
     pub(crate) ts: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) max_concurrency: Option<i32>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) lane_mode: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) lanes: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) active_lanes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +582,56 @@ impl SharedAutoEvolveState {
             Err(poisoned) => poisoned.into_inner().snapshot(),
         }
     }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn active_lane_count(&self) -> usize {
+        match self.0.lock() {
+            Ok(guard) => guard.active_lane_count(),
+            Err(poisoned) => poisoned.into_inner().active_lane_count(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrackedBotTarget {
+    pub(crate) bot_id: String,
+    pub(crate) bot_name: String,
+    pub(crate) mode: String,
+    pub(crate) origin_dispatch_id: Option<String>,
+    pub(crate) home_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrackedRunRecord {
+    max_concurrency: usize,
+    lane_mode: String,
+    lanes: Vec<String>,
+    active_lane_count: usize,
+    bot_target: Option<TrackedBotTarget>,
+    last_stop_reason: Option<String>,
+    unified_brake_sent: bool,
+}
+
+impl Default for TrackedRunRecord {
+    fn default() -> Self {
+        Self {
+            max_concurrency: DEFAULT_FALLBACK_CONCURRENCY,
+            lane_mode: LANE_MODE_AUTO.to_owned(),
+            lanes: Vec::new(),
+            active_lane_count: 0,
+            bot_target: None,
+            last_stop_reason: None,
+            unified_brake_sent: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedUnifiedBrake {
+    pub(crate) run_id: String,
+    pub(crate) request: DeliverRequest,
+    pub(crate) home_dir: Option<PathBuf>,
+    pub(crate) active_lane_count: usize,
 }
 
 #[derive(Debug)]
@@ -347,6 +640,9 @@ pub(crate) struct AutoEvolveRelayState {
     dispatched_rounds: BoundedDedupeSet<(String, i32)>,
     pending_runs: BoundedDedupeSet<String>,
     braked_runs: BoundedDedupeSet<String>,
+    tracked_runs: HashMap<String, TrackedRunRecord>,
+    tracked_run_order: VecDeque<String>,
+    active_run_id: Option<String>,
     active_snapshot: AutoEvolveTraySnapshot,
 }
 
@@ -357,6 +653,9 @@ impl Default for AutoEvolveRelayState {
             dispatched_rounds: BoundedDedupeSet::new(MAX_DEDUPE_ENTRIES),
             pending_runs: BoundedDedupeSet::new(MAX_TRACKED_RUNS),
             braked_runs: BoundedDedupeSet::new(MAX_TRACKED_RUNS),
+            tracked_runs: HashMap::new(),
+            tracked_run_order: VecDeque::new(),
+            active_run_id: None,
             active_snapshot: AutoEvolveTraySnapshot::default(),
         }
     }
@@ -365,6 +664,187 @@ impl Default for AutoEvolveRelayState {
 impl AutoEvolveRelayState {
     pub(crate) fn snapshot(&self) -> AutoEvolveTraySnapshot {
         self.active_snapshot.clone()
+    }
+
+    fn ensure_tracked_run(&mut self, run_id: &str) -> &mut TrackedRunRecord {
+        let key = run_id.trim().to_owned();
+        if !self.tracked_runs.contains_key(&key) {
+            self.tracked_runs
+                .insert(key.clone(), TrackedRunRecord::default());
+            self.tracked_run_order.push_back(key.clone());
+            while self.tracked_runs.len() > MAX_TRACKED_RUNS {
+                if let Some(oldest) = self.tracked_run_order.pop_front() {
+                    self.tracked_runs.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.tracked_runs
+            .get_mut(&key)
+            .expect("tracked run inserted above")
+    }
+
+    fn upsert_tracked_run(
+        &mut self,
+        run_id: &str,
+        max_concurrency: usize,
+        lane_mode: &str,
+        lanes: &[String],
+        active_lane_count: usize,
+        stop_reason: Option<String>,
+    ) {
+        let clean = run_id.trim();
+        if !is_valid_run_id(clean) {
+            return;
+        }
+        let sanitized = sanitize_lanes(lanes.iter().map(String::as_str));
+        let is_braked = self.is_run_braked(clean);
+        let record = self.ensure_tracked_run(clean);
+        if !sanitized.is_empty() {
+            record.lanes = sanitized;
+        }
+        if max_concurrency > 0 {
+            record.max_concurrency = max_concurrency;
+        }
+        if !lane_mode.trim().is_empty() {
+            record.lane_mode = normalize_lane_mode(Some(lane_mode));
+        }
+        record.active_lane_count = if is_braked { 0 } else { active_lane_count };
+        if let Some(reason) = stop_reason.filter(|s| !s.trim().is_empty()) {
+            record.last_stop_reason = Some(reason);
+        }
+    }
+
+    pub(crate) fn record_dispatched_run_context(
+        &mut self,
+        run_id: &str,
+        max_concurrency: usize,
+        lane_mode: &str,
+        lanes: &[String],
+        active_lane_count: usize,
+        target: TrackedBotTarget,
+    ) {
+        let clean = run_id.trim();
+        if !is_valid_run_id(clean) {
+            return;
+        }
+        let sanitized = sanitize_lanes(lanes.iter().map(String::as_str));
+        let is_braked = self.is_run_braked(clean);
+        let record = self.ensure_tracked_run(clean);
+        record.max_concurrency = max_concurrency.max(DEFAULT_FALLBACK_CONCURRENCY);
+        record.lane_mode = normalize_lane_mode(Some(lane_mode));
+        if !sanitized.is_empty() {
+            record.lanes = sanitized;
+        }
+        record.active_lane_count = if is_braked { 0 } else { active_lane_count };
+        record.bot_target = Some(target);
+        if self.active_run_id.is_none() && !is_braked {
+            self.active_run_id = Some(clean.to_owned());
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn active_lane_count(&self) -> usize {
+        if self.active_snapshot.status == AutoEvolveTrayStatus::Stopping
+            || self.active_snapshot.status == AutoEvolveTrayStatus::Offline
+        {
+            return 0;
+        }
+        let Some(run_id) = self.active_run_id.as_deref() else {
+            return 0;
+        };
+        if self.is_run_braked(run_id) {
+            return 0;
+        }
+        self.tracked_runs
+            .get(run_id)
+            .map(|r| r.active_lane_count)
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn active_lanes_for_run(&self, run_id: &str) -> Vec<String> {
+        self.tracked_runs
+            .get(run_id.trim())
+            .map(|r| r.lanes.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn is_unified_brake_sent(&self, run_id: &str) -> bool {
+        self.tracked_runs
+            .get(run_id.trim())
+            .is_some_and(|r| r.unified_brake_sent)
+    }
+
+    pub(crate) fn mark_unified_brake_sent(&mut self, run_id: &str, sent: bool) {
+        let clean = run_id.trim();
+        if !is_valid_run_id(clean) {
+            return;
+        }
+        if let Some(record) = self.tracked_runs.get_mut(clean) {
+            record.unified_brake_sent = sent;
+        } else if sent {
+            let record = self.ensure_tracked_run(clean);
+            record.unified_brake_sent = true;
+        }
+    }
+
+    pub(crate) fn try_prepare_sse_unified_brake(
+        &mut self,
+        run_id: &str,
+        status: &str,
+        require_home: bool,
+    ) -> Option<PreparedUnifiedBrake> {
+        let upper = status.trim().to_ascii_uppercase();
+        if upper != STATUS_STOPPING && upper != STATUS_STOPPED {
+            return None;
+        }
+        let clean = run_id.trim();
+        let record = self.tracked_runs.get_mut(clean)?;
+        if record.unified_brake_sent {
+            return None;
+        }
+        let target = record.bot_target.clone()?;
+        if validate_personal_wao_bot(&target.bot_id, &target.bot_name).is_err() {
+            return None;
+        }
+        if require_home && target.home_dir.is_none() {
+            return None;
+        }
+        let lanes = record.lanes.clone();
+        let active_lane_count = lanes.len();
+        let stop_reason = record
+            .last_stop_reason
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(Some(upper.as_str()));
+        let (subject, prompt) = build_unified_stop_prompt(
+            clean,
+            target.origin_dispatch_id.as_deref(),
+            &lanes,
+            stop_reason,
+            None,
+        );
+        record.unified_brake_sent = true;
+        record.active_lane_count = 0;
+        let mode = if target.mode.trim().is_empty() {
+            "home".to_owned()
+        } else {
+            target.mode
+        };
+        Some(PreparedUnifiedBrake {
+            run_id: clean.to_owned(),
+            request: DeliverRequest {
+                bot_id: target.bot_id,
+                bot_name: target.bot_name,
+                mode,
+                subject,
+                prompt,
+                retry_request_id: None,
+            },
+            home_dir: target.home_dir,
+            active_lane_count,
+        })
     }
 
     pub(crate) fn sync_from_current_run(&mut self, active: Option<&AutoEvolveCurrentRun>) -> bool {
@@ -378,12 +858,50 @@ impl AutoEvolveRelayState {
                     _ => AutoEvolveTrayStatus::Idle,
                 };
                 if tray_status == AutoEvolveTrayStatus::Idle || !is_valid_run_id(&run_id) {
+                    if is_valid_run_id(&run_id) {
+                        if let Some(record) = self.tracked_runs.get_mut(&run_id) {
+                            record.active_lane_count = 0;
+                        }
+                    }
+                    self.active_run_id = None;
                     AutoEvolveTraySnapshot::default()
                 } else {
+                    let lanes = merge_lanes(
+                        &run.lanes,
+                        &run.lane_states
+                            .iter()
+                            .map(|ls| ls.lane.clone())
+                            .collect::<Vec<_>>(),
+                    );
+                    let lane_mode = normalize_lane_mode(run.lane_mode.as_deref());
+                    let max_concurrency =
+                        resolve_effective_concurrency(run.max_concurrency, &lane_mode, &lanes);
                     if tray_status == AutoEvolveTrayStatus::Stopping {
-                        self.braked_runs.insert(run_id.clone());
-                        self.pending_runs.remove(&run_id);
+                        self.upsert_tracked_run(
+                            &run_id,
+                            max_concurrency,
+                            &lane_mode,
+                            &lanes,
+                            0,
+                            run.stop_reason.clone(),
+                        );
+                        self.brake_run(&run_id);
+                    } else {
+                        let lane_count = if self.is_run_braked(&run_id) {
+                            0
+                        } else {
+                            count_active_lanes(&lanes, &run.lane_states)
+                        };
+                        self.upsert_tracked_run(
+                            &run_id,
+                            max_concurrency,
+                            &lane_mode,
+                            &lanes,
+                            lane_count,
+                            run.stop_reason.clone(),
+                        );
                     }
+                    self.active_run_id = Some(run_id.clone());
                     let stop_at_epoch_secs = run
                         .stop_at
                         .as_deref()
@@ -403,7 +921,10 @@ impl AutoEvolveRelayState {
                     }
                 }
             }
-            None => AutoEvolveTraySnapshot::default(),
+            None => {
+                self.active_run_id = None;
+                AutoEvolveTraySnapshot::default()
+            }
         };
         let changed = self.active_snapshot != next;
         self.active_snapshot = next;
@@ -453,6 +974,29 @@ impl AutoEvolveRelayState {
         if !self.insert_seen_event(dedupe_key) {
             return SseHandleOutcome::Duplicate;
         }
+        let event_lanes = merge_lanes(&parsed.lanes, &parsed.active_lanes);
+        let has_lane_meta = !event_lanes.is_empty()
+            || parsed.max_concurrency.is_some()
+            || parsed.lane_mode.is_some();
+        if has_lane_meta {
+            let lane_mode = normalize_lane_mode(parsed.lane_mode.as_deref());
+            let max_concurrency =
+                resolve_effective_concurrency(parsed.max_concurrency, &lane_mode, &event_lanes);
+            let lane_count = if is_brake_status(&status) || self.is_run_braked(&run_id) {
+                0
+            } else {
+                event_lanes.len()
+            };
+            self.upsert_tracked_run(
+                &run_id,
+                max_concurrency,
+                &lane_mode,
+                &event_lanes,
+                lane_count,
+                parsed.stop_reason.clone(),
+            );
+        }
+
         let same_run = self.active_snapshot.run_id.as_deref() == Some(run_id.as_str());
         let preserved_stop_at = if same_run {
             self.active_snapshot.stop_at_epoch_secs
@@ -465,8 +1009,12 @@ impl AutoEvolveRelayState {
             .or_else(|| if same_run { self.active_snapshot.max_rounds } else { None });
 
         if is_brake_status(&status) {
+            if let Some(reason) = parsed.stop_reason.clone().filter(|s| !s.trim().is_empty()) {
+                self.ensure_tracked_run(&run_id).last_stop_reason = Some(reason);
+            }
             let cleared_pending = self.brake_run(&run_id);
             if status == STATUS_STOPPING {
+                self.active_run_id = Some(run_id.clone());
                 self.active_snapshot = AutoEvolveTraySnapshot {
                     run_id: Some(run_id.clone()),
                     status: AutoEvolveTrayStatus::Stopping,
@@ -476,6 +1024,7 @@ impl AutoEvolveRelayState {
                     last_notice: parsed.stop_reason.clone(),
                 };
             } else if same_run || self.active_snapshot.run_id.is_none() {
+                self.active_run_id = None;
                 self.active_snapshot = AutoEvolveTraySnapshot::default();
             }
             return SseHandleOutcome::KillSwitchBraked {
@@ -485,6 +1034,7 @@ impl AutoEvolveRelayState {
             };
         }
         if status == STATUS_RUNNING {
+            self.active_run_id = Some(run_id.clone());
             self.active_snapshot = AutoEvolveTraySnapshot {
                 run_id: Some(run_id.clone()),
                 status: AutoEvolveTrayStatus::Running,
@@ -524,6 +1074,9 @@ impl AutoEvolveRelayState {
         let clean = run_id.trim().to_owned();
         if !clean.is_empty() {
             self.braked_runs.insert(clean.clone());
+            if let Some(record) = self.tracked_runs.get_mut(&clean) {
+                record.active_lane_count = 0;
+            }
             if self.active_snapshot.run_id.as_deref() == Some(clean.as_str())
                 && self.active_snapshot.status == AutoEvolveTrayStatus::Running
             {
@@ -542,6 +1095,89 @@ impl AutoEvolveRelayState {
     #[cfg(test)]
     pub(crate) fn has_pending_run(&self, run_id: &str) -> bool {
         self.pending_runs.contains(&run_id.trim().to_owned())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_run_count(&self) -> usize {
+        self.tracked_runs.len()
+    }
+}
+
+pub(crate) fn handle_sse_frame_with_brake_deliver<FD>(
+    frame: &SseFrame,
+    state: &Arc<Mutex<AutoEvolveRelayState>>,
+    wakeup: &RelayWakeup,
+    mut deliver_fn: FD,
+) -> bool
+where
+    FD: FnMut(&DeliverRequest) -> std::result::Result<Value, String>,
+{
+    if frame.event == SSE_EVENT_ORCA_DISPATCH_QUEUED {
+        wakeup.notify();
+        return false;
+    }
+    if frame.event != SSE_EVENT_AUTO_EVOLVE_UPDATED {
+        return false;
+    }
+    let outcome = match state.lock() {
+        Ok(mut guard) => guard.handle_sse_updated_json(&frame.data),
+        Err(poisoned) => poisoned.into_inner().handle_sse_updated_json(&frame.data),
+    };
+    match outcome {
+        SseHandleOutcome::Duplicate => false,
+        SseHandleOutcome::AcceptedRunning {
+            run_id,
+            current_round,
+        } => {
+            eprintln!(
+                "[auto-evolve-relay] sse=auto_evolve_updated action=wakeup runId={run_id} status=RUNNING round={current_round}"
+            );
+            wakeup.notify();
+            true
+        }
+        SseHandleOutcome::KillSwitchBraked {
+            run_id,
+            status,
+            cleared_pending,
+        } => {
+            eprintln!(
+                "[auto-evolve-relay] sse=auto_evolve_updated action=kill_switch_brake runId={run_id} status={status} clearedPending={cleared_pending}"
+            );
+            if status == STATUS_STOPPING {
+                wakeup.notify();
+            }
+            if status == STATUS_STOPPING || status == STATUS_STOPPED {
+                let prepared = match state.lock() {
+                    Ok(mut guard) => guard.try_prepare_sse_unified_brake(&run_id, &status, false),
+                    Err(poisoned) => poisoned
+                        .into_inner()
+                        .try_prepare_sse_unified_brake(&run_id, &status, false),
+                };
+                if let Some(brake) = prepared {
+                    eprintln!(
+                        "[auto-evolve-relay] sse=auto_evolve_updated action=unified_brake_deliver runId={} activeLaneCount={}",
+                        brake.run_id, brake.active_lane_count
+                    );
+                    if let Err(err) = deliver_fn(&brake.request) {
+                        eprintln!(
+                            "[auto-evolve-relay] sse=auto_evolve_updated action=unified_brake_degrade runId={} reason={err}",
+                            brake.run_id
+                        );
+                        match state.lock() {
+                            Ok(mut guard) => guard.mark_unified_brake_sent(&brake.run_id, false),
+                            Err(poisoned) => poisoned
+                                .into_inner()
+                                .mark_unified_brake_sent(&brake.run_id, false),
+                        }
+                    }
+                }
+            }
+            true
+        }
+        SseHandleOutcome::InvalidPayload(reason) => {
+            eprintln!("[auto-evolve-relay] sse=auto_evolve_updated action=degrade reason={reason}");
+            false
+        }
     }
 }
 
@@ -584,6 +1220,51 @@ pub(crate) fn handle_sse_frame(
             if status == STATUS_STOPPING {
                 wakeup.notify();
             }
+            if status == STATUS_STOPPING || status == STATUS_STOPPED {
+                let prepared = match state.lock() {
+                    Ok(mut guard) => guard.try_prepare_sse_unified_brake(&run_id, &status, true),
+                    Err(poisoned) => poisoned
+                        .into_inner()
+                        .try_prepare_sse_unified_brake(&run_id, &status, true),
+                };
+                if let Some(brake) = prepared {
+                    if let Some(home) = brake.home_dir {
+                        let state_clone = Arc::clone(state);
+                        let run_id_clone = brake.run_id;
+                        let req = brake.request;
+                        let active_lane_count = brake.active_lane_count;
+                        let _ = thread::Builder::new()
+                            .name("wao-ae-unified-brake".into())
+                            .spawn(move || {
+                                let res = match orca_bridge::resolve_orca_executable(&home) {
+                                    Some(exe) => orca_bridge::deliver_to_orca(&exe, &home, &req)
+                                        .map_err(|err| err.to_string()),
+                                    None => Err("未检测到本机 Orca CLI".to_owned()),
+                                };
+                                match res {
+                                    Ok(_) => {
+                                        eprintln!(
+                                            "[auto-evolve-relay] sse=auto_evolve_updated action=unified_brake_sent runId={run_id_clone} activeLaneCount={active_lane_count}"
+                                        );
+                                    }
+                                    Err(err) => {
+                                        eprintln!(
+                                            "[auto-evolve-relay] sse=auto_evolve_updated action=unified_brake_degrade runId={run_id_clone} reason={err}"
+                                        );
+                                        match state_clone.lock() {
+                                            Ok(mut guard) => {
+                                                guard.mark_unified_brake_sent(&run_id_clone, false)
+                                            }
+                                            Err(poisoned) => poisoned
+                                                .into_inner()
+                                                .mark_unified_brake_sent(&run_id_clone, false),
+                                        }
+                                    }
+                                }
+                            });
+                    }
+                }
+            }
             true
         }
         SseHandleOutcome::InvalidPayload(reason) => {
@@ -593,7 +1274,7 @@ pub(crate) fn handle_sse_frame(
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AutoEvolveCurrentRun {
     pub(crate) id: String,
@@ -606,6 +1287,14 @@ pub(crate) struct AutoEvolveCurrentRun {
     pub(crate) stop_at: Option<String>,
     #[serde(default)]
     pub(crate) stop_reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) max_concurrency: Option<i32>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) lane_mode: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) lanes: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) lane_states: Vec<AutoEvolveLaneState>,
 }
 
 /// Parses server `stopAt` timestamp (`ISO_LOCAL_DATE_TIME` in Asia/Shanghai `+08:00`,
@@ -828,6 +1517,33 @@ pub(crate) struct ParsedAutoEvolveInstruction {
     pub(crate) origin_dispatch_id: Option<String>,
     pub(crate) scope: Option<String>,
     pub(crate) action: Option<String>,
+    pub(crate) max_concurrency: usize,
+    pub(crate) lane_mode: String,
+    pub(crate) lanes: Vec<String>,
+    pub(crate) active_lanes: Vec<String>,
+    pub(crate) has_concurrency_contract: bool,
+    pub(crate) needs_contract_normalization: bool,
+}
+
+fn parse_lane_csv_with_validity(raw_csv: &str) -> (Vec<String>, bool) {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut had_invalid = false;
+    for part in raw_csv.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match lane_spec_by_id(trimmed) {
+            Some(spec) => {
+                if seen.insert(spec.id) {
+                    out.push(spec.id.to_owned());
+                }
+            }
+            None => had_invalid = true,
+        }
+    }
+    (out, had_invalid)
 }
 
 pub(crate) fn parse_auto_evolve_instruction(
@@ -842,9 +1558,25 @@ pub(crate) fn parse_auto_evolve_instruction(
     let mut origin_dispatch_id: Option<String> = None;
     let mut scope: Option<String> = None;
     let mut action: Option<String> = None;
+    let mut saw_contract_header = false;
+    let mut saw_max_concurrency = false;
+    let mut raw_max_concurrency: Option<i32> = None;
+    let mut raw_concurrency_invalid = false;
+    let mut saw_lane_mode = false;
+    let mut raw_lane_mode: Option<String> = None;
+    let mut raw_lane_mode_invalid = false;
+    let mut saw_lanes = false;
+    let mut parsed_lanes: Vec<String> = Vec::new();
+    let mut saw_active_lanes = false;
+    let mut parsed_active_lanes: Vec<String> = Vec::new();
+    let mut had_invalid_lane = false;
+    let mut saw_lane_boundaries = false;
 
     for line in raw.lines() {
         let trimmed = line.trim();
+        if trimmed.contains(&format!("contract={CONTRACT_VERSION_V2_CONCURRENCY}")) {
+            saw_contract_header = true;
+        }
         if let Some(val) = trimmed.strip_prefix("runId=") {
             let clean = val.trim();
             if is_valid_run_id(clean) {
@@ -865,15 +1597,89 @@ pub(crate) fn parse_auto_evolve_instruction(
             if !clean.is_empty() {
                 action = Some(clean.to_owned());
             }
+        } else if let Some(val) = trimmed.strip_prefix("maxConcurrency=") {
+            saw_max_concurrency = true;
+            let clean = val.trim();
+            match clean.parse::<i32>() {
+                Ok(n) => raw_max_concurrency = Some(n),
+                Err(_) => {
+                    raw_max_concurrency = None;
+                    raw_concurrency_invalid = true;
+                }
+            }
+        } else if let Some(val) = trimmed.strip_prefix("laneMode=") {
+            saw_lane_mode = true;
+            let clean = val.trim().to_ascii_lowercase();
+            if clean != LANE_MODE_AUTO && clean != LANE_MODE_CUSTOM {
+                raw_lane_mode_invalid = true;
+            }
+            raw_lane_mode = Some(clean);
+        } else if let Some(val) = trimmed.strip_prefix("lanes=") {
+            saw_lanes = true;
+            let (lanes, invalid) = parse_lane_csv_with_validity(val);
+            parsed_lanes = lanes;
+            if invalid {
+                had_invalid_lane = true;
+            }
+        } else if let Some(val) = trimmed.strip_prefix("activeLanes=") {
+            saw_active_lanes = true;
+            let (lanes, invalid) = parse_lane_csv_with_validity(val);
+            parsed_active_lanes = lanes;
+            if invalid {
+                had_invalid_lane = true;
+            }
+        } else if trimmed.starts_with("laneBoundaries:") {
+            saw_lane_boundaries = true;
         }
     }
 
     let run_id = run_id.ok_or_else(|| "自进化中继指令缺少合法 runId".to_owned())?;
+    let has_concurrency_contract = saw_contract_header
+        || saw_max_concurrency
+        || saw_lane_mode
+        || saw_lanes
+        || saw_active_lanes;
+    let lane_mode = normalize_lane_mode(raw_lane_mode.as_deref());
+    let lanes_before_autofill_empty = parsed_lanes.is_empty();
+    let lanes = if !parsed_lanes.is_empty() {
+        parsed_lanes
+    } else if lane_mode == LANE_MODE_AUTO
+        && matches!(raw_max_concurrency, Some(1 | 2 | 4 | 6))
+    {
+        default_auto_lanes(raw_max_concurrency.unwrap_or(1) as usize)
+    } else {
+        Vec::new()
+    };
+    let active_lanes = if !parsed_active_lanes.is_empty() {
+        parsed_active_lanes
+    } else {
+        lanes.clone()
+    };
+    let max_concurrency = resolve_effective_concurrency(raw_max_concurrency, &lane_mode, &lanes);
+    let had_lanes_auto_filled = lanes_before_autofill_empty && !lanes.is_empty();
+    let raw_concurrency_changed = match raw_max_concurrency {
+        Some(v) => v <= 0 || (v as usize) != max_concurrency,
+        None => has_concurrency_contract,
+    };
+    let needs_contract_normalization = has_concurrency_contract
+        && (raw_concurrency_invalid
+            || raw_concurrency_changed
+            || raw_lane_mode_invalid
+            || had_invalid_lane
+            || had_lanes_auto_filled
+            || (!lanes.is_empty() && !saw_lane_boundaries));
+
     Ok(ParsedAutoEvolveInstruction {
         run_id,
         origin_dispatch_id,
         scope,
         action,
+        max_concurrency,
+        lane_mode,
+        lanes,
+        active_lanes,
+        has_concurrency_contract,
+        needs_contract_normalization,
     })
 }
 
@@ -886,9 +1692,11 @@ pub(crate) struct HeartbeatRequestPayload {
     pub(crate) stage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lane_states: Option<Vec<AutoEvolveLaneStatePatch>>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HeartbeatRunStatus {
     #[serde(default)]
@@ -899,6 +1707,14 @@ pub(crate) struct HeartbeatRunStatus {
     pub(crate) current_round: i32,
     #[serde(default)]
     pub(crate) stop_reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) max_concurrency: Option<i32>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) lane_mode: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) lanes: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) lane_states: Vec<AutoEvolveLaneState>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -1012,32 +1828,137 @@ pub(crate) fn request_heartbeat_gate(
     parse_heartbeat_api_response(&body)
 }
 
+const UNIFIED_STOP_DIRECTIVE: &str = "立即向全部激活泳道同步下发统一刹车指令，停止全部并行线程派单、取消待触发巡检并安全收口上报最终战报。";
+
+pub(crate) fn build_unified_stop_prompt(
+    run_id: &str,
+    origin_dispatch_id: Option<&str>,
+    active_lanes: &[String],
+    stop_reason: Option<&str>,
+    raw_instruction: Option<&str>,
+) -> (String, String) {
+    let lanes = sanitize_lanes(active_lanes.iter().map(String::as_str));
+    let short_id: String = run_id.chars().take(8).collect();
+    let subject = if !lanes.is_empty() {
+        format!("WAO 自进化全泳道统一急停（{short_id} · {} 泳道）", lanes.len())
+    } else {
+        format!("WAO 自进化一键急停（{short_id}）")
+    };
+    let raw_trimmed = raw_instruction.map(str::trim).unwrap_or("");
+    if !raw_trimmed.is_empty() {
+        let mut body = raw_trimmed.to_owned();
+        if !body.contains("brakeScope=ALL_LANES") {
+            body.push_str("\nbrakeScope=ALL_LANES");
+        }
+        if !body.contains("activeLaneCount=") {
+            body.push_str(&format!("\nactiveLaneCount={}", lanes.len()));
+        }
+        if !lanes.is_empty() {
+            let csv = lanes.join(",");
+            let expected_line = format!("activeLanes={csv}");
+            if !body.lines().any(|line| line.trim() == expected_line) {
+                body.push('\n');
+                body.push_str(&expected_line);
+            }
+            if !body.contains("brakeLanes:") {
+                body.push_str("\nbrakeLanes:\n");
+                body.push_str(&format_lane_boundaries(&lanes));
+            }
+        }
+        if !body.contains("unifiedDirective=") {
+            body.push_str("\nunifiedDirective=");
+            body.push_str(UNIFIED_STOP_DIRECTIVE);
+        }
+        return (subject, body);
+    }
+
+    let reason = stop_reason
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("MANUAL_STOP");
+    let mut lines = vec![
+        format!("[WAO Auto-Evolve v2 | KILL_SWITCH | contract={CONTRACT_VERSION_V2_CONCURRENCY}]"),
+        format!("runId={run_id}"),
+    ];
+    if let Some(origin) = origin_dispatch_id.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("originDispatchId={origin}"));
+    }
+    lines.push(format!("action={reason}"));
+    lines.push("brakeScope=ALL_LANES".to_owned());
+    lines.push(format!("activeLaneCount={}", lanes.len()));
+    if !lanes.is_empty() {
+        lines.push(format!("activeLanes={}", lanes.join(",")));
+        lines.push("brakeLanes:".to_owned());
+        lines.push(format_lane_boundaries(&lanes));
+    }
+    lines.push(format!("unifiedDirective={UNIFIED_STOP_DIRECTIVE}"));
+    (subject, lines.join("\n"))
+}
+
+pub(crate) fn build_auto_evolve_prompt_with_lanes(
+    claimed: &ClaimedDispatch,
+    parsed: &ParsedAutoEvolveInstruction,
+    tracked_lanes: &[String],
+    is_stop: bool,
+) -> (String, String) {
+    if is_stop {
+        let merged = merge_lanes(&parsed.active_lanes, tracked_lanes);
+        return build_unified_stop_prompt(
+            &parsed.run_id,
+            parsed.origin_dispatch_id.as_deref(),
+            &merged,
+            parsed.action.as_deref(),
+            claimed.instruction.as_deref(),
+        );
+    }
+    let raw_instruction = claimed.instruction.as_deref().unwrap_or("").trim();
+    let short_id: String = parsed.run_id.chars().take(8).collect();
+    let subject = if parsed.has_concurrency_contract && !parsed.lanes.is_empty() {
+        format!(
+            "WAO 自进化启动（{short_id} · {} 并发 / {} 泳道）",
+            parsed.max_concurrency,
+            parsed.lanes.len()
+        )
+    } else {
+        format!("WAO 自进化启动（{short_id}）")
+    };
+    let mut body = raw_instruction.to_owned();
+    if parsed.has_concurrency_contract && parsed.needs_contract_normalization {
+        body.push_str("\n[WAO Auto-Evolve Relay | Normalized Concurrency]");
+        body.push_str(&format!("\ncontract={CONTRACT_VERSION_V2_CONCURRENCY}"));
+        body.push_str(&format!("\neffectiveMaxConcurrency={}", parsed.max_concurrency));
+        body.push_str(&format!("\neffectiveLaneMode={}", parsed.lane_mode));
+        if !parsed.lanes.is_empty() {
+            body.push_str(&format!("\neffectiveLanes={}", parsed.lanes.join(",")));
+            body.push_str("\nlaneBoundaries:\n");
+            body.push_str(&format_lane_boundaries(&parsed.lanes));
+        }
+        body.push_str(
+            "\nguardrails=仅限个人 WAO | 严禁同批次两条线程触碰同一目录或同一文件",
+        );
+    }
+    let dispatch_id = claimed.dispatch.id.trim();
+    if !dispatch_id.is_empty() && !body.contains("dispatchId=") {
+        body.push('\n');
+        body.push_str(&orca_relay::format_dispatch_receipt_line(dispatch_id));
+    }
+    (subject, body)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn build_auto_evolve_prompt(
     claimed: &ClaimedDispatch,
     parsed: &ParsedAutoEvolveInstruction,
     is_stop: bool,
 ) -> (String, String) {
-    let raw_instruction = claimed.instruction.as_deref().unwrap_or("").trim();
-    let subject = if is_stop {
-        format!("WAO 自进化一键急停（{}）", &parsed.run_id[..parsed.run_id.len().min(8)])
-    } else {
-        format!("WAO 自进化启动（{}）", &parsed.run_id[..parsed.run_id.len().min(8)])
-    };
-    let mut body = raw_instruction.to_owned();
-    if !is_stop {
-        let dispatch_id = claimed.dispatch.id.trim();
-        if !dispatch_id.is_empty() && !body.contains("dispatchId=") {
-            body.push('\n');
-            body.push_str(&orca_relay::format_dispatch_receipt_line(dispatch_id));
-        }
-    }
-    (subject, body)
+    build_auto_evolve_prompt_with_lanes(claimed, parsed, &[], is_stop)
 }
 
-pub(crate) fn execute_auto_evolve_dispatch_with_deps<FH, FD>(
+fn execute_auto_evolve_dispatch_internal<FH, FD>(
     state: &Arc<Mutex<AutoEvolveRelayState>>,
     device_id: &str,
     claimed: &ClaimedDispatch,
+    home_dir: Option<PathBuf>,
     mut heartbeat_fn: FH,
     mut deliver_fn: FD,
 ) -> CompleteDispatchPayload
@@ -1064,16 +1985,27 @@ where
         }
     };
 
-    if is_stop {
-        let cleared_pending = match state.lock() {
-            Ok(mut guard) => guard.brake_run(&parsed.run_id),
-            Err(poisoned) => poisoned.into_inner().brake_run(&parsed.run_id),
+    let (merged_stop_lanes, unified_brake_already_sent) = if is_stop {
+        let mut guard = match state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
         };
-        eprintln!(
-            "[auto-evolve-relay] dispatch={} kind=auto_evolve_stop runId={} action=kill_switch_local_clear clearedPending={cleared_pending}",
-            claimed.dispatch.id, parsed.run_id
+        let cleared_pending = guard.brake_run(&parsed.run_id);
+        let merged = merge_lanes(
+            &parsed.active_lanes,
+            &guard.active_lanes_for_run(&parsed.run_id),
         );
-    }
+        let already_sent = guard.is_unified_brake_sent(&parsed.run_id);
+        eprintln!(
+            "[auto-evolve-relay] dispatch={} kind=auto_evolve_stop runId={} action=kill_switch_local_clear clearedPending={cleared_pending} laneCount={} alreadyBraked={already_sent}",
+            claimed.dispatch.id,
+            parsed.run_id,
+            merged.len()
+        );
+        (merged, already_sent)
+    } else {
+        (Vec::new(), false)
+    };
 
     if let Err(wl_err) =
         validate_personal_wao_bot(&claimed.dispatch.bot_id, &claimed.dispatch.bot_name)
@@ -1096,7 +2028,8 @@ where
     }
 
     if is_stop {
-        let (subject, prompt) = build_auto_evolve_prompt(claimed, &parsed, true);
+        let (subject, prompt) =
+            build_auto_evolve_prompt_with_lanes(claimed, &parsed, &merged_stop_lanes, true);
         let req = DeliverRequest {
             bot_id: claimed.dispatch.bot_id.clone(),
             bot_name: claimed.dispatch.bot_name.clone(),
@@ -1109,12 +2042,44 @@ where
             prompt,
             retry_request_id: None,
         };
-        let deliver_res = deliver_fn(&req);
+        let deliver_res = if unified_brake_already_sent {
+            eprintln!(
+                "[auto-evolve-relay] dispatch={} runId={} action=kill_switch_dedupe_skip",
+                claimed.dispatch.id, parsed.run_id
+            );
+            Ok(serde_json::json!({ "ok": true, "deduped": true }))
+        } else {
+            let res = deliver_fn(&req);
+            if res.is_ok() {
+                match state.lock() {
+                    Ok(mut guard) => guard.mark_unified_brake_sent(&parsed.run_id, true),
+                    Err(poisoned) => poisoned
+                        .into_inner()
+                        .mark_unified_brake_sent(&parsed.run_id, true),
+                }
+            }
+            res
+        };
         // 急停后顺带上报心跳，协助服务端从 STOPPING 收敛至 STOPPED；网络失败仅记日志不阻断。
+        let lane_note = if merged_stop_lanes.is_empty() {
+            "全泳道".to_owned()
+        } else {
+            format!(
+                "全部 {} 条激活泳道（{}）",
+                merged_stop_lanes.len(),
+                merged_stop_lanes.join(",")
+            )
+        };
+        let hb_summary = if unified_brake_already_sent {
+            format!("桌面中继已先行下发{lane_note}统一刹车指令，本次急停派单已完成去重收敛")
+        } else {
+            format!("桌面中继已清理本地挂起态并向协调 Bot 下发{lane_note}统一刹车指令")
+        };
         let hb_payload = HeartbeatRequestPayload {
             current_round: None,
             stage: Some("KILL_SWITCH_RELAYED".to_owned()),
-            summary: Some("桌面中继已清理本地挂起态并向协调 Bot 转发急停指令".to_owned()),
+            summary: Some(hb_summary),
+            lane_states: None,
         };
         if let Err(err) = heartbeat_fn(&parsed.run_id, &hb_payload) {
             eprintln!(
@@ -1151,6 +2116,7 @@ where
         current_round: None,
         stage: Some("RELAY_GATE".to_owned()),
         summary: Some("桌面中继派发前心跳闸门核验".to_owned()),
+        lane_states: None,
     };
     let gate_resp = match heartbeat_fn(&parsed.run_id, &gate_payload) {
         Ok(resp) => resp,
@@ -1192,6 +2158,56 @@ where
         }
     };
 
+    let mut effective_parsed = parsed.clone();
+    if effective_parsed.lanes.is_empty() {
+        if let Some(run_status) = gate_resp.run.as_ref() {
+            let from_run = merge_lanes(
+                &run_status.lanes,
+                &run_status
+                    .lane_states
+                    .iter()
+                    .map(|ls| ls.lane.clone())
+                    .collect::<Vec<_>>(),
+            );
+            if !from_run.is_empty() {
+                let raw_mode = run_status
+                    .lane_mode
+                    .as_deref()
+                    .or(Some(effective_parsed.lane_mode.as_str()));
+                effective_parsed.lane_mode = normalize_lane_mode(raw_mode);
+                effective_parsed.lanes = from_run.clone();
+                effective_parsed.active_lanes = from_run;
+                effective_parsed.max_concurrency = resolve_effective_concurrency(
+                    run_status
+                        .max_concurrency
+                        .or(Some(effective_parsed.max_concurrency as i32)),
+                    &effective_parsed.lane_mode,
+                    &effective_parsed.lanes,
+                );
+                effective_parsed.has_concurrency_contract = true;
+                effective_parsed.needs_contract_normalization = true;
+            }
+        }
+    }
+    let lane_states_slice = gate_resp
+        .run
+        .as_ref()
+        .map(|r| r.lane_states.as_slice())
+        .unwrap_or(&[]);
+    let active_lane_count = count_active_lanes(&effective_parsed.lanes, lane_states_slice);
+    let mode = if claimed.dispatch.mode.trim().is_empty() {
+        "home".to_owned()
+    } else {
+        claimed.dispatch.mode.clone()
+    };
+    let target = TrackedBotTarget {
+        bot_id: claimed.dispatch.bot_id.clone(),
+        bot_name: claimed.dispatch.bot_name.clone(),
+        mode: mode.clone(),
+        origin_dispatch_id: Some(claimed.dispatch.id.clone()),
+        home_dir,
+    };
+
     // 幂等去重：避免重连/重复拉单导致同轮次双派
     let first_dispatch = match state.lock() {
         Ok(mut guard) => {
@@ -1207,6 +2223,14 @@ where
                 false
             } else {
                 guard.record_pending_run(&parsed.run_id);
+                guard.record_dispatched_run_context(
+                    &parsed.run_id,
+                    effective_parsed.max_concurrency,
+                    &effective_parsed.lane_mode,
+                    &effective_parsed.lanes,
+                    active_lane_count,
+                    target,
+                );
                 true
             }
         }
@@ -1224,6 +2248,14 @@ where
                 false
             } else {
                 guard.record_pending_run(&parsed.run_id);
+                guard.record_dispatched_run_context(
+                    &parsed.run_id,
+                    effective_parsed.max_concurrency,
+                    &effective_parsed.lane_mode,
+                    &effective_parsed.lanes,
+                    active_lane_count,
+                    target,
+                );
                 true
             }
         }
@@ -1236,28 +2268,61 @@ where
         return CompleteDispatchPayload::delivered(device_id, lease_token, None);
     }
 
-    let (subject, prompt) = build_auto_evolve_prompt(claimed, &parsed, false);
+    let (subject, prompt) =
+        build_auto_evolve_prompt_with_lanes(claimed, &effective_parsed, &[], false);
     let req = DeliverRequest {
         bot_id: claimed.dispatch.bot_id.clone(),
         bot_name: claimed.dispatch.bot_name.clone(),
-        mode: if claimed.dispatch.mode.trim().is_empty() {
-            "home".to_owned()
-        } else {
-            claimed.dispatch.mode.clone()
-        },
+        mode,
         subject,
         prompt,
         retry_request_id: None,
     };
     let deliver_res = deliver_fn(&req);
-    let _ = match state.lock() {
-        Ok(mut guard) => guard.clear_pending_run(&parsed.run_id),
-        Err(poisoned) => poisoned.into_inner().clear_pending_run(&parsed.run_id),
-    };
+    match state.lock() {
+        Ok(mut guard) => {
+            guard.clear_pending_run(&parsed.run_id);
+            if deliver_res.is_err() && current_round == 0 {
+                if let Some(record) = guard.tracked_runs.get_mut(&parsed.run_id) {
+                    record.active_lane_count = 0;
+                }
+            }
+        }
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            guard.clear_pending_run(&parsed.run_id);
+            if deliver_res.is_err() && current_round == 0 {
+                if let Some(record) = guard.tracked_runs.get_mut(&parsed.run_id) {
+                    record.active_lane_count = 0;
+                }
+            }
+        }
+    }
     match &deliver_res {
         Ok(resp) => build_handoff_complete_payload(device_id, lease_token, Ok(resp)),
         Err(err) => build_handoff_complete_payload(device_id, lease_token, Err(err)),
     }
+}
+
+pub(crate) fn execute_auto_evolve_dispatch_with_deps<FH, FD>(
+    state: &Arc<Mutex<AutoEvolveRelayState>>,
+    device_id: &str,
+    claimed: &ClaimedDispatch,
+    heartbeat_fn: FH,
+    deliver_fn: FD,
+) -> CompleteDispatchPayload
+where
+    FH: FnMut(&str, &HeartbeatRequestPayload) -> std::result::Result<HeartbeatGateResponse, String>,
+    FD: FnMut(&DeliverRequest) -> std::result::Result<Value, String>,
+{
+    execute_auto_evolve_dispatch_internal(
+        state,
+        device_id,
+        claimed,
+        None,
+        heartbeat_fn,
+        deliver_fn,
+    )
 }
 
 pub(crate) fn execute_auto_evolve_dispatch(
@@ -1268,10 +2333,11 @@ pub(crate) fn execute_auto_evolve_dispatch(
     claimed: &ClaimedDispatch,
 ) -> CompleteDispatchPayload {
     let exe_opt = orca_bridge::resolve_orca_executable(home);
-    execute_auto_evolve_dispatch_with_deps(
+    execute_auto_evolve_dispatch_internal(
         state,
         device_id,
         claimed,
+        Some(home.to_path_buf()),
         |run_id, payload| request_heartbeat_gate(client, HOST, run_id, payload, None),
         |req| {
             let Some(exe) = exe_opt.as_deref() else {
@@ -1405,6 +2471,7 @@ mod tests {
                 status: "RUNNING".to_owned(),
                 current_round: 2,
                 stop_reason: None,
+                ..Default::default()
             }),
         };
         assert_eq!(
@@ -1420,6 +2487,7 @@ mod tests {
                 status: "STOPPED".to_owned(),
                 current_round: 2,
                 stop_reason: Some("QUOTA_FLOOR_REACHED".to_owned()),
+                ..Default::default()
             }),
         };
         assert_eq!(
@@ -1439,6 +2507,7 @@ mod tests {
                     status: terminal.to_owned(),
                     current_round: 1,
                     stop_reason: None,
+                    ..Default::default()
                 }),
             };
             assert!(matches!(
@@ -1583,6 +2652,7 @@ mod tests {
                         status: "STOPPED".to_owned(),
                         current_round: 1,
                         stop_reason: Some("MANUAL_STOP".to_owned()),
+                        ..Default::default()
                     }),
                 })
             },
@@ -1721,6 +2791,7 @@ mod tests {
             max_rounds: 4,
             stop_at: Some("2026-12-30T23:30:00".to_owned()),
             stop_reason: None,
+            ..Default::default()
         };
         assert!(state.sync_from_current_run(Some(&run)));
         let snap = state.snapshot();
@@ -1767,6 +2838,7 @@ mod tests {
                 max_rounds: 5,
                 stop_at: Some("2026-12-30T23:30:00".to_owned()),
                 stop_reason: None,
+                ..Default::default()
             }));
         assert_eq!(
             stop_url("https://wao.wayuwa.cn/api", "run-stop-ok"),
@@ -1782,6 +2854,7 @@ mod tests {
                 max_rounds: 5,
                 stop_at: Some("2026-12-30T23:30:00".to_owned()),
                 stop_reason: Some("MANUAL_STOP".to_owned()),
+                ..Default::default()
             })
         });
         assert_eq!(called_id, "run-stop-ok");
@@ -1809,6 +2882,7 @@ mod tests {
                 max_rounds: 3,
                 stop_at: None,
                 stop_reason: None,
+                ..Default::default()
             }));
         let err_outcome = trigger_emergency_stop_with_deps(&state, true, |_| {
             Err("connection timed out".to_owned())
@@ -1837,6 +2911,7 @@ mod tests {
                 max_rounds: 3,
                 stop_at: None,
                 stop_reason: None,
+                ..Default::default()
             }));
         let mut called_offline = false;
         let off_outcome = trigger_emergency_stop_with_deps(&state, false, |_| {
@@ -1919,5 +2994,744 @@ mod tests {
         let recovered = parser.push_line("\n").expect("valid frame after drop");
         assert_eq!(recovered.event, SSE_EVENT_AUTO_EVOLVE_UPDATED);
         assert!(recovered.data.contains("run-recover"));
+    }
+
+    #[test]
+    fn parses_v2_concurrency_tiers_lanes_defaults_and_clamps_invalid_values() {
+        // 1. auto 模式下 1 / 2 / 4 / 6 档位严格对齐服务端正交泳道顺序
+        let cases: &[(i32, &[&str])] = &[
+            (1, &[LANE_WEB_UX]),
+            (2, &[LANE_WEB_UX, LANE_IOS_NATIVE]),
+            (
+                4,
+                &[LANE_WEB_UX, LANE_PERF_STABILITY, LANE_IOS_NATIVE, LANE_MAC_DESKTOP],
+            ),
+            (
+                6,
+                &[
+                    LANE_WEB_UX,
+                    LANE_PERF_STABILITY,
+                    LANE_IOS_NATIVE,
+                    LANE_MAC_DESKTOP,
+                    LANE_SERVER_SYNC,
+                    LANE_KNOWLEDGE_TOOLS,
+                ],
+            ),
+        ];
+        for &(tier, expected) in cases {
+            let inst = format!(
+                "[WAO Auto-Evolve v2 | START | contract=auto-evolve-v2-concurrency]\nrunId=run-auto-{tier}\nmaxConcurrency={tier}\nlaneMode=auto"
+            );
+            let parsed = parse_auto_evolve_instruction(Some(&inst)).expect("valid auto instruction");
+            assert_eq!(parsed.max_concurrency, tier as usize);
+            assert_eq!(parsed.lane_mode, LANE_MODE_AUTO);
+            assert_eq!(
+                parsed.lanes,
+                expected.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()
+            );
+            assert!(parsed.has_concurrency_contract);
+            assert!(parsed.needs_contract_normalization);
+        }
+
+        // 2. 规范 6 条泳道的 exclusivePaths 精确对齐 AutoEvolveService.java
+        assert_eq!(CANONICAL_LANE_SPECS.len(), 6);
+        assert_eq!(
+            lane_spec_by_id(LANE_WEB_UX).unwrap().exclusive_paths,
+            &[
+                "wao-web/src/components/",
+                "wao-web/src/views/（排除知识库/小记/待办）"
+            ]
+        );
+        assert_eq!(
+            lane_spec_by_id(LANE_PERF_STABILITY).unwrap().exclusive_paths,
+            &[
+                "wao-web/src/composables/",
+                "wao-web/src/utils/",
+                "wao-web/src/__tests__/perf*"
+            ]
+        );
+        assert_eq!(
+            lane_spec_by_id(LANE_IOS_NATIVE).unwrap().exclusive_paths,
+            &["wao-ios/"]
+        );
+        assert_eq!(
+            lane_spec_by_id(LANE_MAC_DESKTOP).unwrap().exclusive_paths,
+            &["wao-client/"]
+        );
+        assert_eq!(
+            lane_spec_by_id(LANE_SERVER_SYNC).unwrap().exclusive_paths,
+            &["wao-server/", "docs/api.md"]
+        );
+        assert_eq!(
+            lane_spec_by_id(LANE_KNOWLEDGE_TOOLS).unwrap().exclusive_paths,
+            &[
+                "wao-web/src/views/Knowledge*",
+                "wao-web/src/views/Notes*",
+                "wao-web/src/views/Todo*",
+                "wao-web/src/components/knowledge/",
+                "wao-web/src/components/notes/",
+                "wao-web/src/components/todo/"
+            ]
+        );
+
+        // 3. custom 模式去重保序 + 服务端收敛值（3 条泳道配 3）透传 + 超量夹紧（6 夹紧为 2）+ 未知泳道过滤
+        let custom_exact = "[WAO Auto-Evolve v2 | START | contract=auto-evolve-v2-concurrency]\n\
+runId=run-custom-3\n\
+maxConcurrency=3\n\
+laneMode=custom\n\
+lanes=server_sync,ios_native,mac_desktop\n\
+laneBoundaries:\n\
+  - server_sync (服务端与同步): wao-server/ | docs/api.md\n\
+  - ios_native (iOS 原生端): wao-ios/\n\
+  - mac_desktop (Mac 桌面端): wao-client/";
+        let parsed_exact = parse_auto_evolve_instruction(Some(custom_exact)).unwrap();
+        assert_eq!(parsed_exact.max_concurrency, 3);
+        assert_eq!(parsed_exact.lane_mode, LANE_MODE_CUSTOM);
+        assert_eq!(
+            parsed_exact.lanes,
+            vec!["server_sync", "ios_native", "mac_desktop"]
+        );
+        assert!(!parsed_exact.needs_contract_normalization);
+
+        let claimed_exact = make_ae_dispatch(
+            DISPATCH_KIND_AUTO_EVOLVE,
+            "bot_wage_01",
+            "娃哥",
+            Some(custom_exact),
+        );
+        let (subj_exact, prompt_exact) = build_auto_evolve_prompt(&claimed_exact, &parsed_exact, false);
+        assert!(subj_exact.contains("3 并发 / 3 泳道"));
+        assert!(!prompt_exact.contains("Normalized Concurrency"));
+        assert!(prompt_exact.contains("wao-server/ | docs/api.md"));
+
+        let custom_clamped = "[WAO Auto-Evolve v2 | START | contract=auto-evolve-v2-concurrency]\n\
+runId=run-custom-clamp\n\
+maxConcurrency=6\n\
+laneMode=custom\n\
+lanes=server_sync,unknown_lane,web_ux,server_sync";
+        let parsed_clamped = parse_auto_evolve_instruction(Some(custom_clamped)).unwrap();
+        assert_eq!(parsed_clamped.max_concurrency, 2);
+        assert_eq!(parsed_clamped.lanes, vec!["server_sync", "web_ux"]);
+        assert!(parsed_clamped.needs_contract_normalization);
+        let claimed_clamped = make_ae_dispatch(
+            DISPATCH_KIND_AUTO_EVOLVE,
+            "bot_wage_01",
+            "娃哥",
+            Some(custom_clamped),
+        );
+        let (_, prompt_clamped) = build_auto_evolve_prompt(&claimed_clamped, &parsed_clamped, false);
+        assert!(prompt_clamped.contains("[WAO Auto-Evolve Relay | Normalized Concurrency]"));
+        assert!(prompt_clamped.contains("effectiveMaxConcurrency=2"));
+        assert!(prompt_clamped.contains("effectiveLanes=server_sync,web_ux"));
+        assert!(prompt_clamped.contains("laneBoundaries:"));
+        assert!(prompt_clamped.contains("wao-web/src/components/"));
+
+        // 4. 非法 maxConcurrency（0 / -1 / 3 / 5 / 8 / 99 / abc）安全回退为 1；非法 laneMode 回退为 auto
+        for bad in ["0", "-1", "3", "5", "8", "99", "abc"] {
+            let inst = format!(
+                "[WAO Auto-Evolve v2 | START | contract=auto-evolve-v2-concurrency]\nrunId=run-bad-c\nmaxConcurrency={bad}\nlaneMode=bogus"
+            );
+            let parsed = parse_auto_evolve_instruction(Some(&inst)).unwrap();
+            assert_eq!(parsed.max_concurrency, 1, "bad={bad} should clamp to 1");
+            assert_eq!(parsed.lane_mode, LANE_MODE_AUTO);
+            assert!(parsed.needs_contract_normalization);
+        }
+        assert_eq!(normalize_max_concurrency(None), 1);
+        assert_eq!(normalize_max_concurrency(Some(3)), 1);
+        assert_eq!(normalize_max_concurrency(Some(5)), 1);
+        assert_eq!(normalize_max_concurrency(Some(4)), 4);
+        assert_eq!(normalize_lane_mode(None), "auto");
+        assert_eq!(normalize_lane_mode(Some("manual")), "auto");
+        assert_eq!(normalize_lane_mode(Some(" CUSTOM ")), "custom");
+
+        // 5. 向后兼容旧版 v1 单线指令：不注入 v2 归一化块
+        let v1_inst = "[WAO Auto-Evolve v1 | START]\nrunId=run-legacy-v1\nscope=all";
+        let parsed_v1 = parse_auto_evolve_instruction(Some(v1_inst)).unwrap();
+        assert_eq!(parsed_v1.max_concurrency, 1);
+        assert_eq!(parsed_v1.lane_mode, LANE_MODE_AUTO);
+        assert!(parsed_v1.lanes.is_empty());
+        assert!(!parsed_v1.has_concurrency_contract);
+        assert!(!parsed_v1.needs_contract_normalization);
+        let claimed_v1 =
+            make_ae_dispatch(DISPATCH_KIND_AUTO_EVOLVE, "bot_wage_01", "娃哥", Some(v1_inst));
+        let (subj_v1, prompt_v1) = build_auto_evolve_prompt(&claimed_v1, &parsed_v1, false);
+        assert_eq!(subj_v1, "WAO 自进化启动（run-lega）");
+        assert!(!prompt_v1.contains("Normalized Concurrency"));
+        assert!(prompt_v1.contains("dispatchId=ae_dispatch_001"));
+
+        // 6. current / heartbeat API 响应兼容 v2 字段与缺省/null 旧载荷
+        let v2_current = parse_current_api_response(&json!({
+            "code": 0,
+            "data": {
+                "active": {
+                    "id": "run-v2-api",
+                    "status": "RUNNING",
+                    "currentRound": 1,
+                    "maxRounds": 5,
+                    "maxConcurrency": 4,
+                    "laneMode": "custom",
+                    "lanes": ["web_ux", "ios_native"],
+                    "laneStates": [{
+                        "lane": "web_ux",
+                        "label": "Web 体验与减噪",
+                        "exclusivePaths": ["wao-web/src/components/"],
+                        "status": "RUNNING",
+                        "currentTask": "优化输入框",
+                        "mergedPrCount": 1,
+                        "updatedAt": "2026-12-31T16:30:00"
+                    }]
+                }
+            }
+        }))
+        .unwrap()
+        .expect("active run");
+        assert_eq!(v2_current.max_concurrency, Some(4));
+        assert_eq!(v2_current.lane_mode.as_deref(), Some("custom"));
+        assert_eq!(v2_current.lanes, vec!["web_ux", "ios_native"]);
+        assert_eq!(v2_current.lane_states.len(), 1);
+        assert_eq!(v2_current.lane_states[0].merged_pr_count, 1);
+
+        let legacy_current = parse_current_api_response(&json!({
+            "code": 0,
+            "data": {
+                "active": {
+                    "id": "run-v1-api",
+                    "status": "RUNNING",
+                    "currentRound": 1,
+                    "maxRounds": 3,
+                    "maxConcurrency": null,
+                    "laneMode": null,
+                    "lanes": null,
+                    "laneStates": null
+                }
+            }
+        }))
+        .unwrap()
+        .expect("legacy active run");
+        assert_eq!(legacy_current.max_concurrency, None);
+        assert_eq!(legacy_current.lane_mode, None);
+        assert!(legacy_current.lanes.is_empty());
+        assert!(legacy_current.lane_states.is_empty());
+
+        let legacy_hb = parse_heartbeat_api_response(&json!({
+            "code": 0,
+            "data": {
+                "shouldContinue": true,
+                "run": {
+                    "id": "run-v1-api",
+                    "status": "RUNNING",
+                    "currentRound": 1,
+                    "lanes": null,
+                    "laneStates": null
+                }
+            }
+        }))
+        .unwrap();
+        assert!(legacy_hb.should_continue);
+        assert!(legacy_hb.run.unwrap().lanes.is_empty());
+    }
+
+    #[test]
+    fn tracks_active_lane_count_locally_without_polling_and_caps_memory() {
+        let mut state = AutoEvolveRelayState::default();
+        assert_eq!(state.active_lane_count(), 0);
+
+        // 1. sync_from_current_run 根据 laneStates 非终态泳道计数（COMPLETED 不计入）
+        let run = AutoEvolveCurrentRun {
+            id: "run-lanes-1".to_owned(),
+            status: "RUNNING".to_owned(),
+            current_round: 1,
+            max_rounds: 5,
+            max_concurrency: Some(3),
+            lane_mode: Some("custom".to_owned()),
+            lanes: vec![
+                "server_sync".to_owned(),
+                "ios_native".to_owned(),
+                "mac_desktop".to_owned(),
+            ],
+            lane_states: vec![
+                AutoEvolveLaneState {
+                    lane: "server_sync".to_owned(),
+                    status: "COMPLETED".to_owned(),
+                    ..Default::default()
+                },
+                AutoEvolveLaneState {
+                    lane: "ios_native".to_owned(),
+                    status: "RUNNING".to_owned(),
+                    ..Default::default()
+                },
+                AutoEvolveLaneState {
+                    lane: "mac_desktop".to_owned(),
+                    status: "QUEUED".to_owned(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(state.sync_from_current_run(Some(&run)));
+        assert_eq!(state.active_lane_count(), 2);
+
+        // 仅变更激活泳道数时，不触发无谓托盘重建（changed == false），仍准确更新本地计数
+        let mut run_updated = run.clone();
+        run_updated.lane_states[1].status = "COMPLETED".to_owned();
+        assert!(!state.sync_from_current_run(Some(&run_updated)));
+        assert_eq!(state.active_lane_count(), 1);
+
+        // 2. brake_run 立即将 active_lane_count 归零，但保留 lanes 列表供统一急停下发
+        state.brake_run("run-lanes-1");
+        assert_eq!(state.active_lane_count(), 0);
+        assert_eq!(
+            state.active_lanes_for_run("run-lanes-1"),
+            vec!["server_sync", "ios_native", "mac_desktop"]
+        );
+
+        // 3. 空闲/停止态归零
+        assert!(state.sync_from_current_run(None));
+        assert_eq!(state.active_lane_count(), 0);
+
+        // 4. tracked_runs 严格按 MAX_TRACKED_RUNS 有界 FIFO 淘汰
+        for i in 0..(MAX_TRACKED_RUNS + 20) {
+            let id = format!("run-track-cap-{i}");
+            state.record_dispatched_run_context(
+                &id,
+                2,
+                "auto",
+                &[LANE_WEB_UX.to_owned(), LANE_IOS_NATIVE.to_owned()],
+                2,
+                TrackedBotTarget {
+                    bot_id: "bot_wage_01".to_owned(),
+                    bot_name: "娃哥".to_owned(),
+                    mode: "home".to_owned(),
+                    origin_dispatch_id: None,
+                    home_dir: None,
+                },
+            );
+        }
+        assert_eq!(state.tracked_run_count(), MAX_TRACKED_RUNS);
+        assert!(state.active_lanes_for_run("run-track-cap-0").is_empty());
+        assert_eq!(
+            state.active_lanes_for_run(&format!("run-track-cap-{}", MAX_TRACKED_RUNS + 19)),
+            vec![LANE_WEB_UX, LANE_IOS_NATIVE]
+        );
+    }
+
+    #[test]
+    fn unified_all_lane_stop_prompt_and_sse_stopping_stopped_brake() {
+        // 1. 显式携带 activeLanes 的 auto_evolve_stop 派单生成全泳道统一刹车指令
+        let state = Arc::new(Mutex::new(AutoEvolveRelayState::default()));
+        let stop_inst = "[WAO Auto-Evolve v2 | KILL_SWITCH]\n\
+runId=run-stop-lanes-1\n\
+originDispatchId=ae_start_001\n\
+activeLanes=server_sync,ios_native,mac_desktop\n\
+action=MANUAL_STOP";
+        let stop_claimed = make_ae_dispatch(
+            DISPATCH_KIND_AUTO_EVOLVE_STOP,
+            "bot_wao_coord",
+            "个人 WAO 协调 Bot",
+            Some(stop_inst),
+        );
+        let mut delivered_prompts = Vec::new();
+        let mut hb_summaries = Vec::new();
+        let res = execute_auto_evolve_dispatch_with_deps(
+            &state,
+            "mac_dev_1",
+            &stop_claimed,
+            |_, payload| {
+                if let Some(s) = payload.summary.clone() {
+                    hb_summaries.push(s);
+                }
+                Ok(HeartbeatGateResponse {
+                    should_continue: false,
+                    stop_reason: Some("MANUAL_STOP".to_owned()),
+                    run: Some(HeartbeatRunStatus {
+                        id: "run-stop-lanes-1".to_owned(),
+                        status: "STOPPED".to_owned(),
+                        ..Default::default()
+                    }),
+                })
+            },
+            |req| {
+                delivered_prompts.push((req.subject.clone(), req.prompt.clone()));
+                Ok(json!({ "ok": true, "chatId": "chat_stop_lanes_1" }))
+            },
+        );
+        assert!(res.succeeded);
+        assert_eq!(delivered_prompts.len(), 1);
+        let (subj, body) = &delivered_prompts[0];
+        assert!(subj.contains("全泳道统一急停"));
+        assert!(subj.contains("3 泳道"));
+        assert!(body.contains("KILL_SWITCH"));
+        assert!(body.contains("brakeScope=ALL_LANES"));
+        assert!(body.contains("activeLaneCount=3"));
+        assert!(body.contains("activeLanes=server_sync,ios_native,mac_desktop"));
+        assert!(body.contains("wao-server/ | docs/api.md"));
+        assert!(body.contains("wao-ios/"));
+        assert!(body.contains("wao-client/"));
+        assert!(body.contains("unifiedDirective="));
+        assert!(hb_summaries
+            .iter()
+            .any(|s| s.contains("全部 3 条激活泳道（server_sync,ios_native,mac_desktop）")));
+
+        // 2. 先启动多泳道会话，随后 SSE 收到 STOPPING -> 立即下发统一刹车；
+        //    后续 STOPPED 与 auto_evolve_stop 不重复轰炸 Bot，但仍完成心跳收敛。
+        let start_inst = "[WAO Auto-Evolve v2 | START | contract=auto-evolve-v2-concurrency]\n\
+runId=run-sse-brake-2\n\
+maxConcurrency=4\n\
+laneMode=auto\n\
+lanes=web_ux,perf_stability,ios_native,mac_desktop\n\
+laneBoundaries:\n\
+  - web_ux (Web 体验与减噪): wao-web/src/components/";
+        let start_claimed = make_ae_dispatch(
+            DISPATCH_KIND_AUTO_EVOLVE,
+            "bot_wage_01",
+            "娃哥",
+            Some(start_inst),
+        );
+        let start_res = execute_auto_evolve_dispatch_with_deps(
+            &state,
+            "mac_dev_1",
+            &start_claimed,
+            |_, _| {
+                Ok(HeartbeatGateResponse {
+                    should_continue: true,
+                    stop_reason: None,
+                    run: Some(HeartbeatRunStatus {
+                        id: "run-sse-brake-2".to_owned(),
+                        status: "RUNNING".to_owned(),
+                        current_round: 1,
+                        max_concurrency: Some(4),
+                        lane_mode: Some("auto".to_owned()),
+                        lanes: vec![
+                            "web_ux".to_owned(),
+                            "perf_stability".to_owned(),
+                            "ios_native".to_owned(),
+                            "mac_desktop".to_owned(),
+                        ],
+                        ..Default::default()
+                    }),
+                })
+            },
+            |_| Ok(json!({ "ok": true, "chatId": "chat_start_2" })),
+        );
+        assert!(start_res.succeeded);
+        assert_eq!(
+            SharedAutoEvolveState(Arc::clone(&state)).active_lane_count(),
+            4
+        );
+
+        let wakeup = RelayWakeup::default();
+        let mut sse_brakes = Vec::new();
+        let stopping_frame = SseFrame {
+            event: SSE_EVENT_AUTO_EVOLVE_UPDATED.to_owned(),
+            data: r#"{"runId":"run-sse-brake-2","status":"STOPPING","stopReason":"MANUAL_STOP","currentRound":1}"#.to_owned(),
+        };
+        assert!(handle_sse_frame_with_brake_deliver(
+            &stopping_frame,
+            &state,
+            &wakeup,
+            |req| {
+                sse_brakes.push((req.subject.clone(), req.prompt.clone()));
+                Ok(json!({ "ok": true }))
+            }
+        ));
+        assert_eq!(sse_brakes.len(), 1);
+        assert!(sse_brakes[0].0.contains("4 泳道"));
+        assert!(sse_brakes[0].1.contains("brakeScope=ALL_LANES"));
+        assert!(sse_brakes[0]
+            .1
+            .contains("activeLanes=web_ux,perf_stability,ios_native,mac_desktop"));
+        assert_eq!(state.lock().unwrap().active_lane_count(), 0);
+
+        // 紧随其后的 STOPPED SSE 帧不再重复投递
+        let stopped_frame = SseFrame {
+            event: SSE_EVENT_AUTO_EVOLVE_UPDATED.to_owned(),
+            data: r#"{"runId":"run-sse-brake-2","status":"STOPPED","stopReason":"MANUAL_STOP","currentRound":1}"#.to_owned(),
+        };
+        assert!(handle_sse_frame_with_brake_deliver(
+            &stopped_frame,
+            &state,
+            &wakeup,
+            |req| {
+                sse_brakes.push((req.subject.clone(), req.prompt.clone()));
+                Ok(json!({ "ok": true }))
+            }
+        ));
+        assert_eq!(sse_brakes.len(), 1);
+
+        // 紧随其后的 auto_evolve_stop（即使省略 activeLanes=）去重跳过重复 deliver，但上报心跳收敛
+        let followup_stop = make_ae_dispatch(
+            DISPATCH_KIND_AUTO_EVOLVE_STOP,
+            "bot_wage_01",
+            "娃哥",
+            Some("[WAO Auto-Evolve v2 | KILL_SWITCH]\nrunId=run-sse-brake-2\naction=MANUAL_STOP"),
+        );
+        let mut followup_deliver = 0usize;
+        let mut followup_hb = false;
+        let followup_res = execute_auto_evolve_dispatch_with_deps(
+            &state,
+            "mac_dev_1",
+            &followup_stop,
+            |_, payload| {
+                followup_hb = payload.stage.as_deref() == Some("KILL_SWITCH_RELAYED")
+                    && payload
+                        .summary
+                        .as_deref()
+                        .is_some_and(|s| s.contains("4 条激活泳道"));
+                Ok(HeartbeatGateResponse {
+                    should_continue: false,
+                    stop_reason: Some("MANUAL_STOP".to_owned()),
+                    run: None,
+                })
+            },
+            |_| {
+                followup_deliver += 1;
+                Ok(json!({ "ok": true }))
+            },
+        );
+        assert!(followup_res.succeeded);
+        assert_eq!(followup_deliver, 0);
+        assert!(followup_hb);
+
+        // 3. 若 auto_evolve_stop 先于 SSE 到达且省略 activeLanes=，仍继承本地追踪的泳道生成统一急停指令
+        let state2 = Arc::new(Mutex::new(AutoEvolveRelayState::default()));
+        state2.lock().unwrap().record_dispatched_run_context(
+            "run-inherit-lanes-3",
+            2,
+            "custom",
+            &["web_ux".to_owned(), "knowledge_tools".to_owned()],
+            2,
+            TrackedBotTarget {
+                bot_id: "bot_wage_01".to_owned(),
+                bot_name: "娃哥".to_owned(),
+                mode: "home".to_owned(),
+                origin_dispatch_id: None,
+                home_dir: None,
+            },
+        );
+        let inherit_stop = make_ae_dispatch(
+            DISPATCH_KIND_AUTO_EVOLVE_STOP,
+            "bot_wage_01",
+            "娃哥",
+            Some("[WAO Auto-Evolve v2 | KILL_SWITCH]\nrunId=run-inherit-lanes-3\naction=MANUAL_STOP"),
+        );
+        let mut inherited_prompt = String::new();
+        let inherit_res = execute_auto_evolve_dispatch_with_deps(
+            &state2,
+            "mac_dev_1",
+            &inherit_stop,
+            |_, _| {
+                Ok(HeartbeatGateResponse {
+                    should_continue: false,
+                    stop_reason: Some("MANUAL_STOP".to_owned()),
+                    run: None,
+                })
+            },
+            |req| {
+                inherited_prompt = req.prompt.clone();
+                Ok(json!({ "ok": true }))
+            },
+        );
+        assert!(inherit_res.succeeded);
+        assert!(inherited_prompt.contains("activeLaneCount=2"));
+        assert!(inherited_prompt.contains("activeLanes=web_ux,knowledge_tools"));
+        assert!(inherited_prompt.contains("wao-web/src/components/knowledge/"));
+
+        // 4. SSE 统一刹车投递失败时复位标记，允许后续 auto_evolve_stop 重试
+        let state3 = Arc::new(Mutex::new(AutoEvolveRelayState::default()));
+        state3.lock().unwrap().record_dispatched_run_context(
+            "run-sse-retry-4",
+            2,
+            "auto",
+            &["web_ux".to_owned(), "ios_native".to_owned()],
+            2,
+            TrackedBotTarget {
+                bot_id: "bot_wage_01".to_owned(),
+                bot_name: "娃哥".to_owned(),
+                mode: "home".to_owned(),
+                origin_dispatch_id: None,
+                home_dir: None,
+            },
+        );
+        let retry_frame = SseFrame {
+            event: SSE_EVENT_AUTO_EVOLVE_UPDATED.to_owned(),
+            data: r#"{"runId":"run-sse-retry-4","status":"STOPPING","stopReason":"MANUAL_STOP","currentRound":1}"#.to_owned(),
+        };
+        assert!(handle_sse_frame_with_brake_deliver(
+            &retry_frame,
+            &state3,
+            &wakeup,
+            |_| Err("orca cli busy".to_owned())
+        ));
+        assert!(!state3.lock().unwrap().is_unified_brake_sent("run-sse-retry-4"));
+    }
+
+    #[test]
+    fn heartbeat_should_continue_false_hard_blocks_v2_multilane_dispatch() {
+        for (reason, status) in [
+            ("QUOTA_FLOOR_REACHED", STATUS_STOPPED),
+            ("DEADLINE_REACHED", STATUS_COMPLETED),
+            ("MANUAL_STOP", STATUS_STOPPING),
+        ] {
+            let state = Arc::new(Mutex::new(AutoEvolveRelayState::default()));
+            let run_id = format!("run-hb-block-{}", reason.to_ascii_lowercase());
+            let inst = format!(
+                "[WAO Auto-Evolve v2 | START | contract=auto-evolve-v2-concurrency]\n\
+runId={run_id}\n\
+maxConcurrency=4\n\
+laneMode=auto\n\
+lanes=web_ux,perf_stability,ios_native,mac_desktop"
+            );
+            let claimed = make_ae_dispatch(
+                DISPATCH_KIND_AUTO_EVOLVE,
+                "bot_wage_01",
+                "娃哥",
+                Some(&inst),
+            );
+            let mut deliver_calls = 0usize;
+            let res = execute_auto_evolve_dispatch_with_deps(
+                &state,
+                "mac_dev_1",
+                &claimed,
+                |_, payload| {
+                    assert_eq!(payload.stage.as_deref(), Some("RELAY_GATE"));
+                    Ok(HeartbeatGateResponse {
+                        should_continue: false,
+                        stop_reason: Some(reason.to_owned()),
+                        run: Some(HeartbeatRunStatus {
+                            id: run_id.clone(),
+                            status: status.to_owned(),
+                            current_round: 2,
+                            stop_reason: Some(reason.to_owned()),
+                            ..Default::default()
+                        }),
+                    })
+                },
+                |_| {
+                    deliver_calls += 1;
+                    Ok(json!({ "ok": true }))
+                },
+            );
+            assert!(!res.succeeded);
+            assert_eq!(res.error_code.as_deref(), Some("AUTO_EVOLVE_BRAKED"));
+            assert_eq!(deliver_calls, 0);
+            assert!(state.lock().unwrap().is_run_braked(&run_id));
+            assert_eq!(state.lock().unwrap().active_lane_count(), 0);
+
+            // 后续轮次硬拦截：既不调 heartbeat 也不调 deliver
+            let mut hb_calls2 = 0usize;
+            let mut deliver_calls2 = 0usize;
+            let res2 = execute_auto_evolve_dispatch_with_deps(
+                &state,
+                "mac_dev_1",
+                &claimed,
+                |_, _| {
+                    hb_calls2 += 1;
+                    Err("unreachable".to_owned())
+                },
+                |_| {
+                    deliver_calls2 += 1;
+                    Ok(json!({ "ok": true }))
+                },
+            );
+            assert!(!res2.succeeded);
+            assert_eq!(res2.error_code.as_deref(), Some("AUTO_EVOLVE_BRAKED"));
+            assert_eq!(hb_calls2, 0);
+            assert_eq!(deliver_calls2, 0);
+        }
+    }
+
+    #[test]
+    fn company_bot_whitelist_blocks_v2_start_stop_and_sse_brake() {
+        let blocked_bots = [
+            ("bot_tms_01", "小士达 TMS 助手", "AUTO_EVOLVE_COMPANY_BOT_BLOCKED"),
+            ("bot_pos_01", "银豹 POS 研发", "AUTO_EVOLVE_COMPANY_BOT_BLOCKED"),
+            ("bot_xswc_wao", "WAO-xswc", "AUTO_EVOLVE_COMPANY_BOT_BLOCKED"),
+            ("bot_wage_corp", "娃哥-公司项目", "AUTO_EVOLVE_COMPANY_BOT_BLOCKED"),
+            ("bot_agileflow_1", "娃哥 agileflow", "AUTO_EVOLVE_COMPANY_BOT_BLOCKED"),
+            ("bot_other_1", "随机研发 Bot", "AUTO_EVOLVE_BOT_NOT_WHITELISTED"),
+        ];
+        for (bot_id, bot_name, expected_code) in blocked_bots {
+            let state = Arc::new(Mutex::new(AutoEvolveRelayState::default()));
+            let start_claimed = make_ae_dispatch(
+                DISPATCH_KIND_AUTO_EVOLVE,
+                bot_id,
+                bot_name,
+                Some("[WAO Auto-Evolve v2 | START | contract=auto-evolve-v2-concurrency]\nrunId=run-wl-start\nmaxConcurrency=4\nlaneMode=auto"),
+            );
+            let mut hb_calls = 0usize;
+            let mut deliver_calls = 0usize;
+            let start_res = execute_auto_evolve_dispatch_with_deps(
+                &state,
+                "mac_dev_1",
+                &start_claimed,
+                |_, _| {
+                    hb_calls += 1;
+                    Err("unreachable".to_owned())
+                },
+                |_| {
+                    deliver_calls += 1;
+                    Ok(json!({ "ok": true }))
+                },
+            );
+            assert!(!start_res.succeeded);
+            assert_eq!(start_res.error_code.as_deref(), Some(expected_code));
+            assert_eq!(hb_calls, 0);
+            assert_eq!(deliver_calls, 0);
+
+            let stop_claimed = make_ae_dispatch(
+                DISPATCH_KIND_AUTO_EVOLVE_STOP,
+                bot_id,
+                bot_name,
+                Some("[WAO Auto-Evolve v2 | KILL_SWITCH]\nrunId=run-wl-stop\nactiveLanes=web_ux,ios_native"),
+            );
+            let stop_res = execute_auto_evolve_dispatch_with_deps(
+                &state,
+                "mac_dev_1",
+                &stop_claimed,
+                |_, _| {
+                    hb_calls += 1;
+                    Err("unreachable".to_owned())
+                },
+                |_| {
+                    deliver_calls += 1;
+                    Ok(json!({ "ok": true }))
+                },
+            );
+            assert!(!stop_res.succeeded);
+            assert_eq!(stop_res.error_code.as_deref(), Some(expected_code));
+            assert_eq!(hb_calls, 0);
+            assert_eq!(deliver_calls, 0);
+
+            // SSE 统一刹车同样严守白名单守卫
+            state.lock().unwrap().record_dispatched_run_context(
+                "run-wl-sse",
+                2,
+                "auto",
+                &["web_ux".to_owned(), "ios_native".to_owned()],
+                2,
+                TrackedBotTarget {
+                    bot_id: bot_id.to_owned(),
+                    bot_name: bot_name.to_owned(),
+                    mode: "home".to_owned(),
+                    origin_dispatch_id: None,
+                    home_dir: None,
+                },
+            );
+            let wakeup = RelayWakeup::default();
+            let frame = SseFrame {
+                event: SSE_EVENT_AUTO_EVOLVE_UPDATED.to_owned(),
+                data: r#"{"runId":"run-wl-sse","status":"STOPPING","stopReason":"MANUAL_STOP","currentRound":1}"#.to_owned(),
+            };
+            assert!(handle_sse_frame_with_brake_deliver(
+                &frame,
+                &state,
+                &wakeup,
+                |_| {
+                    deliver_calls += 1;
+                    Ok(json!({ "ok": true }))
+                }
+            ));
+            assert_eq!(deliver_calls, 0);
+        }
     }
 }
