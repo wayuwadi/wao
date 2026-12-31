@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import {
   AUTO_ASK_AI_MODEL,
@@ -74,6 +74,30 @@ const staleNoticeText = computed(() => {
   )
 })
 
+function closePicker() {
+  open.value = false
+}
+
+function onWindowKeydown(event: KeyboardEvent) {
+  if (!open.value || event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  event.stopPropagation()
+  closePicker()
+  triggerRef.value?.focus({ preventScroll: true })
+}
+
+watch(open, (isOpen) => {
+  if (isOpen) {
+    window.addEventListener('keydown', onWindowKeydown)
+  } else {
+    window.removeEventListener('keydown', onWindowKeydown)
+  }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKeydown)
+})
+
 function toggle() {
   if (props.disabled) return
   open.value = !open.value
@@ -86,7 +110,7 @@ function choose(key: string) {
   pool.selectModel(key)
   emit('update:modelValue', key)
   emit('change', key)
-  open.value = false
+  closePicker()
 }
 
 function onRefresh() {
@@ -132,7 +156,7 @@ watch(
       width="336px"
       class="ask-model-popover"
       :aria-label="ariaLabel"
-      @close="open = false"
+      @close="closePicker"
     >
       <div class="ask-model-head">
         <div class="ask-model-head-copy">
@@ -144,12 +168,13 @@ watch(
         <button
           type="button"
           class="ask-model-refresh"
+          :class="{ 'is-refreshing': pool.refreshing.value || pool.loading.value }"
           :disabled="pool.refreshing.value || pool.loading.value"
           aria-label="刷新模型列表"
           @click="onRefresh"
         >
-          <i class="ri-refresh-line" :class="{ 'ask-model-spin': pool.refreshing.value || pool.loading.value }" aria-hidden="true" />
-          <span>刷新</span>
+          <i class="ri-refresh-line ask-model-refresh-icon" aria-hidden="true" />
+          <span>{{ pool.refreshing.value || pool.loading.value ? '同步中' : '刷新' }}</span>
         </button>
       </div>
 
@@ -173,23 +198,23 @@ watch(
         >
           <span class="ask-model-option-main">
             <span class="ask-model-option-title">
-              <i class="ri-magic-line" aria-hidden="true" />
+              <i class="ri-magic-line ask-model-auto-icon" aria-hidden="true" />
               <span>自动优选（推荐）</span>
             </span>
-            <span class="ask-model-option-sub">跨厂商自动择优，遇额度或异常自动切换重试</span>
+            <span class="ask-model-option-sub">跨厂商自动择优并故障切换</span>
           </span>
           <i v-if="isAuto" class="ri-check-line ask-model-check" aria-hidden="true" />
         </button>
 
         <div v-if="pool.loading.value && !pool.catalog.value" class="ask-model-empty" aria-busy="true">
-          正在获取 Orca 多厂商模型目录…
+          正在获取模型目录…
         </div>
 
         <template v-else-if="pool.catalog.value?.groups.length">
           <section v-for="group in pool.catalog.value.groups" :key="group.agent" class="ask-model-group">
             <header class="ask-model-group-head">
               <span>{{ group.label }}</span>
-              <span>{{ group.models.filter((m) => m.available).length }}/{{ group.models.length }} 可用</span>
+              <span class="wao-tabular">{{ group.models.filter((m) => m.available).length }}/{{ group.models.length }} 可用</span>
             </header>
             <button
               v-for="model in group.models"
@@ -222,7 +247,7 @@ watch(
         </template>
 
         <div v-else class="ask-model-empty">
-          当前暂无发现模型，请点击右上角刷新或检查 Orca 连接
+          暂无可用模型，请点击刷新
         </div>
       </div>
     </WaoPopover>
@@ -261,17 +286,19 @@ watch(
 
 .ask-model-picker-wrap > button.ask-model-trigger[type='button']:hover:not(:disabled),
 .ask-model-picker-wrap > button.ask-model-trigger[type='button'].active {
-  border-color: var(--wao-primary-line);
-  background: var(--wao-primary-tint);
-  color: var(--wao-primary-text);
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 
 .ask-model-picker-wrap > button.ask-model-trigger[type='button'].warning {
-  border-color: var(--wao-warning-line);
+  border-color: var(--wao-line-strong);
 }
 
 .ask-model-picker-wrap > button.ask-model-trigger[type='button']:disabled {
-  opacity: 0.55;
+  background: var(--wao-bg-sub-2);
+  border-color: var(--wao-line);
+  color: var(--wao-text-3);
   cursor: not-allowed;
 }
 
@@ -292,7 +319,7 @@ watch(
 }
 
 .ask-model-icon {
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   flex: 0 0 auto;
 }
 
@@ -306,9 +333,10 @@ watch(
 .ask-model-trigger-tag {
   flex: 0 0 auto;
   padding: 0 5px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
 }
 
@@ -329,7 +357,7 @@ watch(
 .ask-model-head-copy {
   display: flex;
   align-items: center;
-  gap: var(--wao-space-1);
+  gap: 6px;
   min-width: 0;
 }
 
@@ -341,16 +369,17 @@ watch(
 
 .ask-model-health {
   padding: 1px 6px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-success-bg);
-  color: var(--wao-success-strong);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   white-space: nowrap;
 }
 
 .ask-model-health.stale {
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
 }
 
 .ask-model-refresh {
@@ -358,24 +387,36 @@ watch(
   align-items: center;
   gap: 4px;
   padding: 3px var(--wao-space-1);
-  border: 1px solid var(--wao-line);
+  border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
   font-family: inherit;
   font-size: var(--wao-font-caption);
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .ask-model-refresh:hover:not(:disabled) {
   background: var(--wao-bg-hover);
-  color: var(--wao-primary-text);
-  border-color: var(--wao-primary-line);
+  color: var(--wao-text);
+  border-color: var(--wao-line-strong);
 }
 
 .ask-model-refresh:disabled {
-  opacity: 0.55;
+  background: var(--wao-bg-sub-2);
+  border-color: var(--wao-line);
+  color: var(--wao-text-3);
   cursor: not-allowed;
+}
+
+.ask-model-refresh-icon {
+  display: inline-flex;
+  transition: transform 0.24s ease;
+}
+
+.ask-model-refresh.is-refreshing .ask-model-refresh-icon {
+  transform: rotate(180deg);
 }
 
 .ask-model-notice {
@@ -384,10 +425,10 @@ watch(
   gap: 6px;
   margin-top: var(--wao-space-1);
   padding: 6px var(--wao-space-1);
-  border: 1px solid var(--wao-warning-line);
+  border: 1px solid var(--wao-line-strong);
   border-radius: var(--wao-radius-control);
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1.45;
 }
@@ -400,26 +441,29 @@ watch(
   scrollbar-color: var(--wao-line-strong) transparent;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 :global(html[data-theme='dark']) .ask-model-list,
+:global(html[data-wao-theme='dark']) .ask-model-list,
 :global(html[data-wao-time='cyber']) .ask-model-list {
   color-scheme: dark;
 }
 
 .ask-model-group {
   margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--wao-divider);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .ask-model-group-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 6px;
+  padding: 2px 6px 4px;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   font-weight: 600;
@@ -427,7 +471,7 @@ watch(
 
 .ask-model-option {
   width: 100%;
-  padding: 7px var(--wao-space-1);
+  padding: 6px 8px;
   border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
   background: transparent;
@@ -439,6 +483,7 @@ watch(
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-1);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
 .ask-model-option:hover {
@@ -446,13 +491,12 @@ watch(
 }
 
 .ask-model-option.selected {
-  border-color: var(--wao-primary-line);
-  background: var(--wao-primary-soft);
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover);
 }
 
-.ask-model-auto {
-  border-color: var(--wao-line);
-  background: var(--wao-bg-sub);
+.ask-model-auto-icon {
+  color: var(--wao-text-2);
 }
 
 .ask-model-option-main {
@@ -460,7 +504,7 @@ watch(
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .ask-model-option-title {
@@ -473,13 +517,13 @@ watch(
 }
 
 .ask-model-option.selected .ask-model-option-title {
-  color: var(--wao-primary-text);
+  color: var(--wao-text);
   font-weight: 600;
 }
 
 .ask-model-badge-default {
   padding: 0 5px;
-  border-radius: var(--wao-radius-pill);
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub-2);
   border: 1px solid var(--wao-line);
   color: var(--wao-text-3);
@@ -497,7 +541,7 @@ watch(
 }
 
 .ask-model-sub-cooling {
-  color: var(--wao-warning-strong);
+  color: var(--wao-text-2);
 }
 
 .ask-model-option-side {
@@ -509,23 +553,21 @@ watch(
 
 .ask-model-state-pill {
   padding: 1px 6px;
-  border-radius: var(--wao-radius-pill);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   white-space: nowrap;
 }
 
-.ask-model-state-pill.available {
-  background: var(--wao-success-bg);
-  color: var(--wao-success-strong);
-}
-
 .ask-model-state-pill.cooling {
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
 }
 
 .ask-model-check {
-  color: var(--wao-primary-text);
+  color: var(--wao-text);
   font-size: var(--wao-font-body);
 }
 
@@ -536,13 +578,12 @@ watch(
   text-align: center;
 }
 
-.ask-model-spin {
-  animation: ask-model-rotate 0.9s linear infinite;
-}
-
-@keyframes ask-model-rotate {
-  to {
-    transform: rotate(360deg);
+@media (prefers-reduced-motion: reduce) {
+  .ask-model-picker-wrap > button.ask-model-trigger[type='button'],
+  .ask-model-refresh,
+  .ask-model-refresh-icon,
+  .ask-model-option {
+    transition: none;
   }
 }
 </style>
