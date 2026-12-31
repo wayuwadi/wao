@@ -1,10 +1,24 @@
 import Foundation
 
 enum OrcaReceiptVisualState: Equatable {
-    case inProgress
+    case queued
+    case delivered
+    case running
     case needsYou
     case done
     case failed
+
+    /// Higher value wins when a single message has multiple Orca handoff records.
+    var priority: Int {
+        switch self {
+        case .needsYou: return 6
+        case .failed: return 5
+        case .running: return 4
+        case .queued: return 3
+        case .delivered: return 2
+        case .done: return 1
+        }
+    }
 }
 
 enum OrcaReceiptPresentation {
@@ -15,48 +29,131 @@ enum OrcaReceiptPresentation {
 
     static func visualState(for status: String) -> OrcaReceiptVisualState {
         switch status.trimmed {
+        case "queued":
+            return .queued
+        case "delivered", "succeeded":
+            return .delivered
+        case "running":
+            return .running
         case "needs_you":
             return .needsYou
         case "done":
             return .done
         case "failed":
             return .failed
-        case "queued", "running", "delivered", "succeeded":
-            return .inProgress
         default:
-            return .inProgress
+            return .delivered
         }
     }
 
     static func badgeSystemImage(for status: String) -> String {
         switch visualState(for: status) {
-        case .inProgress: return "sparkles"
-        case .needsYou: return "clock.badge.questionmark"
-        case .done: return "checkmark.circle.fill"
-        case .failed: return "exclamationmark.triangle.fill"
+        case .queued: return "clock"
+        case .delivered: return "bolt"
+        case .running: return "bolt.fill"
+        case .needsYou: return "circle.fill"
+        case .done: return "checkmark"
+        case .failed: return "exclamationmark.triangle"
         }
     }
 
-    static func badgeLabel(for status: String, count: Int = 1) -> String {
-        let base: String
-        switch visualState(for: status) {
-        case .inProgress: base = "Orca"
-        case .needsYou: base = "Orca 待确认"
-        case .done: base = "Orca Done"
-        case .failed: base = "Orca 失败"
+    static func stateShortLabel(for state: OrcaReceiptVisualState) -> String {
+        switch state {
+        case .queued: return "排队中"
+        case .delivered: return "已送达"
+        case .running: return "执行中"
+        case .needsYou: return "待拍板"
+        case .done: return "已完成"
+        case .failed: return "失败"
         }
-        return count > 1 ? "\(base) ×\(count)" : base
+    }
+
+    static func badgeLabel(for status: String, batchCount: Int = 1, count: Int = 1) -> String {
+        var result = stateShortLabel(for: visualState(for: status))
+        if batchCount > 1 {
+            result += " ·\(batchCount)条"
+        }
+        if count > 1 {
+            result += " ×\(count)"
+        }
+        return result
+    }
+
+    static func primaryItem(in items: [MessageConversionItem]) -> MessageConversionItem? {
+        guard !items.isEmpty else { return nil }
+        var best = items[0]
+        var bestPriority = visualState(for: best.status).priority
+        for item in items.dropFirst() {
+            let p = visualState(for: item.status).priority
+            if p >= bestPriority {
+                best = item
+                bestPriority = p
+            }
+        }
+        return best
+    }
+
+    static func badgeLabel(for items: [MessageConversionItem]) -> String {
+        guard let primary = primaryItem(in: items) else {
+            return stateShortLabel(for: .delivered)
+        }
+        return badgeLabel(
+            for: primary.status,
+            batchCount: batchCount(for: primary),
+            count: items.count
+        )
+    }
+
+    static func batchCount(for item: MessageConversionItem) -> Int {
+        if let raw = item.meta?["batchCount"]?.trimmed,
+           let parsed = Int(raw),
+           parsed > 0 {
+            return parsed
+        }
+        let seqs = sourceSeqs(for: item)
+        return max(1, seqs.count)
+    }
+
+    static func sourceSeqs(for item: MessageConversionItem) -> [Int] {
+        guard let raw = item.meta?["sourceSeqs"]?.trimmed, !raw.isEmpty else {
+            return []
+        }
+        if raw.hasPrefix("["),
+           let data = raw.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([Int].self, from: data) {
+            return Array(Set(decoded.filter { $0 > 0 })).sorted()
+        }
+        let cleaned = raw
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let tokens = cleaned.split { ch in
+            ch == "," || ch == " " || ch == "\t" || ch == "\n"
+        }
+        let parsed = tokens.compactMap { Int($0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))) }
+            .filter { $0 > 0 }
+        return Array(Set(parsed)).sorted()
+    }
+
+    static func batchSummaryText(for item: MessageConversionItem) -> String? {
+        let count = batchCount(for: item)
+        guard count > 1 else { return nil }
+        let seqs = sourceSeqs(for: item)
+        if let first = seqs.first, let last = seqs.last, seqs.count >= 2 {
+            return "合并转交 \(count) 条消息（#\(first) – #\(last)）"
+        }
+        if let only = seqs.first {
+            return "合并转交 \(count) 条消息（#\(only)）"
+        }
+        return "合并转交 \(count) 条消息"
     }
 
     static func statusLabel(for status: String) -> String {
         switch status.trimmed {
-        case "queued": return "已排队"
+        case "queued": return "排队中"
+        case "delivered", "succeeded": return "已送达"
         case "running": return "执行中"
-        case "delivered": return "已送达 · 执行中"
-        case "succeeded": return "已送达"
-        case "needs_you": return "待你拍板"
+        case "needs_you": return "待拍板"
         case "done": return "已完成"
-        case "failed": return "执行失败"
+        case "failed": return "失败"
         default:
             let clean = status.trimmed
             return clean.isEmpty ? "已转交" : clean

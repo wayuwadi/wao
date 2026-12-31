@@ -625,6 +625,53 @@ enum ConversionKind: Codable, Equatable, Hashable {
     }
 }
 
+private enum TolerantMetaValue: Decodable {
+    case string(String)
+    case bool(Bool)
+    case int(Int)
+    case double(Double)
+    case intArray([Int])
+    case stringArray([String])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let str = try? container.decode(String.self) {
+            self = .string(str)
+        } else if let boolVal = try? container.decode(Bool.self) {
+            self = .bool(boolVal)
+        } else if let intVal = try? container.decode(Int.self) {
+            self = .int(intVal)
+        } else if let doubleVal = try? container.decode(Double.self) {
+            self = .double(doubleVal)
+        } else if let ints = try? container.decode([Int].self) {
+            self = .intArray(ints)
+        } else if let strs = try? container.decode([String].self) {
+            self = .stringArray(strs)
+        } else {
+            self = .null
+        }
+    }
+
+    var stringRepresentation: String? {
+        switch self {
+        case .string(let s): return s
+        case .bool(let b): return b ? "true" : "false"
+        case .int(let i): return String(i)
+        case .double(let d):
+            if d.rounded() == d, d >= Double(Int.min), d <= Double(Int.max) {
+                return String(Int(d))
+            }
+            return String(d)
+        case .intArray(let arr): return arr.map(String.init).joined(separator: ",")
+        case .stringArray(let arr): return arr.joined(separator: ",")
+        case .null: return nil
+        }
+    }
+}
+
 struct MessageConversionItem: Codable, Equatable, Identifiable {
     let id: String
     let seq: Int
@@ -641,6 +688,74 @@ struct MessageConversionItem: Codable, Equatable, Identifiable {
     var meta: [String: String]?
     var createdAt: String?
     var updatedAt: String?
+
+    init(
+        id: String,
+        seq: Int,
+        kind: ConversionKind,
+        status: String,
+        creatorId: String,
+        creatorName: String,
+        mine: Bool,
+        accessible: Bool,
+        targetId: String? = nil,
+        targetTitle: String? = nil,
+        targetStatus: String? = nil,
+        targetRoute: String? = nil,
+        meta: [String: String]? = nil,
+        createdAt: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.id = id
+        self.seq = seq
+        self.kind = kind
+        self.status = status
+        self.creatorId = creatorId
+        self.creatorName = creatorName
+        self.mine = mine
+        self.accessible = accessible
+        self.targetId = targetId
+        self.targetTitle = targetTitle
+        self.targetStatus = targetStatus
+        self.targetRoute = targetRoute
+        self.meta = meta
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, seq, kind, status, creatorId, creatorName, mine, accessible
+        case targetId, targetTitle, targetStatus, targetRoute, meta, createdAt, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        seq = try c.decode(Int.self, forKey: .seq)
+        kind = try c.decode(ConversionKind.self, forKey: .kind)
+        status = try c.decode(String.self, forKey: .status)
+        creatorId = try c.decode(String.self, forKey: .creatorId)
+        creatorName = try c.decode(String.self, forKey: .creatorName)
+        mine = try c.decode(Bool.self, forKey: .mine)
+        accessible = try c.decode(Bool.self, forKey: .accessible)
+        targetId = try c.decodeIfPresent(String.self, forKey: .targetId)
+        targetTitle = try c.decodeIfPresent(String.self, forKey: .targetTitle)
+        targetStatus = try c.decodeIfPresent(String.self, forKey: .targetStatus)
+        targetRoute = try c.decodeIfPresent(String.self, forKey: .targetRoute)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+        if let rawMeta = try c.decodeIfPresent([String: TolerantMetaValue].self, forKey: .meta) {
+            var normalized: [String: String] = [:]
+            for (key, value) in rawMeta {
+                if let str = value.stringRepresentation {
+                    normalized[key] = str
+                }
+            }
+            meta = normalized
+        } else {
+            meta = nil
+        }
+    }
 
     var isVisible: Bool {
         status != "revoked" && kind != .unknown(kind.rawValue)
