@@ -1560,6 +1560,7 @@ fn open(
     let c = Client::builder()
         .cookie_provider(cookies.clone())
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
         .build()?;
     #[cfg(all(target_os = "macos", feature = "live-dev"))]

@@ -17,6 +17,7 @@ import {
 import {
   applyRemoteDocMove,
   installTransport,
+  localPreview,
   readLocal,
   upsertRemoteDocRow,
   type Host,
@@ -1807,5 +1808,100 @@ describe("transport localFirst", () => {
     expect(seen[1]?.url).toBe("/api/conversations/presence/offline");
     expect(seen[1]?.headers["X-WAO-Device-Id"]).toBe("mac-dev-1");
     expect(seen[1]?.headers["X-WAO-Client-Platform"]).toBe("mac");
+  });
+
+  it("localFirst 下 /api/docs/catalog 仅返回知识库文档轻量目录、保留小记正文，单篇与全文搜索仍本地秒读完整正文", async () => {
+    const { host } = makeHost(true);
+    const kb = create("kb");
+    kb.value.id = "kb-catalog";
+    kb.value.title = "研发库";
+    kb.dirty = false;
+    kb.web = { id: "kb-catalog", name: "研发库", folders: [{ id: "f1", name: "默认", docs: ["doc-catalog-heavy"] }] };
+
+    const doc = create("doc", kb);
+    doc.value.id = "doc-catalog-heavy";
+    doc.value.title = "大型架构设计";
+    doc.value.parent = "kb-catalog";
+    doc.value.folder = "f1";
+    doc.value.body = "很长的知识库正文";
+    doc.value.rich = {
+      version: 1,
+      document: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: "很长的知识库正文" }] }],
+      },
+      markdown: "很长的知识库正文",
+    };
+    doc.dirty = false;
+    doc.web = {
+      id: "doc-catalog-heavy",
+      title: "大型架构设计",
+      kbId: "kb-catalog",
+      folderId: "f1",
+      rev: 3,
+      tags: ["架构"],
+      content: doc.value.rich,
+      blocks: [{ p: "很长的知识库正文" }],
+    };
+
+    const note = create("note");
+    note.value.id = "note-catalog-1";
+    note.value.title = "今日灵感小记";
+    note.value.body = "小记完整正文";
+    note.value.rich = { version: 1, document: null, markdown: "小记完整正文" };
+    note.dirty = false;
+    note.web = { id: "note-catalog-1", title: "今日灵感小记", kbId: "kb-notes", folderId: "kb-notes-f", rev: 2 };
+
+    host.rows.push(kb, doc, note);
+
+    const network = vi.fn(async () => {
+      throw new Error("should stay local");
+    });
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    // 1. /api/docs/catalog：知识库文档剥离重型 content/blocks（与服务端契约一致），小记保留完整正文
+    const catalogRes = await http.get("/api/docs/catalog");
+    const catalogDoc = catalogRes.data.data.find((d: any) => d.id === "doc-catalog-heavy");
+    const catalogNote = catalogRes.data.data.find((d: any) => d.id === "note-catalog-1");
+    expect(catalogDoc).toMatchObject({
+      id: "doc-catalog-heavy",
+      title: "大型架构设计",
+      kbId: "kb-catalog",
+      folderId: "f1",
+      rev: 3,
+      tags: ["架构"],
+      bodyLoaded: false,
+      detailLoaded: false,
+      blocks: [],
+    });
+    expect(catalogDoc.content).toBeUndefined();
+    expect(catalogNote).toMatchObject({
+      id: "note-catalog-1",
+      bodyLoaded: true,
+      detailLoaded: true,
+      content: { markdown: "小记完整正文" },
+    });
+
+    // 2. 打开单篇文档 /api/docs/:id：0ms 本地返回完整正文与 Tiptap JSON
+    const detailRes = await http.get("/api/docs/doc-catalog-heavy");
+    expect(detailRes.data.data.bodyLoaded).toBe(true);
+    expect(detailRes.data.data.detailLoaded).toBe(true);
+    expect(detailRes.data.data.content.markdown).toBe("很长的知识库正文");
+    expect(detailRes.data.data.content.document.type).toBe("doc");
+
+    // 3. 全局搜索快照 /api/docs：仍本地返回全部完整正文
+    const searchRes = await http.get("/api/docs");
+    const searchDoc = searchRes.data.data.find((d: any) => d.id === "doc-catalog-heavy");
+    expect(searchDoc.bodyLoaded).toBe(true);
+    expect(searchDoc.content.markdown).toBe("很长的知识库正文");
+
+    // 4. 工作区首屏预览同样不把知识库文档完整 AST 注入前端响应式池
+    const preview = localPreview(host.rows, "m1", "workspace", true);
+    const previewDoc = preview.docs.find((d: any) => d.id === "doc-catalog-heavy");
+    expect(previewDoc).toBeDefined();
+    expect(previewDoc!.bodyLoaded).toBe(false);
+    expect(previewDoc!.content).toBeUndefined();
+    expect(network).not.toHaveBeenCalled();
   });
 });
