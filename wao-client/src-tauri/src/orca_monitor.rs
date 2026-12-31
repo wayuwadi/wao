@@ -20,15 +20,15 @@ use super::orca_bridge::{
 };
 use super::Result;
 
-const BOT_LIST_TTL: Duration = Duration::from_secs(300);
-const UNREACHABLE_BOT_LIST_TTL: Duration = Duration::from_secs(300);
+pub(super) const BOT_LIST_TTL: Duration = Duration::from_secs(300);
+pub(super) const UNREACHABLE_BOT_LIST_TTL: Duration = Duration::from_secs(300);
 const PAUSED_BOT_INTERVAL: Duration = Duration::from_secs(300);
-const WORKTREE_INTERVAL: Duration = Duration::from_secs(90);
-const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(45);
-const FAST_ACTIVE_INTERVAL: Duration = Duration::from_secs(45);
-const FAST_UNFOCUSED_INTERVAL: Duration = Duration::from_secs(180);
-const REMOTE_ACTIVE_INTERVAL: Duration = Duration::from_secs(180);
-const FOCUS_REFRESH_MIN_AGE: Duration = Duration::from_secs(20);
+pub(super) const WORKTREE_INTERVAL: Duration = Duration::from_secs(90);
+pub(super) const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(45);
+pub(super) const FAST_ACTIVE_INTERVAL: Duration = Duration::from_secs(45);
+pub(super) const FAST_UNFOCUSED_INTERVAL: Duration = Duration::from_secs(180);
+pub(super) const REMOTE_ACTIVE_INTERVAL: Duration = Duration::from_secs(180);
+pub(super) const FOCUS_REFRESH_MIN_AGE: Duration = Duration::from_secs(45);
 const IDLE_THRESHOLD_SECS: i32 = 120;
 const TRIGGER_CACHE_FRESH: Duration = Duration::from_secs(5);
 const TRIGGER_WAIT_BUDGET: Duration = Duration::from_millis(1500);
@@ -1636,16 +1636,40 @@ pub(super) fn sync_tray(app: &tauri::AppHandle) {
     }
 }
 
+pub(crate) fn should_sync_tray_on_publish(changed: bool, has_signature: bool) -> bool {
+    changed || !has_signature
+}
+
+pub(crate) fn should_sync_tray_on_base_update(
+    prev_title: &str,
+    prev_menu_title: &str,
+    next_title: &str,
+    next_menu_title: &str,
+    has_signature: bool,
+) -> bool {
+    !has_signature || prev_title != next_title || prev_menu_title != next_menu_title
+}
+
 pub(super) fn update_tray_base(app: &tauri::AppHandle, title: &str, menu_title: &str) {
+    let mut should_sync = true;
     if let Some(state) = app.try_state::<OrcaMonitorState>() {
         if let Ok(mut cache) = state.cache.lock() {
+            should_sync = should_sync_tray_on_base_update(
+                &cache.tray_base.title,
+                &cache.tray_base.menu_title,
+                title,
+                menu_title,
+                !cache.last_tray_signature.is_empty(),
+            );
             cache.tray_base = TrayBaseState {
                 title: title.to_owned(),
                 menu_title: menu_title.to_owned(),
             };
         }
     }
-    sync_tray(app);
+    if should_sync {
+        sync_tray(app);
+    }
 }
 
 fn ensure_paths_loaded(app: &tauri::AppHandle, state: &OrcaMonitorState) {
@@ -1992,7 +2016,14 @@ fn publish_snapshot(
         *slot = next.clone();
         changed
     };
-    sync_tray(app);
+    let has_sig = state
+        .cache
+        .lock()
+        .ok()
+        .is_some_and(|c| !c.last_tray_signature.is_empty());
+    if should_sync_tray_on_publish(changed, has_sig) {
+        sync_tray(app);
+    }
     if changed {
         let _ = app.emit("orca-needs-you-updated", &next);
     }

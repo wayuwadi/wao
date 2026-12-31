@@ -126,6 +126,10 @@ mod orca_picker;
 #[path = "wetype_voice_sync.rs"]
 mod wetype_voice_sync;
 
+#[cfg(test)]
+#[path = "perf_guards.rs"]
+mod perf_guards;
+
 #[cfg(windows)]
 #[path = "windows_chat_window.rs"]
 mod windows_chat_window;
@@ -979,7 +983,9 @@ fn connect(path: &Path, key: &str, readonly: bool) -> Result<Connection> {
                 record_id TEXT NOT NULL,
                 hash TEXT NOT NULL,
                 PRIMARY KEY(path, record_id)
-            );",
+            );
+            CREATE INDEX IF NOT EXISTS idx_records_deadline_nonzero ON records(deadline) WHERE deadline <> 0;
+            CREATE INDEX IF NOT EXISTS idx_media_cache_sha256 ON media_cache(sha256);",
         )?;
     }
     Ok(db)
@@ -1471,15 +1477,45 @@ fn record_get(db: &Connection, key: &str) -> Result<Value> {
     }
 }
 
-fn search_docs_snapshot(db: &Connection) -> Result<Vec<Value>> {
+pub(super) fn may_be_doc_or_note_record(raw: &str) -> bool {
+    raw.contains("\"kind\":\"doc\"")
+        || raw.contains("\"kind\":\"note\"")
+        || raw.contains("\"kind\": \"doc\"")
+        || raw.contains("\"kind\": \"note\"")
+}
+
+fn commit_touches_search_docs(rows: &Value) -> bool {
+    let Some(items) = rows.as_array() else {
+        return true;
+    };
+    items.iter().any(|row| {
+        if row["purge"] == true {
+            return true;
+        }
+        match row["value"]["kind"].as_str() {
+            Some("doc" | "note") | None => true,
+            Some(_) => false,
+        }
+    })
+}
+
+fn search_docs_snapshot_with_deadline(db: &Connection) -> Result<(Vec<Value>, Option<i64>)> {
     let mut stmt = db.prepare(
-        "SELECT payload FROM records WHERE deadline=0 OR deadline>? ORDER BY rowid DESC",
+        "SELECT payload, deadline FROM records WHERE deadline=0 OR deadline>? ORDER BY rowid DESC",
     )?;
     let mut rows = stmt.query([now()])?;
     let mut out = Vec::new();
+    let mut earliest_deadline: Option<i64> = None;
     while let Some(r) = rows.next()? {
+        let deadline: i64 = r.get(1)?;
+        if deadline > 0 {
+            earliest_deadline = Some(match earliest_deadline {
+                Some(prev) => prev.min(deadline),
+                None => deadline,
+            });
+        }
         let raw = r.get_ref(0)?.as_str()?;
-        if !raw.contains("\"doc\"") && !raw.contains("\"note\"") {
+        if !may_be_doc_or_note_record(raw) {
             continue;
         }
         let Ok(row) = serde_json::from_str::<Value>(raw) else {
@@ -1564,7 +1600,12 @@ fn search_docs_snapshot(db: &Connection) -> Result<Vec<Value>> {
         }
         out.push(item);
     }
-    Ok(out)
+    Ok((out, earliest_deadline))
+}
+
+#[cfg(test)]
+fn search_docs_snapshot(db: &Connection) -> Result<Vec<Value>> {
+    search_docs_snapshot_with_deadline(db).map(|(docs, _)| docs)
 }
 
 fn commit(db: &mut Connection, rows: &Value) -> Result<()> {
@@ -1858,6 +1899,11 @@ impl PreparedUpdate {
         }
     }
 }
+struct SearchDocsCache {
+    docs: Arc<Value>,
+    earliest_deadline: Option<i64>,
+}
+
 struct Vault {
     #[cfg(target_os = "macos")]
     files: Arc<Mutex<local_files::Files>>,
@@ -1868,6 +1914,30 @@ struct Vault {
     screenshot_key: String,
     root: PathBuf,
     preview: Option<Connection>,
+    search_docs_cache: Option<SearchDocsCache>,
+}
+
+impl Vault {
+    fn search_docs_cached(&mut self) -> Result<Value> {
+        let current = now();
+        if let Some(cached) = &self.search_docs_cache {
+            if cached.earliest_deadline.is_none_or(|d| d > current) {
+                return Ok((*cached.docs).clone());
+            }
+        }
+        let (docs, earliest_deadline) = search_docs_snapshot_with_deadline(&self.db)?;
+        let value = Arc::new(Value::Array(docs));
+        let cloned = (*value).clone();
+        self.search_docs_cache = Some(SearchDocsCache {
+            docs: value,
+            earliest_deadline,
+        });
+        Ok(cloned)
+    }
+
+    fn invalidate_search_docs_cache(&mut self) {
+        self.search_docs_cache = None;
+    }
 }
 
 struct OpenedVault {
@@ -2140,6 +2210,7 @@ fn open_local_db(
         db,
         root,
         preview: None,
+        search_docs_cache: None,
     };
     Ok((OpenedVault { vault, client: None }, secret))
 }
@@ -2394,8 +2465,13 @@ fn handle(v: &mut Vault, online: bool, action: &str, a: &Value) -> Result<Value>
         }
         "list" => return Ok(json!(list(db, a["query"].as_str().unwrap_or(""))?)),
         "record_get" => return record_get(db, text(a, "key")?),
-        "search_docs_snapshot" => return Ok(json!(search_docs_snapshot(db)?)),
-        "commit" => commit(db, &a["rows"])?,
+        "search_docs_snapshot" => return v.search_docs_cached(),
+        "commit" => {
+            commit(db, &a["rows"])?;
+            if commit_touches_search_docs(&a["rows"]) {
+                v.invalidate_search_docs_cache();
+            }
+        }
         "export" => {
             let name = text(a, "name")?.replace(['/', ':', '\\'], "-");
             let bytes = STANDARD.decode(text(a, "data")?)?;
@@ -4644,6 +4720,7 @@ mod tests {
                 db: connect(&file, &key, false)?,
                 root: root.clone(),
                 preview: None,
+                search_docs_cache: None,
             })
         };
         let mut vault = reopen()?;
@@ -4785,6 +4862,7 @@ mod tests {
                 db: connect(&file, &key, false)?,
                 root: root.clone(),
                 preview: None,
+                search_docs_cache: None,
             })
         };
         let mut vault = reopen()?;
@@ -4938,6 +5016,7 @@ mod tests {
                 screenshot_key: hash(b"key-a"),
                 root: root.clone(),
                 preview: None,
+                search_docs_cache: None,
             },
             client: Some(client_a),
         })?;
@@ -4986,6 +5065,7 @@ mod tests {
                 screenshot_key: hash(b"key-b"),
                 root: root.clone(),
                 preview: None,
+                search_docs_cache: None,
             },
             client: None,
         })?;
@@ -5089,6 +5169,7 @@ mod tests {
                 screenshot_key: hash(b"key-c"),
                 root: root.clone(),
                 preview: None,
+                search_docs_cache: None,
             },
             client: Some(client_a.clone()),
         })?;
@@ -5123,6 +5204,7 @@ mod tests {
                 screenshot_key: hash(b"key-d"),
                 root: root.clone(),
                 preview: None,
+                search_docs_cache: None,
             },
             client: Some(client_b.clone()),
         })?;

@@ -300,6 +300,7 @@ mod tests {
                 screenshot_key: hash(b"key-a"),
                 root: root.clone(),
                 preview: None,
+                search_docs_cache: None,
             },
             client: None,
         })?;
@@ -335,6 +336,7 @@ mod tests {
                 screenshot_key: hash(b"key-b"),
                 root,
                 preview: None,
+                search_docs_cache: None,
             },
             client: None,
         })?;

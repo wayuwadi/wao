@@ -20,8 +20,8 @@ pub(super) const MAX_JSON_FILE_BYTES: u64 = 5 * 1024 * 1024;
 pub(super) const EVENT_CANDIDATE: &str = "wetype-voice-candidate";
 
 const DEFAULT_TITLE: &str = "未命名录音";
-const WATCH_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(3000);
-const WATCH_ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(500);
+pub(super) const WATCH_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(3000);
+pub(super) const WATCH_ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const WATCH_DEBOUNCE_DURATION: Duration = Duration::from_millis(1000);
 const STATE_DIR_NAME: &str = "wetype-voice-sync";
 

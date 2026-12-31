@@ -54,7 +54,7 @@ pub(super) fn is_unsupported_buffered_sse_response(method: &str, content_type: &
             .starts_with("text/event-stream")
 }
 
-const MAX_API_FORWARD_WORKERS: usize = 12;
+pub(super) const MAX_API_FORWARD_WORKERS: usize = 12;
 
 type ApiForwardJob = Box<dyn FnOnce() + Send + 'static>;
 
@@ -377,15 +377,15 @@ fn inline_disposition(disposition: &str) -> String {
     trimmed.to_owned()
 }
 
-fn build_media_response(
+fn build_media_head_or_slice_response(
     path: &str,
-    bytes: Vec<u8>,
+    total: usize,
     content_type: &str,
     content_disposition: &str,
     range_header: Option<&str>,
     head_only: bool,
+    slice_bytes: Option<Vec<u8>>,
 ) -> Result<Reply> {
-    let total = bytes.len();
     if let Some(raw_range) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
         return match parse_byte_range(raw_range, total) {
             Ok((start, end)) => {
@@ -408,7 +408,7 @@ fn build_media_response(
                 let body = if head_only {
                     Vec::new()
                 } else {
-                    bytes[start..=end].to_vec()
+                    slice_bytes.unwrap_or_default()
                 };
                 Ok(builder.body(body)?)
             }
@@ -435,8 +435,209 @@ fn build_media_response(
     if !content_disposition.is_empty() {
         builder = builder.header("Content-Disposition", content_disposition);
     }
-    let body = if head_only { Vec::new() } else { bytes };
+    let body = if head_only {
+        Vec::new()
+    } else {
+        slice_bytes.unwrap_or_default()
+    };
     Ok(builder.body(body)?)
+}
+
+fn build_media_response(
+    path: &str,
+    bytes: Vec<u8>,
+    content_type: &str,
+    content_disposition: &str,
+    range_header: Option<&str>,
+    head_only: bool,
+) -> Result<Reply> {
+    let total = bytes.len();
+    let slice = if head_only {
+        None
+    } else if let Some(raw_range) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
+        match parse_byte_range(raw_range, total) {
+            Ok((start, end)) => Some(bytes[start..=end].to_vec()),
+            Err(()) => None,
+        }
+    } else {
+        Some(bytes)
+    };
+    build_media_head_or_slice_response(
+        path,
+        total,
+        content_type,
+        content_disposition,
+        range_header,
+        head_only,
+        slice,
+    )
+}
+
+const MAX_VERIFIED_MEDIA_ENTRIES: usize = 512;
+
+#[derive(Clone, Copy)]
+struct VerifiedMediaMeta {
+    len: u64,
+    modified_nanos: u128,
+    epoch: u64,
+}
+
+#[derive(Default)]
+pub(super) struct VerifiedMediaCache {
+    entries: Mutex<std::collections::HashMap<(String, String), VerifiedMediaMeta>>,
+}
+
+impl VerifiedMediaCache {
+    fn file_meta(path: &Path) -> Option<(u64, u128)> {
+        let meta = fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return None;
+        }
+        let modified_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        Some((meta.len(), modified_nanos))
+    }
+
+    fn is_verified(&self, profile: &str, sha: &str, len: u64, modified_nanos: u128, epoch: u64) -> bool {
+        let Ok(guard) = self.entries.lock() else {
+            return false;
+        };
+        guard
+            .get(&(profile.to_owned(), sha.to_owned()))
+            .is_some_and(|m| m.len == len && m.modified_nanos == modified_nanos && m.epoch == epoch)
+    }
+
+    fn record(&self, profile: &str, sha: &str, len: u64, modified_nanos: u128, epoch: u64) {
+        let Ok(mut guard) = self.entries.lock() else {
+            return;
+        };
+        let key = (profile.to_owned(), sha.to_owned());
+        if guard.len() >= MAX_VERIFIED_MEDIA_ENTRIES && !guard.contains_key(&key) {
+            guard.clear();
+        }
+        guard.insert(
+            key,
+            VerifiedMediaMeta {
+                len,
+                modified_nanos,
+                epoch,
+            },
+        );
+    }
+}
+
+static VERIFIED_MEDIA_CACHE: std::sync::LazyLock<VerifiedMediaCache> =
+    std::sync::LazyLock::new(VerifiedMediaCache::default);
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_verified_cached_media_with_cache(
+    cache: &VerifiedMediaCache,
+    profile: &str,
+    file_path: &Path,
+    expected_sha: &str,
+    media_epoch: u64,
+    dest_path: &str,
+    content_type: &str,
+    content_disposition: &str,
+    range_header: Option<&str>,
+    head_only: bool,
+) -> Result<Option<(Reply, bool, usize)>> {
+    let Some((len, modified_nanos)) = VerifiedMediaCache::file_meta(file_path) else {
+        return Ok(None);
+    };
+    let total = len as usize;
+    if cache.is_verified(profile, expected_sha, len, modified_nanos, media_epoch) {
+        if head_only {
+            let reply = build_media_head_or_slice_response(
+                dest_path,
+                total,
+                content_type,
+                content_disposition,
+                range_header,
+                true,
+                None,
+            )?;
+            return Ok(Some((reply, false, 0)));
+        }
+        if let Some(raw_range) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
+            return match parse_byte_range(raw_range, total) {
+                Ok((start, end)) => {
+                    use std::io::{Read, Seek, SeekFrom};
+                    let slice_len = end - start + 1;
+                    let Ok(mut file) = fs::File::open(file_path) else {
+                        return Ok(None);
+                    };
+                    if file.seek(SeekFrom::Start(start as u64)).is_err() {
+                        return Ok(None);
+                    }
+                    let mut buf = vec![0u8; slice_len];
+                    if file.read_exact(&mut buf).is_err() {
+                        return Ok(None);
+                    }
+                    let reply = build_media_head_or_slice_response(
+                        dest_path,
+                        total,
+                        content_type,
+                        content_disposition,
+                        range_header,
+                        false,
+                        Some(buf),
+                    )?;
+                    Ok(Some((reply, false, slice_len)))
+                }
+                Err(()) => {
+                    let reply = build_media_head_or_slice_response(
+                        dest_path,
+                        total,
+                        content_type,
+                        content_disposition,
+                        range_header,
+                        false,
+                        None,
+                    )?;
+                    Ok(Some((reply, false, 0)))
+                }
+            };
+        }
+        let Ok(bytes) = fs::read(file_path) else {
+            return Ok(None);
+        };
+        if bytes.len() as u64 != len {
+            return Ok(None);
+        }
+        let bytes_read = bytes.len();
+        let reply = build_media_response(
+            dest_path,
+            bytes,
+            content_type,
+            content_disposition,
+            range_header,
+            false,
+        )?;
+        return Ok(Some((reply, false, bytes_read)));
+    }
+
+    let Ok(bytes) = fs::read(file_path) else {
+        return Ok(None);
+    };
+    if bytes.is_empty() || hash(&bytes) != expected_sha {
+        return Ok(None);
+    }
+    let bytes_read = bytes.len();
+    cache.record(profile, expected_sha, len, modified_nanos, media_epoch);
+    let reply = build_media_response(
+        dest_path,
+        bytes,
+        content_type,
+        content_disposition,
+        range_header,
+        head_only,
+    )?;
+    Ok(Some((reply, true, bytes_read)))
 }
 
 fn media_cache_lookup(db: &Connection, path: &str) -> Result<Option<(String, String, String)>> {
@@ -673,9 +874,29 @@ impl ChatFileBatchSession {
 
     fn read_cached(&self, path: &str) -> Option<Vec<u8>> {
         let (file_path, expected_sha) = self.cached_entries.get(path)?;
-        if let Ok(bytes) = fs::read(file_path) {
-            if !bytes.is_empty() && hash(&bytes) == *expected_sha {
-                return Some(bytes);
+        if let Some((len, modified_nanos)) = VerifiedMediaCache::file_meta(file_path) {
+            if let Ok(bytes) = fs::read(file_path) {
+                if bytes.len() as u64 == len && !bytes.is_empty() {
+                    if VERIFIED_MEDIA_CACHE.is_verified(
+                        &self.profile,
+                        expected_sha,
+                        len,
+                        modified_nanos,
+                        self.media_epoch,
+                    ) {
+                        return Some(bytes);
+                    }
+                    if hash(&bytes) == *expected_sha {
+                        VERIFIED_MEDIA_CACHE.record(
+                            &self.profile,
+                            expected_sha,
+                            len,
+                            modified_nanos,
+                            self.media_epoch,
+                        );
+                        return Some(bytes);
+                    }
+                }
             }
         }
         if let Ok(mut stale) = self.stale_keys.lock() {
@@ -1634,20 +1855,20 @@ fn forward_request(
     };
     if let Some((cache_root, cache_profile, sha, ct, disp)) = media_hit {
         let file_path = media_cache_dir(&cache_root, &cache_profile).join(&sha);
-        if let Ok(bytes) = fs::read(&file_path) {
-            if !bytes.is_empty() && hash(&bytes) == sha {
-                return Ok((
-                    build_media_response(
-                        dest.path(),
-                        bytes,
-                        &ct,
-                        &disp,
-                        range_header.as_deref(),
-                        method_is_head,
-                    )?,
-                    None,
-                ));
-            }
+        let epoch = MEDIA_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+        if let Some((reply, _, _)) = read_verified_cached_media_with_cache(
+            &VERIFIED_MEDIA_CACHE,
+            &cache_profile,
+            &file_path,
+            &sha,
+            epoch,
+            dest.path(),
+            &ct,
+            &disp,
+            range_header.as_deref(),
+            method_is_head,
+        )? {
+            return Ok((reply, None));
         }
         if let Some(ref key) = media_cache_key {
             if let Ok(guard) = state.lock_vault() {
@@ -2371,6 +2592,7 @@ mod chat_file_tests {
                 screenshot_key: super::super::hash(b"media-test"),
                 root: root.clone(),
                 preview: None,
+                search_docs_cache: None,
             },
             client: None,
         })?;
@@ -2678,6 +2900,7 @@ mod chat_file_tests {
                 screenshot_key: super::super::hash(b"offline-chat-test"),
                 root: root.clone(),
                 preview: None,
+                search_docs_cache: None,
             },
             client: None,
         })?;
