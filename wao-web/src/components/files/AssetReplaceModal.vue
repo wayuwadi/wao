@@ -106,12 +106,23 @@ watch(() => [session.account?.accountId, session.userId], () => {
   dismissConfirmation()
   emit('close')
 }, { flush: 'sync' })
-onMounted(() => window.addEventListener('beforeunload', beforeUnload))
+function onKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (saving.value || confirmation.value || conflict.value) return
+    event.preventDefault()
+    void save()
+  }
+}
+onMounted(() => {
+  window.addEventListener('beforeunload', beforeUnload)
+  window.addEventListener('keydown', onKeydown)
+})
 onBeforeUnmount(() => {
   disposed = true
   generation++
   selected.value = null
   window.removeEventListener('beforeunload', beforeUnload)
+  window.removeEventListener('keydown', onKeydown)
 })
 async function save() {
   if (saving.value || confirmation.value || conflict.value) return
@@ -191,9 +202,10 @@ function discardReplacement() {
     @close="close"
   >
     <form class="replace-content" @submit.prevent="save">
-      <b class="target-name">{{ target.name }}</b>
-      <p>确认后将替换原文件内容，原访问地址、项目归属和自定义名称保持不变。</p>
-      <div class="retained-url">{{ absoluteUrl(target.url) }}</div>
+      <div class="target-header">
+        <b class="target-name">{{ target.name }}</b>
+        <div class="retained-url">{{ absoluteUrl(target.url) }}</div>
+      </div>
       <button
         type="button"
         class="file-picker"
@@ -205,10 +217,10 @@ function discardReplacement() {
         @drop.prevent="drop"
       >
         <i class="ri-upload-2-line" aria-hidden="true"></i>
-        {{ selected ? selected.name : '拖入新文件，或点击选择' }}
+        <span>{{ selected ? selected.name : '拖入新文件，或点击选择' }}</span>
       </button>
       <input ref="input" type="file" :accept="target.kind === 'html' ? '.html,.htm' : undefined" hidden :disabled="saving" @change="pick" />
-      <small>{{ target.kind === 'html' ? '支持 UTF-8 HTML，最大 10MB' : '文件大小沿用系统上传限制；下载文件名会更新为新文件名' }}</small>
+      <small class="replace-hint">{{ target.kind === 'html' ? 'UTF-8 HTML · 最大 10MB' : '原访问地址保持不变' }}</small>
       <p v-if="error" class="replace-error" role="alert">{{ error }}</p>
       <div v-if="conflict" class="replace-conflict" role="alert">
         <p>网页已在另一处更新，所选文件已保留。{{ readingConflict ? '正在读取最新版本…' : '请决定是否仍用所选文件替换最新内容。' }}</p>
@@ -218,7 +230,7 @@ function discardReplacement() {
           <WaoButton v-else :disabled="saving || readingConflict" @click="overwrite">仍替换</WaoButton>
         </div>
       </div>
-      <p v-if="saving && !readingConflict" role="status">上传保存中，请稍候…</p>
+      <p v-if="saving && !readingConflict" class="replace-status" role="status">上传保存中，请稍候…</p>
     </form>
     <template #footer>
       <div class="replace-actions">
@@ -231,27 +243,70 @@ function discardReplacement() {
 </template>
 
 <style scoped>
-.replace-content { padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-3); }
-.target-name, .retained-url, .file-picker { overflow-wrap: anywhere; }
-p, small { color: var(--wao-text-3); font-size: var(--wao-font-help); line-height: var(--wao-line-body); }
-.retained-url { padding: var(--wao-space-1); border-radius: var(--wao-radius-control); background: var(--wao-bg-sub); font-size: var(--wao-font-caption); }
+.replace-content {
+  padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-3);
+  display: grid;
+  gap: var(--wao-space-2);
+}
+.target-header {
+  display: grid;
+  gap: var(--wao-space-1);
+}
+.target-name {
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  overflow-wrap: anywhere;
+}
+.retained-url, .file-picker { overflow-wrap: anywhere; }
+.replace-hint,
+.replace-status,
+.replace-conflict p {
+  margin: 0;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  line-height: var(--wao-line-body);
+}
+.retained-url {
+  padding: var(--wao-space-1) var(--wao-space-2);
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  font-family: var(--wao-font-mono);
+}
 .file-picker {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wao-space-1);
   width: 100%;
-  min-height: 76px;
-  margin: var(--wao-space-2) 0 var(--wao-space-1);
+  min-height: 80px;
   border: 1px dashed var(--wao-line-control);
   border-radius: var(--wao-radius-control);
-  padding: var(--wao-space-1) var(--wao-space-2);
-  background: var(--wao-bg-card);
+  padding: var(--wao-space-2);
+  background: var(--wao-bg-sub);
   color: var(--wao-text);
   font: inherit;
   cursor: pointer;
 }
+.file-picker:hover:not(:disabled) {
+  border-color: var(--wao-primary);
+  background: var(--wao-bg-hover);
+}
 .file-picker.dragging { border-color: var(--wao-primary); background: var(--wao-primary-soft); }
 .file-picker:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 .file-picker:disabled { cursor: wait; opacity: 0.65; }
+.replace-conflict {
+  display: grid;
+  gap: var(--wao-space-2);
+  padding: var(--wao-space-2);
+  border: 1px solid var(--wao-warning-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-warning-bg);
+}
 .replace-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--wao-space-1); }
-.replace-error { color: var(--wao-danger-strong); }
+.replace-error { margin: 0; color: var(--wao-danger-strong); font-size: var(--wao-font-help); }
 @media (max-width: 650px) { .replace-content { padding: var(--wao-space-2); } }
 </style>
