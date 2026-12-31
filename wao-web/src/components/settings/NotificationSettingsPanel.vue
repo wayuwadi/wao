@@ -30,12 +30,12 @@ const dirty = computed(() => Boolean(snapshot.value && system.value && personal.
     || JSON.stringify(personal.value) !== JSON.stringify(snapshot.value!.personal)))
 
 const systemRows: Array<{ key: BooleanSystemPolicyKey; title: string; detail: string }> = [
-  { key: 'taskActivity', title: '任务普通动态', detail: '新建、状态变化、子任务与普通评论；默认关闭以减少噪音' },
-  { key: 'taskSuccess', title: '任务成功通知', detail: '任务进入已完成时推送；默认关闭' },
-  { key: 'manualTask', title: '人工通知任务', detail: '允许成员在任务详情明确点击后发送一张任务卡片' },
+  { key: 'taskActivity', title: '任务普通动态', detail: '新建、状态变化与评论（默认关闭）' },
+  { key: 'taskSuccess', title: '任务成功通知', detail: '任务完成时推送（默认关闭）' },
+  { key: 'manualTask', title: '人工通知任务', detail: '成员在任务详情主动发送通知' },
   { key: 'reminders', title: '站内提醒', detail: '日程和自动化定时提醒' },
-  { key: 'deliveryFailure', title: 'Jenkins 失败通知', detail: '构建或部署失败时发送真实失败阶段；成功通知遵守群通知总开关与沉默时段' },
-  { key: 'automation', title: '自动触发说明', detail: '闲置派工、HTTP 巡检等无人操作场景说明为什么启动' },
+  { key: 'deliveryFailure', title: 'Jenkins 失败通知', detail: '构建或部署失败时发送失败阶段' },
+  { key: 'automation', title: '自动触发说明', detail: '闲置派工、HTTP 巡检等自动触发原因' },
 ]
 
 const quietNow = computed(() => {
@@ -48,7 +48,7 @@ const quietNow = computed(() => {
 })
 
 const personalRows: Array<{ key: keyof PersonalNotificationPolicy; title: string; detail: string }> = [
-  { key: 'enabled', title: '我的站内通知', detail: '只影响当前账号的通知中心动态与未读数' },
+  { key: 'enabled', title: '我的站内通知', detail: '仅控制当前账号通知中心与未读数' },
 ]
 
 async function load() {
@@ -112,31 +112,31 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
 <template>
   <div class="notification-settings">
     <header>
-      <div><h1>通知设置</h1><p>系统通知由管理员共享管理；站内偏好只属于当前成员。</p></div>
-      <span v-if="saving" class="save-state"><i class="ri-loader-4-line spin"></i>保存中</span>
-      <span v-else-if="savedAt" class="save-state saved"><i class="ri-check-line"></i>{{ savedAt }} 已保存</span>
+      <div><h1>通知设置</h1></div>
+      <span v-if="saving" class="save-state"><i class="ri-loader-4-line" aria-hidden="true"></i>保存中</span>
+      <span v-else-if="savedAt" class="save-state saved"><i class="ri-check-line" aria-hidden="true"></i>{{ savedAt }} 已保存</span>
     </header>
 
     <div v-if="loading && !snapshot" class="panel-state" aria-busy="true"></div>
     <div v-else-if="error && !snapshot" class="panel-state error" role="alert">
-      <i class="ri-wifi-off-line"></i>{{ error }}<button type="button" @click="load">重新加载</button>
+      <i class="ri-wifi-off-line" aria-hidden="true"></i>{{ error }}<button type="button" @click="load">重新加载</button>
     </div>
     <template v-else-if="snapshot && system && personal">
       <div v-if="error" class="inline-error" role="alert">{{ error }}<button type="button" @click="save">重试保存</button></div>
 
       <section class="policy-card">
-        <div class="policy-head"><div><h2>系统 · 共享通知策略</h2><p>全组织共享。每日提醒保存为 WAO 站内记录；其他通知按各自渠道处理。</p></div><span>{{ snapshot.canManageSystem ? '管理员可编辑' : '仅管理员可编辑' }}</span></div>
+        <div class="policy-head"><div><h2>系统 · 共享通知策略</h2></div><span class="scope-tag">{{ snapshot.canManageSystem ? '管理员可编辑' : '仅管理员可编辑' }}</span></div>
         <div class="effective-state" :class="{ quiet: quietNow, off: !snapshot.system.enabled }">
-          <i :class="!snapshot.system.enabled ? 'ri-notification-off-line' : quietNow ? 'ri-moon-clear-line' : 'ri-notification-3-line'"></i>
-          <span><b>{{ !snapshot.system.enabled ? '系统通知总开关已关闭' : quietNow ? '当前处于沉默时段' : '总开关已开启，仍需检查通知类型' }}</b><small>按已读取的保存配置判断 · 上海时间（UTC+8）</small></span>
+          <i :class="!snapshot.system.enabled ? 'ri-notification-off-line' : quietNow ? 'ri-moon-clear-line' : 'ri-notification-3-line'" aria-hidden="true"></i>
+          <span><b>{{ !snapshot.system.enabled ? '系统通知总开关已关闭' : quietNow ? '当前处于沉默时段' : '总开关已开启，仍需检查通知类型' }}</b><small>已保存配置 · 上海时间（UTC+8）</small></span>
         </div>
         <p v-if="dirty" class="draft-status" role="status">下方有未保存修改，当前生效状态不会随草稿改变。</p>
         <label class="policy-row" id="notification-system-enabled">
-          <span><b>系统通知总开关</b><small>控制 WAO 业务通知；已保存的记录仍保留</small></span>
+          <span><b>系统通知总开关</b><small>控制 WAO 业务通知，不影响已保存记录</small></span>
           <WaoSwitch v-model="system.enabled" aria-label="系统通知总开关" :disabled="!snapshot.canManageSystem || saving" />
         </label>
         <div class="quiet-row" id="notification-quiet-hours">
-          <label><span><b>每日沉默时段</b><small>受此策略控制的通知在时段内直接跳过，不积压到次日补发</small></span><WaoSwitch v-model="system.quietHoursEnabled" aria-label="每日沉默时段" :disabled="!snapshot.canManageSystem || saving" /></label>
+          <label><span><b>每日沉默时段</b><small>时段内跳过通知，不积压补发</small></span><WaoSwitch v-model="system.quietHoursEnabled" aria-label="每日沉默时段" :disabled="!snapshot.canManageSystem || saving" /></label>
           <div class="quiet-times" :class="{ disabled: !system.quietHoursEnabled }">
             <input v-model="system.quietStart" type="time" aria-label="沉默开始时间" :disabled="!snapshot.canManageSystem || saving || !system.quietHoursEnabled" />
             <span>至</span>
@@ -151,7 +151,7 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
       </section>
 
       <section class="policy-card" id="notification-personal">
-        <div class="policy-head"><div><h2>个人 · 站内通知中心</h2><p>按当前登录成员隔离，不改变其他成员看到的动态。</p></div><span>仅自己</span></div>
+        <div class="policy-head"><div><h2>个人 · 站内通知中心</h2></div><span class="scope-tag">仅自己</span></div>
         <label v-for="row in personalRows" :key="row.key" class="policy-row">
           <span><b>{{ row.title }}</b><small>{{ row.detail }}</small></span>
           <WaoSwitch v-model="personal[row.key]" :aria-label="row.title" :disabled="saving" />
@@ -166,38 +166,38 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
 </template>
 
 <style scoped>
-.draft-status { margin: 10px 16px; font-size: var(--wao-font-help); color: var(--wao-warning-strong); }
+.draft-status { margin: 8px 16px 4px; font-size: var(--wao-font-help); color: var(--wao-warning-strong); }
 [id^="notification-"] { scroll-margin-top: 20px; }
 .notification-settings { max-width: 820px; display: grid; gap: 14px; padding-bottom: var(--wao-space-3); }
 header { display: flex; align-items: center; gap: 16px; }
 header > div { flex: 1; }
 h1, h2, p { margin: 0; }
-h1 { font-size: var(--wao-font-title); }
-header p, .policy-head p { margin-top: 5px; color: var(--wao-text-weak); font-size: var(--wao-font-caption); }
-.save-state { color: var(--wao-text-3); font-size: var(--wao-font-caption); display: inline-flex; gap: 5px; }
-.save-state.saved { color: var(--wao-success); }
-.policy-card { border: 1px solid var(--wao-line); border-radius: 12px; background: var(--wao-bg-card); overflow: hidden; }
-.policy-head { padding: 15px 16px; background: var(--wao-bg-sub); display: flex; align-items: center; gap: 12px; }
+h1 { font-size: var(--wao-font-title); color: var(--wao-text); }
+.save-state { color: var(--wao-text-3); font-size: var(--wao-font-caption); display: inline-flex; align-items: center; gap: 5px; }
+.save-state.saved { color: var(--wao-success-strong); }
+.policy-card { border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); overflow: hidden; }
+.policy-head { padding: 13px 16px; display: flex; align-items: center; gap: 12px; }
 .policy-head > div { flex: 1; }
-.policy-head h2 { font-size: var(--wao-font-body); }
-.policy-head > span { color: var(--wao-primary-text); font-size: var(--wao-font-caption); }
-.policy-row { min-height: 58px; padding: 8px 16px; border-top: 1px solid var(--wao-divider); display: flex; align-items: center; gap: 12px; }
-.policy-row > span:first-child { flex: 1; min-width: 0; display: grid; gap: 3px; }
-.policy-row b { font-size: var(--wao-font-body); }
-.policy-row small { color: var(--wao-text-3); font-size: var(--wao-font-help); line-height: 1.5; }
-.effective-state { margin: 12px 16px 4px; padding: 10px 12px; border-radius: 9px; display: flex; align-items: center; gap: 9px; color: var(--wao-success); background: color-mix(in srgb, var(--wao-success) 9%, transparent); }
+.policy-head h2 { font-size: var(--wao-font-body); color: var(--wao-text); }
+.scope-tag { padding: 2px 8px; border-radius: var(--wao-radius-pill); border: 1px solid var(--wao-line); background: var(--wao-bg-sub); color: var(--wao-text-3); font-size: var(--wao-font-caption); white-space: nowrap; }
+.policy-row { min-height: 54px; padding: 8px 16px; border-top: 1px solid var(--wao-divider); display: flex; align-items: center; gap: 12px; }
+.policy-row > span:first-child { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.policy-row b { font-size: var(--wao-font-body); color: var(--wao-text); }
+.policy-row small { color: var(--wao-text-3); font-size: var(--wao-font-help); line-height: 1.45; }
+.effective-state { margin: 0 16px 10px; padding: 9px 12px; border-radius: var(--wao-radius-control); display: flex; align-items: center; gap: 9px; color: var(--wao-success-strong); background: var(--wao-success-bg); }
 .effective-state.quiet { color: var(--wao-warning-strong); background: var(--wao-warning-bg); }
-.effective-state.off { color: var(--wao-text-weak); background: var(--wao-bg-sub); }
+.effective-state.off { color: var(--wao-text-2); background: var(--wao-bg-sub); }
 .effective-state > span { display: grid; gap: 2px; }
 .effective-state small { font-size: var(--wao-font-caption); color: var(--wao-text-3); }
 .quiet-row { padding: 10px 16px 14px; border-top: 1px solid var(--wao-divider); display: grid; gap: 10px; }
 .quiet-row > label { display: flex; align-items: center; gap: 12px; }
-.quiet-row > label > span:first-child { flex: 1; display: grid; gap: 3px; }
-.quiet-row b { font-size: var(--wao-font-body); }
+.quiet-row > label > span:first-child { flex: 1; display: grid; gap: 2px; }
+.quiet-row b { font-size: var(--wao-font-body); color: var(--wao-text); }
 .quiet-row small { color: var(--wao-text-3); font-size: var(--wao-font-help); }
-.quiet-times { display: flex; align-items: center; gap: 8px; padding-left: 12px; }
-.quiet-times.disabled { opacity: .55; }
-.quiet-times input { padding: 6px 8px; border: 1px solid var(--wao-line); border-radius: 7px; color: var(--wao-text); background: var(--wao-bg-card); }
+.quiet-times { display: flex; align-items: center; gap: 8px; padding-left: 12px; color: var(--wao-text-2); }
+.quiet-times small { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
+.quiet-times.disabled { opacity: .6; }
+.quiet-times input { padding: 6px 8px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); color: var(--wao-text); background: var(--wao-bg-card); }
 footer {
   position: sticky;
   bottom: 0;
@@ -234,13 +234,13 @@ footer::after {
   background: var(--wao-bg-page);
 }
 footer span { flex: 1; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
-footer button, .panel-state button, .inline-error button { padding: 7px 12px; border: 0; border-radius: var(--wao-radius-control); background: var(--wao-primary); color: var(--wao-on-primary); cursor: pointer; }
+footer button { padding: 7px 14px; border: 0; border-radius: var(--wao-radius-control); background: var(--wao-primary); color: var(--wao-on-primary); cursor: pointer; }
+footer button:hover:not(:disabled) { background: var(--wao-primary-hover); }
 footer button:disabled { opacity: .5; cursor: default; }
-.panel-state { min-height: 180px; border: 1px solid var(--wao-line); border-radius: 12px; color: var(--wao-text-weak); display: flex; align-items: center; justify-content: center; gap: 8px; }
+.panel-state button, .inline-error button { padding: 6px 12px; border: 1px solid var(--wao-danger-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-danger-strong); cursor: pointer; }
+.panel-state { min-height: 180px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); color: var(--wao-text-2); display: flex; align-items: center; justify-content: center; gap: 8px; }
 .panel-state.error, .inline-error { color: var(--wao-danger-strong); }
-.inline-error { padding: 9px 12px; border: 1px solid var(--wao-danger-line); border-radius: 8px; background: var(--wao-danger-bg); display: flex; align-items: center; gap: 8px; }
+.inline-error { padding: 9px 12px; border: 1px solid var(--wao-danger-line); border-radius: var(--wao-radius-control); background: var(--wao-danger-bg); display: flex; align-items: center; gap: 8px; }
 .inline-error button { margin-left: auto; }
-.spin { animation: spin .9s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (max-width: 640px) { .policy-head { align-items: flex-start; }.policy-row { padding: 10px 12px; } }
+@media (max-width: 640px) { .policy-head { align-items: flex-start; } .policy-row { padding: 10px 12px; } }
 </style>
