@@ -9,6 +9,7 @@ import { usePreferenceStore } from '@/stores/preferences'
 import { useNoteDisplayPreferences } from '@/composables/noteDisplayPreferences'
 import NoteOriginalReader from '@/components/notes/NoteOriginalReader.vue'
 import NoteReadingImages from '@/components/notes/NoteReadingImages.vue'
+import NoteSourcePill from '@/components/notes/NoteSourcePill.vue'
 import { imageDisplayName } from '@/utils/imageDisplayName'
 import NoteWidthSwitch from '@/components/notes/NoteWidthSwitch.vue'
 import NoteAiStageButton from '@/components/notes/NoteAiStageButton.vue'
@@ -886,20 +887,107 @@ function toggleCardBacklinks(noteId: string) {
 function backlinksForNote(note: Doc): WikiBacklinkItem[] {
   return wikiBacklinkIndex.value.getBacklinks('note', note.id, note.backlinks ?? [])
 }
+const BACKLINK_JUMP_HIGHLIGHT_MS = 1800
+const readerSearchFocus = ref<{ id: string; term: string }>({ id: '', term: '' })
+const readerSearchRequest = ref(0)
+let backlinkJumpTimer: ReturnType<typeof setTimeout> | null = null
+let backlinkJumpEl: HTMLElement | null = null
+let backlinkJumpSeq = 0
+
+function clearBacklinkJumpHighlight() {
+  if (backlinkJumpTimer !== null) {
+    clearTimeout(backlinkJumpTimer)
+    backlinkJumpTimer = null
+  }
+  if (backlinkJumpEl) {
+    backlinkJumpEl.classList.remove('note-backlink-jump-highlight')
+    backlinkJumpEl.removeAttribute('data-jump-highlighted')
+    backlinkJumpEl = null
+  }
+}
+
+function resolveBacklinkFindTerm(currentTitle: string | null | undefined, item: WikiBacklinkItem): string {
+  const title = (currentTitle ?? '').trim()
+  const snippet = (item.snippet ?? '').trim().replace(/…+$/, '').trim()
+  if (title && (!snippet || snippet.includes(title))) {
+    return title
+  }
+  if (snippet) {
+    return snippet.slice(0, 36).trim()
+  }
+  return title
+}
+
+function findJumpTargetBlock(container: HTMLElement, term: string): HTMLElement | null {
+  const hit = container.querySelector<HTMLElement>('.content-search-hit')
+  if (hit) {
+    return hit.closest<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, td, th, pre') ?? hit
+  }
+  const needle = term.trim().toLowerCase()
+  if (!needle) return null
+  const blocks = container.querySelectorAll<HTMLElement>(
+    '.tiptap p, .tiptap li, .tiptap blockquote, .tiptap h1, .tiptap h2, .tiptap h3, .tiptap h4, .tiptap td, .tiptap th, .tiptap pre, .focus-note-excerpt p',
+  )
+  for (const block of blocks) {
+    if ((block.textContent ?? '').toLowerCase().includes(needle)) {
+      return block
+    }
+  }
+  return null
+}
+
+async function scheduleNoteJumpHighlight(container: HTMLElement | null | undefined, term: string) {
+  const needle = term.trim()
+  if (!container || !needle) return
+  const seq = ++backlinkJumpSeq
+  for (let attempt = 0; attempt < 30; attempt++) {
+    await nextTick()
+    if (seq !== backlinkJumpSeq) return
+    const isLiveProseMirror = Boolean(container.querySelector('.tiptap.ProseMirror'))
+    const hasSearchHit = Boolean(container.querySelector('.content-search-hit'))
+    const target = findJumpTargetBlock(container, needle)
+    const ready = Boolean(target) && (!isLiveProseMirror || (hasSearchHit && Boolean(target?.getAttribute('data-uid'))) || attempt >= 12)
+    if (ready && target) {
+      clearBacklinkJumpHighlight()
+      const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      target.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+      target.classList.add('note-backlink-jump-highlight')
+      target.setAttribute('data-jump-highlighted', 'true')
+      backlinkJumpEl = target
+      backlinkJumpTimer = setTimeout(() => {
+        clearBacklinkJumpHighlight()
+      }, BACKLINK_JUMP_HIGHLIGHT_MS)
+      return
+    }
+    if (attempt < 29) {
+      await new Promise<void>(resolve => setTimeout(resolve, 40))
+    }
+  }
+}
+
 const readingBacklinks = computed(() => readingNote.value ? backlinksForNote(readingNote.value) : [])
-function openNoteBacklink(item: WikiBacklinkItem) {
+function openNoteBacklink(item: WikiBacklinkItem, sourceNote?: Doc | null) {
+  const current = sourceNote ?? readingNote.value
+  const findTerm = resolveBacklinkFindTerm(current ? displayedTitle(current) : '', item)
+  const findQuery = findTerm ? { find: findTerm, findRequest: String(Date.now()) } : {}
   if (item.sourceType === 'note') {
     if (reading.value) {
-      void selectReadingNote(item.sourceId)
+      void selectReadingNote(item.sourceId).then(() => {
+        if (findTerm) {
+          readerSearchFocus.value = { id: item.sourceId, term: findTerm }
+          readerSearchRequest.value++
+          void scheduleNoteJumpHighlight(readerPage.value, findTerm)
+        }
+      })
     } else {
-      void router.push({ path: '/notes', query: { note: item.sourceId } })
+      void router.push({ path: '/notes', query: { note: item.sourceId, ...findQuery } })
     }
     return
   }
   const kb = (item.sourceKbId ? data.kbs.find(k => k.id === item.sourceKbId) : undefined)
     ?? data.kbs.find(k => k.folders.some(f => f.docs.includes(item.sourceId)))
   if (reading.value) void stopReading()
-  if (kb) void router.push({ path: `/kb/${kb.id}`, query: { doc: item.sourceId } })
+  if (kb) void router.push({ path: `/kb/${kb.id}`, query: { doc: item.sourceId, ...findQuery } })
   else void router.push('/knowledge')
 }
 useSpeechBlockHighlight({
@@ -1506,7 +1594,11 @@ async function locateSearchNote(id: string, term: string, body = true) {
   if (!expandedIds.value.includes(id)) expandedIds.value.push(id)
   await nextTick()
   const card = Array.from(notesList.value?.querySelectorAll<HTMLElement>('[data-note-id]') ?? []).find(el => el.dataset.noteId === id)
-  card?.scrollIntoView?.({ block: 'center' })
+  const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  card?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+  if (body && term.trim()) {
+    void scheduleNoteJumpHighlight(card, term)
+  }
   if (!body) card?.focus({ preventScroll: true })
 }
 let lastSearchRoute = ''
@@ -1639,7 +1731,7 @@ onMounted(() => {
 watch([loadMoreButton, limit], () => void nextTick(syncLoadMoreObserver))
 onMounted(() => { void initializeNoteWorkflow(session.currentUser.id); void loadServerWorkflows(); document.addEventListener('visibilitychange', onWorkflowVisibility); window.addEventListener('blur', onWorkflowBlur); window.addEventListener('focus', onWorkflowFocus); window.addEventListener('pointerdown', onOutsideReaderMore); window.addEventListener('keydown', onReaderKeydown) })
 onBeforeUnmount(() => { workflowDisposed = true; workflowGeneration++; pinsRequest++; document.removeEventListener('visibilitychange', onWorkflowVisibility); window.removeEventListener('blur', onWorkflowBlur); window.removeEventListener('focus', onWorkflowFocus) })
-onBeforeUnmount(() => { if (reading.value) restoreReaderBackground(); clearCardClickTimer(); notePreviewResizeObserver?.disconnect(); notesListResizeObserver?.disconnect(); loadMoreObserver?.disconnect(); if (previewFrame) cancelAnimationFrame(previewFrame); window.removeEventListener('resize', updateMasonryColumnCount); window.removeEventListener('resize', measureAllNotePreviews); window.removeEventListener('resize', onReaderResize); window.removeEventListener('resize', positionDeleteConfirmation); document.removeEventListener('scroll', positionDeleteConfirmation, true); window.removeEventListener('pointerdown', onOutsideDeleteConfirmation); window.removeEventListener('keydown', onDeleteConfirmationKeydown); if (workflowTimer) { clearTimeout(workflowTimer); workflowTimer = undefined } window.removeEventListener('pointerdown', onOutsideReaderMore); window.removeEventListener('keydown', onReaderKeydown); window.removeEventListener('scroll', onNotesScroll) })
+onBeforeUnmount(() => { backlinkJumpSeq++; clearBacklinkJumpHighlight(); if (reading.value) restoreReaderBackground(); clearCardClickTimer(); notePreviewResizeObserver?.disconnect(); notesListResizeObserver?.disconnect(); loadMoreObserver?.disconnect(); if (previewFrame) cancelAnimationFrame(previewFrame); window.removeEventListener('resize', updateMasonryColumnCount); window.removeEventListener('resize', measureAllNotePreviews); window.removeEventListener('resize', onReaderResize); window.removeEventListener('resize', positionDeleteConfirmation); document.removeEventListener('scroll', positionDeleteConfirmation, true); window.removeEventListener('pointerdown', onOutsideDeleteConfirmation); window.removeEventListener('keydown', onDeleteConfirmationKeydown); if (workflowTimer) { clearTimeout(workflowTimer); workflowTimer = undefined } window.removeEventListener('pointerdown', onOutsideReaderMore); window.removeEventListener('keydown', onReaderKeydown); window.removeEventListener('scroll', onNotesScroll) })
 watch(() => session.currentUser.id, memberId => {
   workflowSnapshotLoaded = false
   serverWorkflows.value = {}
@@ -1839,6 +1931,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
             <template #heading-actions><button class="note-more-actions" type="button" :aria-label="`小记操作：${note.title}`" aria-haspopup="menu" @click.stop="openNoteMenu($event, note.id)"><i class="ri-more-line" aria-hidden="true"></i></button></template>
           </NoteComposer>
           <template v-else>
+          <NoteSourcePill :note="note" :markdown="displayedMarkdown(note)" :document="displayedContent(note).document" />
           <div class="note-content" @click.capture="openInlineImage($event, note)">
             <div v-if="cardCoverImages(note).length" class="note-cover-images" :class="{ expanded: isNotePreviewExpanded(note.id) }" aria-label="小记封面图">
               <button v-for="(image, index) in cardCoverImages(note)" :key="`${image.src}:${index}`" class="note-cover-image" type="button" :aria-label="`放大封面图：${imageDisplayName(image.alt, index + 1)}`" :title="imageDisplayName(image.alt, index + 1)" @click.stop="openImage(image, $event, cardImages(note), Math.max(0, cardImages(note).findIndex(item => item.src === image.src)))">
@@ -1869,7 +1962,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
                 :key="bl.sourceId"
                 type="button"
                 class="note-bl-item"
-                @click.stop="openNoteBacklink(bl)"
+                @click.stop="openNoteBacklink(bl, note)"
               >
                 <i :class="bl.sourceType === 'note' ? 'ri-sticky-note-line' : 'ri-file-text-line'" aria-hidden="true" />
                 <span class="note-bl-title">{{ bl.title }}</span>
@@ -1946,7 +2039,8 @@ onMounted(() => { void loadPins(); void loadTagColors() })
             <article :key="readingNote.id" ref="readerPage" class="reader-page" :class="{ 'has-speech-bar': speech.active }" @scroll="readerRestorePending = false">
               <div class="reader-columns"><div class="reader-article"><NoteComposer sketch-enabled v-if="readerEditing" ref="readingComposer" :key="`${session.currentUser.id}:${readingNote.id}:reading`" :note="readingNote" inline contained expanded autofocus :initial-position="readingEditAnchor?.position" :initial-viewport-top="readingEditAnchor?.viewportTop" :tag-options="availableTags" :tag-counts="tagCounts" @draft-change="onDraftChange(readingNote.id, $event)" @tag-created="tagNames = [...new Set([...tagNames, $event])]" @saved="finishReadingEdit($event)" @image-reference="locateReadingImage" @close="finishReadingEdit()" @exit-cancelled="afterReadingEdit = undefined" /><NoteOriginalReader v-else-if="originalsOpen" ref="readerOriginal" :doc-id="readingNote.id" :member-id="session.currentUser.id" :current-rev="readingNote.rev" image-references :active-image-reference="readerActiveImage" @reading-content="readerOriginalContent = $event" @image-reference="locateReadingImage" @source-change="changeOriginalSource" @ready="restoreReaderPosition" /><template v-else><div class="reader-meta"><span v-if="readingNote.systemGenerated">系统</span><time>{{ timeLabel(readingNote.updated || readingNote.created) }}</time><span v-if="noteCounts[readingNote.id] !== undefined">{{ noteCounts[readingNote.id]?.toLocaleString('zh-CN') ?? '' }} 字</span></div>
               <div v-if="displayedTags(readingNote).length" class="reader-tags"><TaskLabelChip v-for="tag in displayedTags(readingNote)" :key="tag" :tag="tag" /></div>
-              <div class="reader-content" @dblclick="editReadingNote"><div class="reader-body"><MarkdownEditor ref="readerEditor" :model-value="displayedMarkdown(readingNote)" :document="displayedContent(readingNote).document" :readonly="true" preview-images image-references note-media-copy :active-image-reference="readerActiveImage" bare advanced allow-h1 :min-height="0" @image-reference="locateReadingImage" @character-count="onNoteCharacterCount(readingNote.id, $event); restoreReaderPosition()" /></div></div>
+              <NoteSourcePill :note="readingNote" :markdown="displayedMarkdown(readingNote)" :document="displayedContent(readingNote).document" @navigate="stopReading" />
+              <div class="reader-content" @dblclick="editReadingNote"><div class="reader-body"><MarkdownEditor ref="readerEditor" :search-request="String(readerSearchRequest)" :search-term="readerSearchFocus.id === readingNote.id ? readerSearchFocus.term : ''" :model-value="displayedMarkdown(readingNote)" :document="displayedContent(readingNote).document" :readonly="true" preview-images image-references note-media-copy :active-image-reference="readerActiveImage" bare advanced allow-h1 :min-height="0" @image-reference="locateReadingImage" @character-count="onNoteCharacterCount(readingNote.id, $event); restoreReaderPosition()" /></div></div>
               <section v-if="readingBacklinks.length" class="reader-backlinks" aria-label="反向链接">
                 <button
                   type="button"
@@ -1963,7 +2057,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
                     :key="bl.sourceId"
                     type="button"
                     class="note-bl-item"
-                    @click="openNoteBacklink(bl)"
+                    @click="openNoteBacklink(bl, readingNote)"
                   >
                     <i :class="bl.sourceType === 'note' ? 'ri-sticky-note-line' : 'ri-file-text-line'" aria-hidden="true" />
                     <span class="note-bl-title">{{ bl.title }}</span>
@@ -2641,5 +2735,16 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .note-bl-arrow {
   flex: none;
   color: var(--wao-text-3);
+}
+:deep(.note-backlink-jump-highlight) {
+  background: var(--wao-speech-highlight-bg);
+  box-shadow: var(--wao-speech-highlight-ring);
+  border-radius: var(--wao-radius-control);
+  transition: background-color 0.24s ease, box-shadow 0.24s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  :deep(.note-backlink-jump-highlight) {
+    transition: none;
+  }
 }
 </style>

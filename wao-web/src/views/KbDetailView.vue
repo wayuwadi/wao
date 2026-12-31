@@ -691,9 +691,175 @@ const backlinks = computed(() => {
     }))
 })
 
+const BACKLINK_JUMP_HIGHLIGHT_MS = 1800
+const OUTLINE_JUMP_HIGHLIGHT_MS = 1500
+const backlinkJumpActive = ref(false)
+let backlinkJumpTimer: ReturnType<typeof setTimeout> | null = null
+let backlinkJumpEl: HTMLElement | null = null
+let backlinkJumpSeq = 0
+let lastBacklinkJumpKey = ''
+let outlineHighlightTimer: ReturnType<typeof setTimeout> | null = null
+let outlineHighlightEl: HTMLElement | null = null
+const outlineHighlightBand = ref<{ top: string; left: string; width: string; height: string } | null>(null)
+
+function clearBacklinkJumpHighlight() {
+  if (backlinkJumpTimer !== null) {
+    clearTimeout(backlinkJumpTimer)
+    backlinkJumpTimer = null
+  }
+  backlinkJumpActive.value = false
+  if (backlinkJumpEl) {
+    backlinkJumpEl.classList.remove('kb-backlink-jump-highlight')
+    backlinkJumpEl.removeAttribute('data-jump-highlighted')
+    backlinkJumpEl = null
+  }
+}
+
+function clearOutlineHeadingHighlight() {
+  if (outlineHighlightTimer !== null) {
+    clearTimeout(outlineHighlightTimer)
+    outlineHighlightTimer = null
+  }
+  outlineHighlightBand.value = null
+  if (outlineHighlightEl) {
+    outlineHighlightEl.classList.remove('kb-outline-jump-highlight')
+    outlineHighlightEl.removeAttribute('data-outline-highlighted')
+    outlineHighlightEl = null
+  }
+}
+
+function resolveBacklinkFindTerm(currentTitle: string | null | undefined, item: WikiBacklinkItem): string {
+  const title = (currentTitle ?? '').trim()
+  const snippet = (item.snippet ?? '').trim().replace(/…+$/, '').trim()
+  if (title && (!snippet || snippet.includes(title))) {
+    return title
+  }
+  if (snippet) {
+    return snippet.slice(0, 36).trim()
+  }
+  return title
+}
+
+function findDocJumpTargetBlock(container: HTMLElement, term: string): HTMLElement | null {
+  const hit = container.querySelector<HTMLElement>('.doc-body .tiptap .content-search-hit')
+  if (hit) {
+    return hit.closest<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, td, th, pre') ?? hit
+  }
+  const needle = term.trim().toLowerCase()
+  if (!needle) return null
+  const blocks = container.querySelectorAll<HTMLElement>(
+    '.doc-body .tiptap p, .doc-body .tiptap li, .doc-body .tiptap blockquote, .doc-body .tiptap h1, .doc-body .tiptap h2, .doc-body .tiptap h3, .doc-body .tiptap h4, .doc-body .tiptap td, .doc-body .tiptap th, .doc-body .tiptap pre',
+  )
+  for (const block of blocks) {
+    if ((block.textContent ?? '').toLowerCase().includes(needle)) {
+      return block
+    }
+  }
+  return null
+}
+
+function applyBacklinkJumpClass(target: HTMLElement) {
+  target.classList.add('kb-backlink-jump-highlight')
+  target.setAttribute('data-jump-highlighted', 'true')
+  backlinkJumpEl = target
+}
+
+async function scheduleDocJumpHighlight(term: string) {
+  const needle = term.trim()
+  if (!needle) return
+  const seq = ++backlinkJumpSeq
+  for (let attempt = 0; attempt < 30; attempt++) {
+    await nextTick()
+    if (seq !== backlinkJumpSeq) return
+    const root = scrollEl.value
+    if (root) {
+      const isLiveProseMirror = Boolean(root.querySelector('.doc-body .tiptap.ProseMirror'))
+      const hasSearchHit = Boolean(root.querySelector('.doc-body .tiptap .content-search-hit'))
+      const target = findDocJumpTargetBlock(root, needle)
+      const ready = Boolean(target) && (!isLiveProseMirror || hasSearchHit || attempt >= 10)
+      if (ready && target) {
+        clearBacklinkJumpHighlight()
+        backlinkJumpActive.value = true
+        const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        target.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+        if (!isLiveProseMirror || !hasSearchHit) {
+          applyBacklinkJumpClass(target)
+        }
+        backlinkJumpTimer = setTimeout(() => {
+          clearBacklinkJumpHighlight()
+        }, BACKLINK_JUMP_HIGHLIGHT_MS)
+        return
+      }
+    }
+    if (attempt < 29) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 40))
+    }
+  }
+}
+
+function highlightOutlineHeading(index: number) {
+  clearOutlineHeadingHighlight()
+  const root = scrollEl.value
+  if (!root) return
+  const heading = root.querySelectorAll<HTMLElement>('.doc-body .tiptap h1, .doc-body .tiptap h2, .doc-body .tiptap h3')[index]
+  if (!heading) return
+  const col = root.querySelector<HTMLElement>('.doc-col')
+  if (col) {
+    const colRect = col.getBoundingClientRect()
+    const headingRect = heading.getBoundingClientRect()
+    if (headingRect.height > 0 && headingRect.width > 0) {
+      outlineHighlightBand.value = {
+        top: `${Math.round(headingRect.top - colRect.top - 2)}px`,
+        left: `${Math.round(headingRect.left - colRect.left - 8)}px`,
+        width: `${Math.round(headingRect.width + 16)}px`,
+        height: `${Math.round(headingRect.height + 4)}px`,
+      }
+    }
+  }
+  const isLiveProseMirror = Boolean(root.querySelector('.doc-body .tiptap.ProseMirror'))
+  if (!isLiveProseMirror) {
+    heading.classList.add('kb-outline-jump-highlight')
+    heading.setAttribute('data-outline-highlighted', 'true')
+    outlineHighlightEl = heading
+  }
+  outlineHighlightTimer = setTimeout(() => {
+    clearOutlineHeadingHighlight()
+  }, OUTLINE_JUMP_HIGHLIGHT_MS)
+}
+
+watch(
+  [() => route.query.findRequest, () => route.query.find, () => route.query.match, docId, () => base.value?.bodyLoaded],
+  ([findRequest, find, match, currentDocId]) => {
+    if (match === 'title' || typeof find !== 'string' || !find.trim() || !currentDocId) return
+    const key = `${currentDocId}:${find.trim()}:${String(findRequest ?? '')}`
+    if (key === lastBacklinkJumpKey) return
+    lastBacklinkJumpKey = key
+    void scheduleDocJumpHighlight(find)
+  },
+  { immediate: true, flush: 'post' },
+)
+
+watch(docId, () => {
+  backlinkJumpSeq++
+  clearBacklinkJumpHighlight()
+  clearOutlineHeadingHighlight()
+})
+
 function openBacklink(item: WikiBacklinkItem) {
+  const findTerm = resolveBacklinkFindTerm(doc.value?.title, item)
+  const findQuery = findTerm ? { find: findTerm, findRequest: String(Date.now()) } : {}
   if (item.sourceType === 'note') {
-    void router.push({ path: '/notes', query: { note: item.sourceId } })
+    void router.push({ path: '/notes', query: { note: item.sourceId, ...findQuery } })
+    return
+  }
+  const targetKb = (item.sourceKbId ? data.kbs.find((kk) => kk.id === item.sourceKbId) : undefined)
+    ?? data.kbs.find((kk) => kk.folders.some((f) => f.docs.includes(item.sourceId)))
+  if (targetKb && targetKb.id !== kbId.value) {
+    void router.push({ path: `/kb/${targetKb.id}`, query: { doc: item.sourceId, ...findQuery } })
+    return
+  }
+  if (findTerm) {
+    void router.push({ path: `/kb/${kbId.value}`, query: { doc: item.sourceId, ...findQuery } })
     return
   }
   openDoc(item.sourceId)
@@ -703,7 +869,11 @@ function openBacklink(item: WikiBacklinkItem) {
 const storedHeadings = computed(() => doc.value ? richHeadings(toRaw(doc.value.content)) : [])
 const { activeIndex: activeToc, progress: readingProgress, renderedHeadings, onScroll: onDocScroll, goTo: goToHeading, toTop: backToTop } = useDocumentOutline(scrollEl, () => [docId.value, storedHeadings.value])
 // Once mounted, use the actual editor headings: setext, quotes and nested blocks share one order with scrolling.
-function tocGo(index: number) { goToHeading(index); if (isMobile.value) closeOutline() }
+function tocGo(index: number) {
+  goToHeading(index)
+  highlightOutlineHeading(index)
+  if (isMobile.value) closeOutline()
+}
 const toc = computed(() => renderedHeadings.value ?? storedHeadings.value)
 const minTocLevel = computed(() => toc.value.length ? Math.min(...toc.value.map(item => item.level)) : 1)
 const miniOutlineHover = ref(false)
@@ -721,7 +891,7 @@ function pinOutlineFromMini() {
   miniOutlineHover.value = false
   if (!outlineVisible.value) toggleOutline()
 }
-onBeforeUnmount(() => { clearTimeout(miniOutlineTimer); clearTimeout(locatedNodeTimer) })
+onBeforeUnmount(() => { clearTimeout(miniOutlineTimer); clearTimeout(locatedNodeTimer); backlinkJumpSeq++; clearBacklinkJumpHighlight(); clearOutlineHeadingHighlight() })
 const parentMap = computed(() => kb.value ? directoryParents(kb.value) : {})
 const locatedNodeKey = ref('')
 let locatedNodeTimer: ReturnType<typeof setTimeout> | undefined
@@ -2307,9 +2477,10 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 
       <div ref="toolbarHost" v-show="doc && pageType === 'document' && !reading && showFormatting" class="document-toolbar"></div>
       <div class="document-content" :class="{ 'has-outline': doc && outlineVisible && pageType === 'document' }">
-    <div :id="documentPanelId" ref="scrollEl" v-scroll-indicator class="doc-scroll" :inert="isMobile && mobileTocOpen ? true : undefined" :class="{ 'library-home-scroll': !docId, 'has-speech-bar': speech.active }" @scroll.passive="onDocScroll">
+    <div :id="documentPanelId" ref="scrollEl" v-scroll-indicator class="doc-scroll" :inert="isMobile && mobileTocOpen ? true : undefined" :class="{ 'library-home-scroll': !docId, 'has-speech-bar': speech.active, 'has-backlink-jump-highlight': backlinkJumpActive }" @scroll.passive="onDocScroll">
       <div class="doc-wrap">
         <div class="doc-col">
+          <div v-if="outlineHighlightBand" class="kb-outline-jump-band" data-outline-highlighted="true" aria-hidden="true" :style="outlineHighlightBand" />
           <section v-if="!docId" class="library-home" @contextmenu="openLibraryHomeMenu">
             <header>
               <button class="library-cover-icon" :style="{ color: kb.color }" :disabled="!canManageKb" :title="canManageKb ? '更换知识库图标' : kb.name" aria-label="更换知识库图标" @click="openKbIconSettings"><i :class="kb.icon" aria-hidden="true" /></button>
@@ -3123,6 +3294,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   padding: 36px 48px 80px;
 }
 .doc-col {
+  position: relative;
   flex: 1;
   min-width: min(420px, 100%);
   max-width: 1000px;
@@ -3949,12 +4121,36 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 <style scoped>
 .directory-collapsed .knowledge-tabs { padding-left: 52px; }
 .doc-scroll.has-speech-bar .doc-wrap { padding-bottom: 92px; }
-.doc-body :deep(.wao-speech-active-block) {
+.doc-body {
+  position: relative;
+  z-index: 1;
+}
+.kb-outline-jump-band {
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--wao-speech-highlight-bg);
+  border-radius: var(--wao-radius-control);
+  box-shadow: var(--wao-speech-highlight-ring);
+  transition: opacity 0.24s ease;
+}
+.doc-body :deep(.wao-speech-active-block),
+.doc-scroll.has-backlink-jump-highlight .doc-body :deep(:is(p, li, blockquote, h1, h2, h3, h4, td, th, pre):has(.content-search-hit)),
+.doc-body :deep(.kb-backlink-jump-highlight),
+.doc-body :deep(.kb-outline-jump-highlight) {
   background: var(--wao-speech-highlight-bg);
   border-radius: var(--wao-radius-control);
   box-shadow: var(--wao-speech-highlight-ring);
   padding-inline: var(--wao-space-1);
   margin-inline: calc(var(--wao-space-1) * -1);
-  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+  transition: background-color 0.24s ease, box-shadow 0.24s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kb-outline-jump-band,
+  .doc-scroll.has-backlink-jump-highlight .doc-body :deep(:is(p, li, blockquote, h1, h2, h3, h4, td, th, pre):has(.content-search-hit)),
+  .doc-body :deep(.kb-backlink-jump-highlight),
+  .doc-body :deep(.kb-outline-jump-highlight) {
+    transition: none;
+  }
 }
 </style>
