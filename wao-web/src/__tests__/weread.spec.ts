@@ -1,3 +1,4 @@
+import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -27,9 +28,14 @@ import {
 } from '@/api/weread'
 
 const routerPush = vi.fn()
+const mockRoute = reactive<{ name: string; params: Record<string, unknown>; query: Record<string, unknown> }>({
+  name: 'reading',
+  params: {},
+  query: {},
+})
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: routerPush }),
-  useRoute: () => ({ name: 'reading', params: {}, query: {} }),
+  useRoute: () => mockRoute,
 }))
 
 vi.mock('@/api/codexMemberships', () => ({ fetchCodexMemberships: vi.fn().mockResolvedValue([]) }))
@@ -228,6 +234,9 @@ function setupPinia() {
 
 beforeEach(() => {
   routerPush.mockReset()
+  mockRoute.name = 'reading'
+  mockRoute.params = {}
+  mockRoute.query = {}
   vi.mocked(fetchWeReadBinding).mockReset()
   vi.mocked(saveWeReadBinding).mockReset()
   vi.mocked(deleteWeReadBinding).mockReset()
@@ -285,7 +294,7 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
       bookId === 'b-secret' ? secretNotes : publicNotes,
     )
 
-    const wrapper = mount(WeReadStudyView, { global: { plugins: [pinia] } })
+    const wrapper = mount(WeReadStudyView, { attachTo: document.body, global: { plugins: [pinia] } })
     wrappers.push(wrapper)
     await flushPromises()
 
@@ -294,11 +303,16 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
     expect(secretBadge.find('i.ri-lock-line').exists()).toBe(true)
     expect(secretBadge.attributes('aria-label')).toContain('私密')
 
-    // 公开书：存小记 & 转待办 & 发金句卡可用
+    // 默认态不铺满 5 常驻按钮，悬停后显现单实例轻操作条
+    expect(wrapper.find('[data-testid="weread-excerpt-hover-bar"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="weread-note-item"]').trigger('mouseenter')
+    await flushPromises()
+
+    // 公开书：存小记 & 转待办 & 发金句卡可用（存小记/转待办均附带回跳锚点）
     await wrapper.get('[data-testid="weread-action-note"]').trigger('click')
     await flushPromises()
     expect(addNoteSpy).toHaveBeenCalledWith(
-      expect.stringContaining('纳瓦尔宝典'),
+      expect.stringContaining('/reading?book=b1&note=hl-1'),
       expect.stringContaining('纳瓦尔宝典'),
       undefined,
       undefined,
@@ -307,16 +321,28 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
 
     await wrapper.get('[data-testid="weread-action-todo"]').trigger('click')
     await flushPromises()
-    expect(addTaskSpy).toHaveBeenCalledWith(expect.objectContaining({ project: '' }))
-    expect(wrapper.get('[data-testid="weread-action-share"]').attributes('disabled')).toBeUndefined()
+    expect(addTaskSpy).toHaveBeenCalledWith(expect.objectContaining({
+      project: '',
+      desc: expect.stringContaining('/reading?book=b1&note=hl-1'),
+    }))
 
-    // 切换私密书：发金句卡按钮禁用并显示私密提示
+    await wrapper.get('[data-testid="weread-action-more"]').trigger('click')
+    await flushPromises()
+    const publicShareItem = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find(b => b.textContent?.includes('发金句'))
+    expect(publicShareItem).toBeDefined()
+    expect(publicShareItem!.disabled).toBe(false)
+
+    // 切换私密书：菜单中发金句卡禁用并显示私密提示
     await wrapper.get('[data-testid="weread-book-b-secret"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="weread-detail-secret-pill"]').text()).toContain('私密书籍')
-    const lockedBtn = wrapper.get('[data-testid="weread-action-share"]')
-    expect(lockedBtn.attributes('disabled')).toBeDefined()
-    expect(lockedBtn.text()).toContain('私密书籍不可分享')
+    await wrapper.get('[data-testid="weread-note-item"]').trigger('contextmenu')
+    await flushPromises()
+    const lockedItem = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find(b => b.textContent?.includes('私密书籍不可分享'))
+    expect(lockedItem).toBeDefined()
+    expect(lockedItem!.disabled).toBe(true)
   })
 
   it('设置面板：支持绑定 API Key、切换私聊共享最近在读（不重传 Key）与确认解绑', async () => {
@@ -704,7 +730,7 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
       bookId === 'b-secret' ? secretNotes : publicNotes,
     )
 
-    const wrapper = mount(WeReadStudyView, { global: { plugins: [pinia] } })
+    const wrapper = mount(WeReadStudyView, { attachTo: document.body, global: { plugins: [pinia] } })
     wrappers.push(wrapper)
     await flushPromises()
 
@@ -718,8 +744,14 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
     expect(fetchWeReadBookNotes).toHaveBeenCalledWith('b1', true)
     expect(wrapper.find('[data-testid="weread-note-item"]').exists()).toBe(true)
 
-    // 问 AI：带入书名、章节与书摘到 AI 助手草稿
-    await wrapper.get('[data-testid="weread-action-ai"]').trigger('click')
+    // 问 AI：通过右键/更多单实例菜单带入书名、章节与书摘到 AI 助手草稿
+    await wrapper.get('[data-testid="weread-note-item"]').trigger('contextmenu')
+    await flushPromises()
+    const askAiItem = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find(b => b.textContent?.includes('问 AI'))
+    expect(askAiItem).toBeDefined()
+    askAiItem!.click()
+    await flushPromises()
     expect(openAssistantSpy).toHaveBeenCalledWith(expect.stringContaining('纳瓦尔宝典'))
     expect(openAssistantSpy).toHaveBeenCalledWith(expect.stringContaining('追求财富'))
 
@@ -770,6 +802,8 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
+    await wrapper.get('[data-testid="weread-note-item"]').trigger('mouseenter')
+    await flushPromises()
     const speakBtn = wrapper.get('[data-testid="weread-action-speak"]')
     expect(speakBtn.text()).toContain('朗读')
 
@@ -813,7 +847,12 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    await wrapper.get('[data-testid="weread-action-share"]').trigger('click')
+    await wrapper.get('[data-testid="weread-note-item"]').trigger('contextmenu')
+    await flushPromises()
+    const shareItem = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find(b => b.textContent?.includes('发金句'))
+    expect(shareItem).toBeDefined()
+    shareItem!.click()
     await flushPromises()
     const sendBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('发送金句卡'))
     expect(sendBtn).toBeDefined()
@@ -822,5 +861,161 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
     expect(shareWeReadQuote).toHaveBeenCalled()
     // 失败时弹窗保持打开以便用户感知并处理
     expect(document.body.textContent).toContain('发送书摘金句卡到聊天')
+  })
+
+  it('书摘卡片 5 常驻键收敛：默认零常驻按钮，单实例悬停轻操作条 + ContextActionMenu 完整承接 5 项动作', async () => {
+    const { pinia } = setupPinia()
+    const data = useDataStore()
+    const ui = useUiStore()
+    const speech = useSpeechReaderStore()
+    const addNoteSpy = vi.spyOn(data, 'addNote').mockResolvedValue('note-1')
+    const addTaskSpy = vi.spyOn(data, 'addTask').mockResolvedValue({ task: {} as never, persisted: true })
+    const openAssistantSpy = vi.spyOn(ui, 'openAssistant')
+    const startQueueSpy = vi.spyOn(speech, 'startQueue')
+
+    const multiNotes: WeReadBookNotes = {
+      ...publicNotes,
+      chapters: [
+        {
+          chapterUid: 10,
+          chapterTitle: '第一部分 · 积累财富',
+          items: [
+            {
+              id: 'hl-1',
+              type: 'thought',
+              markText: '追求财富，而不是金钱或地位。',
+              thoughtText: '把高频重复动作沉淀成自动化资产。',
+              createdAt: '2026-12-28',
+            },
+            {
+              id: 'hl-2',
+              type: 'highlight',
+              markText: '长期主义需要复利与耐心。',
+              thoughtText: null,
+              createdAt: '2026-12-29',
+            },
+          ],
+        },
+      ],
+    }
+
+    vi.mocked(fetchWeReadBinding).mockResolvedValue({ bound: true, keyHint: 'wrk-***9f2a', shareReadingEnabled: true, lastSyncedAt: null })
+    vi.mocked(fetchWeReadOverview).mockResolvedValue(sampleOverview)
+    vi.mocked(fetchWeReadBookNotes).mockResolvedValue(multiNotes)
+
+    const wrapper = mount(WeReadStudyView, { attachTo: document.body, global: { plugins: [pinia] } })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    const cards = wrapper.findAll('[data-testid="weread-note-item"]')
+    expect(cards).toHaveLength(2)
+
+    // 1. 默认态：所有卡片均无常驻操作按钮
+    expect(wrapper.findAll('[data-testid="weread-excerpt-hover-bar"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid^="weread-action-"]')).toHaveLength(0)
+
+    // 2. 悬停第 1 张卡片：仅渲染 1 个单实例轻操作条
+    await cards[0]!.trigger('mouseenter')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="weread-excerpt-hover-bar"]')).toHaveLength(1)
+    expect(cards[0]!.find('[data-testid="weread-excerpt-hover-bar"]').exists()).toBe(true)
+    expect(cards[1]!.find('[data-testid="weread-excerpt-hover-bar"]').exists()).toBe(false)
+
+    // 3. 切到第 2 张卡片：单实例轻操作条迁移到第 2 张卡片
+    await cards[1]!.trigger('mouseenter')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="weread-excerpt-hover-bar"]')).toHaveLength(1)
+    expect(cards[0]!.find('[data-testid="weread-excerpt-hover-bar"]').exists()).toBe(false)
+    expect(cards[1]!.find('[data-testid="weread-excerpt-hover-bar"]').exists()).toBe(true)
+
+    // 4. 点击「更多」呼出单实例 ContextActionMenu，验证全部 5 项动作均可触发
+    const openMenuAndClick = async (label: string) => {
+      await cards[0]!.trigger('mouseenter')
+      await flushPromises()
+      await cards[0]!.get('[data-testid="weread-action-more"]').trigger('click')
+      await flushPromises()
+      const items = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      expect(items).toHaveLength(5)
+      const target = items.find(b => b.textContent?.includes(label))
+      expect(target).toBeDefined()
+      target!.click()
+      await flushPromises()
+    }
+
+    await openMenuAndClick('存小记')
+    expect(addNoteSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/reading?book=b1&note=hl-1'),
+      expect.stringContaining('纳瓦尔宝典'),
+      undefined,
+      undefined,
+      ['阅读'],
+    )
+
+    await openMenuAndClick('转待办')
+    expect(addTaskSpy).toHaveBeenCalledWith(expect.objectContaining({
+      desc: expect.stringContaining('/reading?book=b1&note=hl-1'),
+    }))
+
+    await openMenuAndClick('发金句')
+    expect(document.body.textContent).toContain('发送书摘金句卡到聊天')
+    // 关闭分享弹窗
+    const cancelBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.trim() === '取消')
+    cancelBtn?.click()
+    await flushPromises()
+
+    await openMenuAndClick('问 AI')
+    expect(openAssistantSpy).toHaveBeenCalledWith(expect.stringContaining('追求财富'))
+
+    await openMenuAndClick('朗读')
+    expect(startQueueSpy).toHaveBeenCalledTimes(1)
+    speech.stop()
+  })
+
+  it('书摘来源回跳：/reading?book=...&note=... 自动切书、滚动定位、1.8s 轻高亮并在卸载时清理定时器', async () => {
+    vi.useFakeTimers()
+    const scrollIntoViewMock = vi.fn()
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+
+    try {
+      const { pinia } = setupPinia()
+      vi.mocked(fetchWeReadBinding).mockResolvedValue({ bound: true, keyHint: 'wrk-***9f2a', shareReadingEnabled: true, lastSyncedAt: null })
+      vi.mocked(fetchWeReadOverview).mockResolvedValue(sampleOverview)
+      vi.mocked(fetchWeReadBookNotes).mockImplementation(async (bookId) =>
+        bookId === 'b-secret' ? secretNotes : publicNotes,
+      )
+
+      mockRoute.query = { book: 'b-secret', note: 'hl-secret' }
+      const wrapper = mount(WeReadStudyView, { attachTo: document.body, global: { plugins: [pinia] } })
+      wrappers.push(wrapper)
+      await flushPromises()
+
+      // 自动切到私密随笔并定位高亮 hl-secret
+      expect(wrapper.text()).toContain('私密随笔')
+      const secretCard = wrapper.get('[data-note-id="hl-secret"]')
+      expect(secretCard.classes()).toContain('is-jump-highlighted')
+      expect(secretCard.attributes('data-jump-highlighted')).toBe('true')
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
+
+      // 1.8s 后高亮自动消退
+      await vi.advanceTimersByTimeAsync(1800)
+      await flushPromises()
+      expect(secretCard.classes()).not.toContain('is-jump-highlighted')
+
+      // 再次通过 route.query 跳回 b1 的 hl-1，并在 1.8s 内卸载验证 clearTimeout 零泄漏
+      mockRoute.query = { book: 'b1', note: 'hl-1' }
+      await flushPromises()
+      const b1Card = wrapper.get('[data-note-id="hl-1"]')
+      expect(b1Card.classes()).toContain('is-jump-highlighted')
+
+      clearTimeoutSpy.mockClear()
+      wrapper.unmount()
+      expect(clearTimeoutSpy).toHaveBeenCalled()
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView
+      clearTimeoutSpy.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })

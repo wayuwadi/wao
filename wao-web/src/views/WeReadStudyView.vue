@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   buildWeReadMobileRelayLink,
   fetchWeReadBookNotes,
@@ -26,6 +26,8 @@ import { toast } from '@/composables/toast'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
+import type { ContextAction } from '@/types/contextAction'
 import { vScrollIndicator } from '@/utils/scrollbar'
 
 type ShelfFilter = 'all' | 'ebooks' | 'audiobooks' | 'notes'
@@ -34,12 +36,15 @@ type ShelfListItem =
   | { kind: 'book'; id: string; book: WeReadBook; readUpdateTime: number }
   | { kind: 'album'; id: string; album: WeReadAlbum; readUpdateTime: number }
 
+const route = useRoute()
 const router = useRouter()
 const weread = useWeReadStore()
 const data = useDataStore()
 const session = useSessionStore()
 const ui = useUiStore()
 const speech = useSpeechReaderStore()
+
+const EXCERPT_JUMP_HIGHLIGHT_MS = 1800
 
 const searchQuery = ref('')
 const noteSearchQuery = ref('')
@@ -52,11 +57,18 @@ const notesData = ref<WeReadBookNotes | null>(null)
 const loadingNotes = ref(false)
 const notesError = ref('')
 const actionBusyKey = ref('')
+const activeExcerptKey = ref<string | null>(null)
+const highlightedNoteId = ref('')
+const excerptContextMenuRef = ref<InstanceType<typeof ContextActionMenu> | null>(null)
 const failedCovers = ref<Record<string, boolean>>({})
 const detailPaneRef = ref<HTMLElement | null>(null)
 const nowMs = ref(Date.now())
 let ticker: ReturnType<typeof setInterval> | null = null
+let highlightTimer: ReturnType<typeof setTimeout> | null = null
 let notesReqSeq = 0
+let loadingNotesBookId = ''
+let pendingJumpNoteId = ''
+let lastHandledRouteJumpKey = ''
 let lastFocusHandledAt = 0
 let lastFocusHandledId = ''
 
@@ -309,6 +321,182 @@ function splitHighlightSegments(text: string | null | undefined, rawQuery: strin
   return segments
 }
 
+function readQueryParam(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value)) {
+    const first = value.find((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    return first ? first.trim() : ''
+  }
+  return ''
+}
+
+function buildExcerptJumpPath(bookId: string, excerptId: string): string {
+  const params = new URLSearchParams()
+  if (bookId) params.set('book', bookId)
+  if (excerptId) params.set('note', excerptId)
+  const qs = params.toString()
+  return qs ? `/reading?${qs}` : '/reading'
+}
+
+function escapeAttrSelectorValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+}
+
+function clearJumpHighlightTimer() {
+  if (highlightTimer !== null) {
+    clearTimeout(highlightTimer)
+    highlightTimer = null
+  }
+}
+
+async function locateAndHighlightNote(noteId: string): Promise<boolean> {
+  const targetId = noteId.trim()
+  if (!targetId) return false
+  if (noteSearchQuery.value.trim()) {
+    noteSearchQuery.value = ''
+  }
+  await nextTick()
+  const container = detailPaneRef.value
+  if (!container) return false
+  const card = container.querySelector<HTMLElement>(
+    `[data-note-id="${escapeAttrSelectorValue(targetId)}"]`,
+  )
+  if (!card) return false
+  if (typeof card.scrollIntoView === 'function') {
+    try {
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    } catch {
+      card.scrollIntoView()
+    }
+  }
+  clearJumpHighlightTimer()
+  highlightedNoteId.value = targetId
+  highlightTimer = setTimeout(() => {
+    if (highlightedNoteId.value === targetId) {
+      highlightedNoteId.value = ''
+    }
+    highlightTimer = null
+  }, EXCERPT_JUMP_HIGHLIGHT_MS)
+  return true
+}
+
+async function applyRouteJumpQuery(rawBookId: string, rawNoteId: string) {
+  const bookId = rawBookId.trim()
+  const noteId = rawNoteId.trim()
+  if (!bookId && !noteId) return
+
+  const jumpKey = `${bookId}::${noteId}`
+  if (jumpKey === lastHandledRouteJumpKey && (!noteId || highlightedNoteId.value === noteId)) {
+    return
+  }
+  lastHandledRouteJumpKey = jumpKey
+  pendingJumpNoteId = noteId
+
+  if (!weread.bindingLoaded) {
+    await weread.loadBinding()
+  }
+  if (!weread.bound) return
+  if (!weread.overview) {
+    await weread.loadOverview(false)
+  }
+
+  if (bookId) {
+    if (shelfFilter.value === 'audiobooks') {
+      shelfFilter.value = 'all'
+    }
+    selectedKind.value = 'book'
+    selectedBookId.value = bookId
+    if (notesData.value?.book?.bookId !== bookId) {
+      await loadBookNotes(bookId, false)
+    }
+  }
+
+  if (pendingJumpNoteId && pendingJumpNoteId === noteId) {
+    const found = await locateAndHighlightNote(noteId)
+    if (found) {
+      pendingJumpNoteId = ''
+    }
+  }
+}
+
+function activateExcerpt(noteId: string) {
+  activeExcerptKey.value = noteId
+}
+
+function deactivateExcerpt(noteId: string, event?: FocusEvent) {
+  if (event && event.currentTarget instanceof HTMLElement) {
+    const next = event.relatedTarget as Node | null
+    if (next && event.currentTarget.contains(next)) return
+  }
+  if (activeExcerptKey.value === noteId) {
+    activeExcerptKey.value = null
+  }
+}
+
+function buildExcerptContextActions(chapterTitle: string, item: WeReadNoteItem): ContextAction[] {
+  const speaking = isNoteSpeaking(item.id)
+  return [
+    {
+      id: 'save-note',
+      label: '存小记',
+      icon: 'ri-quill-pen-line',
+      disabled: actionBusyKey.value === `note:${item.id}`,
+      run: () => saveHighlightToNote(chapterTitle, item),
+    },
+    {
+      id: 'convert-todo',
+      label: '转待办',
+      icon: 'ri-checkbox-circle-line',
+      disabled: actionBusyKey.value === `todo:${item.id}`,
+      run: () => convertHighlightToTodo(chapterTitle, item),
+    },
+    {
+      id: 'share-quote',
+      label: isSelectedBookSecret.value ? '私密书籍不可分享' : '发金句',
+      icon: isSelectedBookSecret.value ? 'ri-lock-line' : 'ri-chat-forward-line',
+      disabled: isSelectedBookSecret.value,
+      run: () => openShareQuoteDialog(chapterTitle, item),
+    },
+    {
+      id: 'ask-ai',
+      label: '问 AI',
+      icon: 'ri-sparkling-2-line',
+      separatorBefore: true,
+      run: () => askAiAboutHighlight(chapterTitle, item),
+    },
+    {
+      id: 'speak-note',
+      label: speaking ? (speech.isPlaying ? '暂停朗读' : '继续朗读') : '朗读',
+      icon: speaking
+        ? (speech.isPlaying ? 'ri-pause-circle-line' : 'ri-play-circle-line')
+        : 'ri-headphone-line',
+      run: () => handleReadBookNotes(item.id),
+    },
+  ]
+}
+
+function openExcerptMenu(
+  event: MouseEvent | KeyboardEvent,
+  chapterTitle: string,
+  item: WeReadNoteItem,
+  anchor?: HTMLElement,
+) {
+  activeExcerptKey.value = item.id
+  const preview = quoteTextOf(item)
+  const label = preview.length > 18 ? `${preview.slice(0, 18)}…` : (preview || '书摘操作')
+  void excerptContextMenuRef.value?.openAt(
+    event,
+    label,
+    buildExcerptContextActions(chapterTitle, item),
+    anchor,
+  )
+}
+
+function openExcerptMenuFromButton(event: MouseEvent, chapterTitle: string, item: WeReadNoteItem) {
+  const anchor = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  openExcerptMenu(event, chapterTitle, item, anchor)
+}
+
 async function initLoad() {
   await weread.loadBinding()
   if (weread.bound) {
@@ -316,6 +504,11 @@ async function initLoad() {
     const pendingId = weread.consumeFocusNotes()
     if (pendingId !== null) {
       await applyFocusNotes(pendingId)
+    }
+    const queryBook = readQueryParam(route.query?.book)
+    const queryNote = readQueryParam(route.query?.note)
+    if (queryBook || queryNote) {
+      await applyRouteJumpQuery(queryBook, queryNote)
     }
   }
 }
@@ -333,6 +526,7 @@ async function handleRefreshOverview() {
 async function loadBookNotes(bookId: string, refresh = false) {
   if (!bookId || !weread.bound) return
   const seq = ++notesReqSeq
+  loadingNotesBookId = bookId
   loadingNotes.value = true
   notesError.value = ''
   try {
@@ -340,11 +534,22 @@ async function loadBookNotes(bookId: string, refresh = false) {
     if (seq !== notesReqSeq) return
     notesData.value = res
     if (res.error) notesError.value = res.error
+    if (
+      pendingJumpNoteId
+      && res.chapters?.some(ch => ch.items.some(it => it.id === pendingJumpNoteId))
+    ) {
+      const target = pendingJumpNoteId
+      pendingJumpNoteId = ''
+      void locateAndHighlightNote(target)
+    }
   } catch (cause) {
     if (seq !== notesReqSeq) return
     notesError.value = cause instanceof Error ? cause.message : '拉取划线与想法失败，请稍后重试'
   } finally {
-    if (seq === notesReqSeq) loadingNotes.value = false
+    if (seq === notesReqSeq) {
+      loadingNotes.value = false
+      loadingNotesBookId = ''
+    }
   }
 }
 
@@ -419,13 +624,30 @@ watch(
   () => selectedBook.value?.bookId,
   bookId => {
     noteSearchQuery.value = ''
+    activeExcerptKey.value = null
+    excerptContextMenuRef.value?.close()
     if (bookId && weread.bound) {
-      void loadBookNotes(bookId, false)
+      if (loadingNotesBookId !== bookId) {
+        void loadBookNotes(bookId, false)
+      }
     } else {
       notesData.value = null
     }
   },
   { immediate: true },
+)
+
+watch(
+  () => [readQueryParam(route.query?.book), readQueryParam(route.query?.note)] as const,
+  ([bookId, noteId]) => {
+    if (!bookId && !noteId) {
+      lastHandledRouteJumpKey = ''
+      pendingJumpNoteId = ''
+      return
+    }
+    if (!weread.bindingLoaded || !weread.bound) return
+    void applyRouteJumpQuery(bookId, noteId)
+  },
 )
 
 watch(
@@ -469,6 +691,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('wao-weread-focus-notes', onFocusNotesEvent)
   if (ticker) clearInterval(ticker)
+  clearJumpHighlightTimer()
+  excerptContextMenuRef.value?.close()
 })
 
 function quoteTextOf(item: WeReadNoteItem): string {
@@ -542,7 +766,9 @@ async function saveHighlightToNote(chapterTitle: string, item: WeReadNoteItem) {
     const lines: string[] = []
     if (quote) lines.push(`> ${quote}`, '')
     if (thought) lines.push(thought, '')
-    lines.push(`——摘自《${book.title}》${chapterTitle ? ` · ${chapterTitle}` : ''}`)
+    const jumpPath = buildExcerptJumpPath(book.bookId, item.id)
+    const sourceLabel = `《${book.title}》${chapterTitle ? ` · ${chapterTitle}` : ''}`
+    lines.push(`——摘自[${sourceLabel}](${jumpPath})`)
     const createdId = await data.addNote(
       lines.join('\n'),
       `书摘 · 《${book.title}》`,
@@ -644,10 +870,12 @@ async function convertHighlightToTodo(chapterTitle: string, item: WeReadNoteItem
   try {
     const raw = (item.thoughtText?.trim() || item.markText?.trim() || '').replace(/\s+/g, ' ')
     const title = raw.length > 48 ? `${raw.slice(0, 48)}…` : raw
+    const jumpPath = buildExcerptJumpPath(book.bookId, item.id)
+    const sourceLabel = `《${book.title}》${chapterTitle ? ` · ${chapterTitle}` : ''}`
     const desc = [
       item.markText?.trim() ? `原句：「${item.markText.trim()}」` : '',
       item.thoughtText?.trim() ? `想法：${item.thoughtText.trim()}` : '',
-      `来源：《${book.title}》${chapterTitle ? ` · ${chapterTitle}` : ''}`,
+      `来源：[${sourceLabel}](${jumpPath})`,
     ].filter(Boolean).join('\n')
     await data.addTask({
       title: `[阅读] ${title || book.title}`,
@@ -1214,9 +1442,20 @@ function bookInitials(title: string): string {
                 v-for="item in chapter.items"
                 :key="item.id"
                 class="note-card"
-                :class="{ 'is-speaking': isNoteSpeaking(item.id) }"
+                :class="{
+                  'is-speaking': isNoteSpeaking(item.id),
+                  'is-active': activeExcerptKey === item.id,
+                  'is-jump-highlighted': highlightedNoteId === item.id,
+                }"
                 :data-note-id="item.id"
+                :data-jump-highlighted="highlightedNoteId === item.id ? 'true' : undefined"
                 data-testid="weread-note-item"
+                tabindex="0"
+                @mouseenter="activateExcerpt(item.id)"
+                @mouseleave="deactivateExcerpt(item.id)"
+                @focusin="activateExcerpt(item.id)"
+                @focusout="deactivateExcerpt(item.id, $event)"
+                @contextmenu="openExcerptMenu($event, chapter.chapterTitle, item)"
               >
                 <div v-if="isNoteSpeaking(item.id)" class="note-speaking-indicator" data-testid="weread-note-speaking-badge">
                   <i :class="speech.isPlaying ? 'ri-volume-up-line' : 'ri-pause-circle-line'" aria-hidden="true" />
@@ -1230,7 +1469,11 @@ function bookInitials(title: string): string {
                 </div>
                 <footer class="note-card-foot">
                   <span class="note-date wao-tabular">{{ item.createdAt || '' }}</span>
-                  <div class="note-actions">
+                  <div
+                    v-if="activeExcerptKey === item.id"
+                    class="note-actions"
+                    data-testid="weread-excerpt-hover-bar"
+                  >
                     <button
                       type="button"
                       class="note-act-btn is-primary"
@@ -1248,26 +1491,6 @@ function bookInitials(title: string): string {
                       @click="convertHighlightToTodo(chapter.chapterTitle, item)"
                     >
                       <i class="ri-checkbox-circle-line" aria-hidden="true" />转待办
-                    </button>
-                    <button
-                      type="button"
-                      class="note-act-btn"
-                      :class="{ 'is-locked': isSelectedBookSecret }"
-                      :disabled="isSelectedBookSecret"
-                      :title="isSelectedBookSecret ? '私密书籍不可分享' : '发送书摘金句卡到聊天'"
-                      data-testid="weread-action-share"
-                      @click="openShareQuoteDialog(chapter.chapterTitle, item)"
-                    >
-                      <i :class="isSelectedBookSecret ? 'ri-lock-line' : 'ri-chat-forward-line'" aria-hidden="true" />
-                      {{ isSelectedBookSecret ? '私密书籍不可分享' : '发金句' }}
-                    </button>
-                    <button
-                      type="button"
-                      class="note-act-btn"
-                      data-testid="weread-action-ai"
-                      @click="askAiAboutHighlight(chapter.chapterTitle, item)"
-                    >
-                      <i class="ri-sparkling-2-line" aria-hidden="true" />问 AI
                     </button>
                     <button
                       type="button"
@@ -1294,6 +1517,17 @@ function bookInitials(title: string): string {
                           : '朗读'
                       }}
                     </button>
+                    <button
+                      type="button"
+                      class="note-act-btn note-act-more"
+                      aria-haspopup="menu"
+                      aria-label="更多书摘操作"
+                      title="更多书摘操作（发金句、问 AI 等）"
+                      data-testid="weread-action-more"
+                      @click="openExcerptMenuFromButton($event, chapter.chapterTitle, item)"
+                    >
+                      <i class="ri-more-fill" aria-hidden="true" />更多
+                    </button>
                   </div>
                 </footer>
               </article>
@@ -1302,6 +1536,8 @@ function bookInitials(title: string): string {
         </template>
       </section>
     </div>
+
+    <ContextActionMenu ref="excerptContextMenuRef" />
 
     <SettingsDialogShell
       v-if="shareDialogOpen && shareTarget"
@@ -2043,7 +2279,24 @@ function bookInitials(title: string): string {
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
+  contain: layout style;
   transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.note-card:focus-visible {
+  outline: 2px solid var(--wao-weread-accent);
+  outline-offset: 1px;
+}
+
+.note-card.is-active {
+  border-color: var(--wao-line-control);
+}
+
+.note-card.is-jump-highlighted {
+  background: var(--wao-weread-accent-soft);
+  border-color: var(--wao-weread-accent-line);
+  outline: 2px solid var(--wao-weread-accent-line);
+  outline-offset: -1px;
 }
 
 .note-card.is-speaking {
@@ -2105,6 +2358,7 @@ function bookInitials(title: string): string {
 }
 
 .note-card-foot {
+  min-height: 28px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2118,17 +2372,18 @@ function bookInitials(title: string): string {
 }
 
 .note-actions {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 4px;
 }
 
 .note-act-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 5px 10px;
-  border: 1px solid var(--wao-line-control);
+  padding: 4px 8px;
+  border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
   color: var(--wao-text-2);
@@ -2147,6 +2402,15 @@ function bookInitials(title: string): string {
   background: var(--wao-weread-accent-soft);
   border-color: var(--wao-weread-accent-line);
   color: var(--wao-weread-accent);
+}
+
+.note-act-more {
+  color: var(--wao-text-3);
+}
+
+.note-act-more:hover:not(:disabled) {
+  color: var(--wao-text);
+  border-color: var(--wao-line-control);
 }
 
 .note-card.is-speaking .note-act-btn {
