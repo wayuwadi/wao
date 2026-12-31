@@ -168,10 +168,17 @@ static void wao_prepare_scroll(WaoRegion *region) {
   }
 }
 
+static int32_t wao_effective_scroll_step(WaoRegion *region, int32_t stepOverride) {
+  if (stepOverride > 0) return MAX(12, MIN(240, stepOverride));
+  return region.scrollStep;
+}
+
 // While the capture panel is key, posting a wheel to our own PID can route it
 // straight back to the toolbar. Hit-test the original WebView in screen points
 // and scroll just its innermost container. No page content leaves WebKit.
-static BOOL wao_scroll_webview(WaoRegion *region, NSWindow *target) API_AVAILABLE(macos(14.0)) {
+static BOOL wao_scroll_webview_with_step(WaoRegion *region, NSWindow *target, int32_t stepOverride) API_AVAILABLE(macos(14.0)) {
+  int32_t step = wao_effective_scroll_step(region, stepOverride);
+  if (step <= 0) return NO;
   if (!target || target.windowNumber != region.scrollWindow || region.scrollOwner != getpid() ||
       target == region.window || target == region.border) return NO;
   NSPoint screen = NSMakePoint(region.scrollPoint.x, NSMaxY(NSScreen.screens.firstObject.frame) - region.scrollPoint.y);
@@ -183,9 +190,11 @@ static BOOL wao_scroll_webview(WaoRegion *region, NSWindow *target) API_AVAILABL
   NSPoint point = [web convertPoint:local fromView:nil];
   if (!NSPointInRect(point, web.bounds)) return NO;
   CGFloat y = web.isFlipped ? point.y - NSMinY(web.bounds) : NSMaxY(web.bounds) - point.y;
+  double zoom = web.pageZoom > 0 ? web.pageZoom : 1.0;
+  double maxRatio = stepOverride > 0 ? 0.65 : 0.25;
   NSDictionary *args = @{@"x":@((point.x - NSMinX(web.bounds)) / NSWidth(web.bounds)),
                          @"y":@(y / NSHeight(web.bounds)), @"horizontal":@(region.horizontal),
-                         @"step":@(region.scrollStep / web.pageZoom)};
+                         @"step":@(step / zoom), @"maxRatio":@(maxRatio)};
   NSString *script =
       @"let node = document.elementFromPoint(x * innerWidth, y * innerHeight);"
        "for (; node; node = node.parentElement) {"
@@ -195,7 +204,7 @@ static BOOL wao_scroll_webview(WaoRegion *region, NSWindow *target) API_AVAILABL
        "  if ((horizontal ? node.scrollWidth : node.scrollHeight) <= size) continue;"
        "  if (!['auto','scroll','overlay'].includes(overflow) &&"
        "      !(node === document.scrollingElement && overflow === 'visible')) continue;"
-       "  const amount = Math.min(step, Math.max(1, Math.floor(size / 4)));"
+       "  const amount = Math.min(step, Math.max(1, Math.floor(size * maxRatio)));"
        "  node.scrollBy({left: horizontal ? amount : 0, top: horizontal ? 0 : amount, behavior:'instant'});"
        "  break;"
        "}";
@@ -204,8 +213,12 @@ static BOOL wao_scroll_webview(WaoRegion *region, NSWindow *target) API_AVAILABL
   return YES;
 }
 
-static CGEventRef wao_scroll_event(WaoRegion *region, BOOL line) CF_RETURNS_RETAINED {
-  int32_t delta = line ? -1 : -region.scrollStep;
+static BOOL wao_scroll_webview(WaoRegion *region, NSWindow *target) API_AVAILABLE(macos(14.0)) {
+  return wao_scroll_webview_with_step(region, target, 0);
+}
+
+static CGEventRef wao_scroll_event_with_step(WaoRegion *region, BOOL line, int32_t stepOverride) CF_RETURNS_RETAINED {
+  int32_t delta = line ? -1 : -wao_effective_scroll_step(region, stepOverride);
   CGEventRef event = CGEventCreateScrollWheelEvent2(NULL, line ? kCGScrollEventUnitLine : kCGScrollEventUnitPixel, 2,
       region.horizontal ? 0 : delta, region.horizontal ? delta : 0, 0);
   if (event) {
@@ -214,6 +227,10 @@ static CGEventRef wao_scroll_event(WaoRegion *region, BOOL line) CF_RETURNS_RETA
     CGEventSetIntegerValueField(event, kCGEventTargetUnixProcessID, region.scrollOwner);
   }
   return event;
+}
+
+static CGEventRef wao_scroll_event(WaoRegion *region, BOOL line) CF_RETURNS_RETAINED {
+  return wao_scroll_event_with_step(region, line, 0);
 }
 
 // Query only the bound application's scroll area. Do not perform an increment
@@ -261,7 +278,7 @@ static id wao_scroll_bar(WaoRegion *region) {
   return nil;
 }
 
-int wao_region_scroll(void *ptr, int alternate) {
+int wao_region_scroll(void *ptr, int alternate, int32_t stepOverride) {
   @autoreleasepool {
     WaoRegion *region = (__bridge WaoRegion *)ptr;
     if (!region.scrollStep || !CGPreflightScreenCaptureAccess()) return 0;
@@ -272,7 +289,8 @@ int wao_region_scroll(void *ptr, int alternate) {
         if (@available(macOS 14.0, *)) {
           if (!region.window.visible || !region.border.visible || !wao_scroll_target(region, NO)) return;
           NSWindow *target = [NSApp windowWithWindowNumber:region.scrollWindow];
-          status = wao_scroll_webview(region, target) ? 1 : -3;
+          status = (stepOverride > 0 ? wao_scroll_webview_with_step(region, target, stepOverride)
+                                     : wao_scroll_webview(region, target)) ? 1 : -3;
         }
       });
       return status;
@@ -293,12 +311,35 @@ int wao_region_scroll(void *ptr, int alternate) {
       if (status == kAXErrorSuccess || status == kAXErrorCannotComplete) return 1;
     }
     if (!canPost) return -1;
-    CGEventRef event = wao_scroll_event(region, alternate);
+    CGEventRef event = stepOverride > 0 ? wao_scroll_event_with_step(region, alternate, stepOverride)
+                                        : wao_scroll_event(region, alternate);
     if (!event) return 0;
     CGEventPostToPid(region.scrollOwner, event);
     CFRelease(event);
     return 1;
   }
+}
+
+static NSRect wao_region_toolbar_frame(NSRect box, NSRect screen, CGFloat width, CGFloat height) {
+  CGFloat left = MAX(NSMinX(screen), MIN(NSMidX(box) - width / 2, NSMaxX(screen) - width));
+  CGFloat above = NSMaxY(box) + 8;
+  if (above >= NSMinY(screen) && above + height <= NSMaxY(screen)) {
+    return NSMakeRect(left, above, width, height);
+  }
+  CGFloat below = NSMinY(box) - height - 8;
+  if (below >= NSMinY(screen) && below + height <= NSMaxY(screen)) {
+    return NSMakeRect(left, below, width, height);
+  }
+  CGFloat sideY = MAX(NSMinY(screen), MIN(NSMaxY(box) - height, NSMaxY(screen) - height));
+  CGFloat rightX = NSMaxX(box) + 8;
+  if (rightX >= NSMinX(screen) && rightX + width <= NSMaxX(screen)) {
+    return NSMakeRect(rightX, sideY, width, height);
+  }
+  CGFloat leftX = NSMinX(box) - width - 8;
+  if (leftX >= NSMinX(screen) && leftX + width <= NSMaxX(screen)) {
+    return NSMakeRect(leftX, sideY, width, height);
+  }
+  return NSMakeRect(left, NSMaxY(screen) - height, width, height);
 }
 
 void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, double y,
@@ -360,11 +401,7 @@ void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, d
         borderNumber = border.windowNumber;
         NSRect screen = NSInsetRect(win.screen.visibleFrame, 8, 8);
         CGFloat width = MIN(format ? 420 : 544, screen.size.width), height = 62;
-        CGFloat left = MAX(NSMinX(screen), MIN(NSMidX(box)-width/2,NSMaxX(screen)-width));
-        CGFloat bottom = NSMaxY(box)+8;
-        if (bottom+height > NSMaxY(screen)) bottom = NSMinY(box)-height-8;
-        if (bottom < NSMinY(screen)) bottom = NSMaxY(screen)-height;
-        [win setFrame:NSMakeRect(left,bottom,width,height) display:YES];
+        [win setFrame:wao_region_toolbar_frame(box, screen, width, height) display:YES];
         if (!format) {
           [win displayIfNeeded];
           [CATransaction flush];
