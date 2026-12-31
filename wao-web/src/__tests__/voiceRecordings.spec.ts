@@ -810,13 +810,16 @@ describe('VoiceRecordingsView minimal redesign', () => {
     const detailBody = () => detailSection().querySelector<HTMLElement>('[data-testid="voice-detail-body"]')!
     const tabs = () => Array.from(detailSection().querySelectorAll<HTMLButtonElement>('[role="tab"]'))
 
-    // 默认「总结」为 is-bleed，且右上角展示统一「全屏展开」按钮
+    // 默认「总结」为 is-bleed，且右上角展示统一「全屏展开」按钮；非全屏不显示顶栏标题，但显示元信息竖分割线
     expect(detailBody().classList.contains('is-bleed')).toBe(true)
     expect(detailBody().classList.contains('is-fill')).toBe(false)
     expect(toggle().textContent).toContain('全屏展开')
+    expect(toggle().getAttribute('title')).toBe('全屏展开')
     expect(toggle().getAttribute('aria-pressed')).toBe('false')
     expect(toggle().querySelector('i')?.classList.contains('ri-fullscreen-line')).toBe(true)
     expect(detailSection().classList.contains('is-fullscreen')).toBe(false)
+    expect(detailSection().querySelector('[data-testid="voice-fullscreen-title"]')).toBeNull()
+    expect(detailSection().querySelector('[data-testid="voice-meta-divider"]')).toBeTruthy()
 
     // 切到「可编辑」：铺满右栏 is-fill，并保留预览排版与保存保护
     tabs()[1]!.click()
@@ -825,14 +828,18 @@ describe('VoiceRecordingsView minimal redesign', () => {
     expect(detailBody().classList.contains('is-bleed')).toBe(false)
     expect(detailSection().querySelector('textarea.markdown-textarea')).toBeTruthy()
 
-    // 点击「全屏展开」进入全屏（Teleport 到 body 避免被容器裁切）
+    // 点击「全屏展开」进入全屏（Teleport 到 body 避免被容器裁切），显示单行截断标题与 Esc title
     toggle().click()
     await flushPromises()
     expect(detailSection().classList.contains('is-fullscreen')).toBe(true)
     expect(detailSection().getAttribute('role')).toBe('dialog')
     expect(toggle().textContent).toContain('退出全屏')
+    expect(toggle().getAttribute('title')).toBe('退出全屏 (Esc)')
     expect(toggle().getAttribute('aria-pressed')).toBe('true')
     expect(toggle().querySelector('i')?.classList.contains('ri-fullscreen-exit-line')).toBe(true)
+    const fsTitle = detailSection().querySelector<HTMLElement>('[data-testid="voice-fullscreen-title"]')
+    expect(fsTitle?.textContent?.trim()).toBe('新录音草稿')
+    expect(fsTitle?.getAttribute('title')).toBe('新录音草稿')
 
     // 全屏下切换「预览排版」/「返回编辑」保持全屏不退出
     const previewBtn = () =>
@@ -874,7 +881,9 @@ describe('VoiceRecordingsView minimal redesign', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await flushPromises()
     expect(detailSection().classList.contains('is-fullscreen')).toBe(false)
+    expect(detailSection().querySelector('[data-testid="voice-fullscreen-title"]')).toBeNull()
     expect(toggle().textContent).toContain('全屏展开')
+    expect(toggle().getAttribute('title')).toBe('全屏展开')
     expect(toggle().getAttribute('aria-pressed')).toBe('false')
 
     // 再次进入全屏后卸载组件：完整清理监听且不留残留节点

@@ -108,6 +108,17 @@ const moreMode = ref<'' | 'menu' | 'rename'>('')
 // Transcript search state
 const transcriptQuery = ref('')
 const activeMatchIdx = ref(0)
+const transcriptContentRef = ref<HTMLElement | null>(null)
+const transcriptHasOverflowBottom = ref(false)
+
+function updateTranscriptBottomFade() {
+  const el = transcriptContentRef.value
+  if (!el) {
+    transcriptHasOverflowBottom.value = false
+    return
+  }
+  transcriptHasOverflowBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight > 6
+}
 
 // Archive dialog state
 const archiveOpen = ref(false)
@@ -205,6 +216,10 @@ const transcriptMatchCount = computed(() =>
 
 watch(transcriptQuery, () => {
   activeMatchIdx.value = 0
+})
+
+watch([activeTab, detailFullscreen, () => detail.value?.id, () => detail.value?.transcriptText], () => {
+  void nextTick(() => updateTranscriptBottomFade())
 })
 
 function enterDetailFullscreen() {
@@ -1127,35 +1142,49 @@ onBeforeUnmount(() => {
 
       <template v-else-if="detail">
         <header class="detail-bar" data-testid="voice-detail-bar" data-tauri-drag-region="deep">
-          <div class="view-tabs" role="tablist" aria-label="视图切换">
-            <button
-              type="button"
-              role="tab"
-              class="v-tab"
-              :class="{ active: activeTab === 'raw' }"
-              :aria-selected="activeTab === 'raw'"
-              @click="activeTab = 'raw'"
-            >总结</button>
-            <button
-              type="button"
-              role="tab"
-              class="v-tab"
-              :class="{ active: activeTab === 'edit' }"
-              :aria-selected="activeTab === 'edit'"
-              @click="activeTab = 'edit'"
-            >可编辑</button>
-            <button
-              type="button"
-              role="tab"
-              class="v-tab"
-              :class="{ active: activeTab === 'asr' }"
-              :aria-selected="activeTab === 'asr'"
-              @click="activeTab = 'asr'"
-            >原文</button>
+          <div class="detail-bar-left">
+            <div class="view-tabs" role="tablist" aria-label="视图切换">
+              <button
+                type="button"
+                role="tab"
+                class="v-tab"
+                :class="{ active: activeTab === 'raw' }"
+                :aria-selected="activeTab === 'raw'"
+                @click="activeTab = 'raw'"
+              >总结</button>
+              <button
+                type="button"
+                role="tab"
+                class="v-tab"
+                :class="{ active: activeTab === 'edit' }"
+                :aria-selected="activeTab === 'edit'"
+                @click="activeTab = 'edit'"
+              >可编辑</button>
+              <button
+                type="button"
+                role="tab"
+                class="v-tab"
+                :class="{ active: activeTab === 'asr' }"
+                :aria-selected="activeTab === 'asr'"
+                @click="activeTab = 'asr'"
+              >原文</button>
+            </div>
+            <span
+              v-if="detailFullscreen"
+              class="detail-fullscreen-title"
+              data-testid="voice-fullscreen-title"
+              :title="detail.title"
+            >{{ detail.title }}</span>
           </div>
 
           <div class="detail-bar-right">
             <span class="detail-meta" data-testid="voice-detail-meta">{{ detailMetaLine }}</span>
+            <span
+              v-if="detailMetaLine"
+              class="detail-meta-divider"
+              data-testid="voice-meta-divider"
+              aria-hidden="true"
+            />
             <select
               v-if="hasCustomFolders"
               class="folder-move-select"
@@ -1193,7 +1222,7 @@ onBeforeUnmount(() => {
               :class="{ active: detailFullscreen }"
               data-testid="voice-fullscreen-toggle"
               :aria-label="detailFullscreen ? '退出全屏' : '全屏展开'"
-              :title="detailFullscreen ? '退出全屏（Esc）' : '全屏展开'"
+              :title="detailFullscreen ? '退出全屏 (Esc)' : '全屏展开'"
               :aria-pressed="detailFullscreen"
               @click="toggleDetailFullscreen"
             >
@@ -1358,19 +1387,27 @@ onBeforeUnmount(() => {
               </WaoButton>
             </div>
 
-            <div v-scroll-indicator class="transcript-content">
-              <p v-if="!highlightedParagraphs.length" class="transcript-empty">这条纪要暂无原文。</p>
-              <p v-for="(segs, pIdx) in highlightedParagraphs" :key="pIdx" class="transcript-p">
-                <template v-for="(seg, sIdx) in segs" :key="sIdx">
-                  <mark
-                    v-if="seg.match"
-                    class="asr-mark"
-                    :class="{ current: seg.matchIndex === activeMatchIdx }"
-                    :data-asr-match="seg.matchIndex"
-                  >{{ seg.text }}</mark>
-                  <template v-else>{{ seg.text }}</template>
-                </template>
-              </p>
+            <div class="transcript-body">
+              <div
+                ref="transcriptContentRef"
+                v-scroll-indicator
+                class="transcript-content"
+                @scroll="updateTranscriptBottomFade"
+              >
+                <p v-if="!highlightedParagraphs.length" class="transcript-empty">这条纪要暂无原文。</p>
+                <p v-for="(segs, pIdx) in highlightedParagraphs" :key="pIdx" class="transcript-p">
+                  <template v-for="(seg, sIdx) in segs" :key="sIdx">
+                    <mark
+                      v-if="seg.match"
+                      class="asr-mark"
+                      :class="{ current: seg.matchIndex === activeMatchIdx }"
+                      :data-asr-match="seg.matchIndex"
+                    >{{ seg.text }}</mark>
+                    <template v-else>{{ seg.text }}</template>
+                  </template>
+                </p>
+              </div>
+              <div v-if="transcriptHasOverflowBottom" class="transcript-bottom-fade" aria-hidden="true" />
             </div>
           </div>
         </div>
@@ -1816,6 +1853,23 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--wao-line);
 }
 
+.detail-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.detail-fullscreen-title {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+
 .view-tabs {
   display: inline-flex;
   gap: 2px;
@@ -1858,6 +1912,13 @@ onBeforeUnmount(() => {
   color: var(--wao-text-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.detail-meta-divider {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 14px;
+  background: var(--wao-border-subtle, var(--wao-line));
 }
 
 .folder-move-select {
@@ -1974,14 +2035,18 @@ onBeforeUnmount(() => {
 .protection-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 9px;
+  gap: 5px;
+  padding: 2px 8px;
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-warning-bg);
-  border: 1px solid var(--wao-warning-line);
-  color: var(--wao-warning-strong);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
+  font-weight: var(--wao-weight-body);
+}
+
+.protection-chip i {
+  color: var(--wao-success-strong);
 }
 
 .editor-hint {
@@ -2104,14 +2169,32 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
+.transcript-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .transcript-content {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 22px 24px;
+  padding: 16px 22px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.transcript-bottom-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 20px;
+  background: var(--wao-hub-scroll-fade);
+  pointer-events: none;
 }
 
 .transcript-p {
@@ -2159,7 +2242,8 @@ onBeforeUnmount(() => {
     padding: 12px;
   }
 
-  .detail-meta {
+  .detail-meta,
+  .detail-meta-divider {
     display: none;
   }
 }

@@ -732,9 +732,14 @@ h2,
   outline: none;
 }
 .flashcard-trigger.is-active {
-  background: var(--wao-primary);
+  background: var(--wao-primary-soft);
   border-color: var(--wao-primary);
-  color: var(--wao-on-primary);
+  color: var(--wao-primary-text);
+}
+.flashcard-trigger.is-active:hover,
+.flashcard-trigger.is-active:focus-visible {
+  background: var(--wao-primary-soft-2);
+  border-color: var(--wao-primary);
 }
 .flashcard-badge {
   display: inline-flex;
@@ -753,6 +758,7 @@ h2,
 .flashcard-trigger.is-active .flashcard-badge {
   background: var(--wao-bg-card);
   color: var(--wao-primary-text);
+  border: 1px solid var(--wao-primary-line);
 }
 .hint,
 .privacy,
@@ -1121,6 +1127,12 @@ time::before {
   }
   .states {
     gap: 18px;
+  }
+}
+@container (max-width:640px) {
+  .flashcard-trigger {
+    min-height: 44px;
+    padding: 6px 14px;
   }
 }
 @container (max-width:620px) {

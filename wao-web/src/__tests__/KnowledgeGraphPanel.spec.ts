@@ -186,6 +186,45 @@ describe('KnowledgeGraphPanel 关系图谱工作区', () => {
     expect(wrapper.get('[data-graph-node="note:n1"]').classes()).toContain('matched')
     expect(wrapper.get('.node-preview-card').text()).toContain('架构原则小记')
 
+    // #W7B-P1-2: 搜索命中时仅高亮与命中节点直接相连的边，其余无关边同步淡化（dimmed）
+    const edges = wrapper.findAll('.graph-edge')
+    const relatedEdges = edges.filter(
+      (e) =>
+        e.attributes('data-edge-source') === 'note:n1' ||
+        e.attributes('data-edge-target') === 'note:n1',
+    )
+    const unrelatedEdges = edges.filter(
+      (e) =>
+        e.attributes('data-edge-source') !== 'note:n1' &&
+        e.attributes('data-edge-target') !== 'note:n1',
+    )
+    expect(relatedEdges.length).toBeGreaterThan(0)
+    expect(unrelatedEdges.length).toBeGreaterThan(0)
+    expect(relatedEdges.every((e) => e.classes().includes('highlighted') && !e.classes().includes('dimmed'))).toBe(true)
+    expect(unrelatedEdges.every((e) => e.classes().includes('dimmed') && !e.classes().includes('highlighted'))).toBe(true)
+
+    // #W7B-P2-2: 预览卡「打开」为柔和主色按钮，「2 跳局部」为中性次级样式
+    const previewBtns = wrapper.findAll('.preview-actions button')
+    expect(previewBtns[0]!.classes()).toContain('preview-open-btn')
+    expect(previewBtns[1]!.classes()).toContain('wao-button--secondary')
+    expect(previewBtns[1]!.classes()).toContain('preview-local-btn')
+
+    wrapper.unmount()
+  })
+
+  it('Wave 7C：超长标题默认画布按 11 字截断，Hover 展示完整标题', async () => {
+    mockData.docs.d1!.title = '知识库双向引用关系图谱核心架构规范全称'
+    const wrapper = mount(KnowledgeGraphPanel, {
+      props: { focusKey: 'doc:d1' },
+    })
+    const node = wrapper.get('[data-graph-node="doc:d1"]')
+    expect(node.get('.node-label').text()).toBe('知识库双向引用关系图…')
+    expect(node.get('title').text()).toBe('知识库双向引用关系图谱核心架构规范全称')
+
+    await node.trigger('mouseenter')
+    expect(node.get('.node-label').text()).toBe('知识库双向引用关系图谱核心架构规范全称')
+    await node.trigger('mouseleave')
+    expect(node.get('.node-label').text()).toBe('知识库双向引用关系图…')
     wrapper.unmount()
   })
 
@@ -212,7 +251,7 @@ describe('KnowledgeGraphPanel 关系图谱工作区', () => {
     expect(removeSpy).toHaveBeenCalledWith('pointermove', expect.any(Function))
   })
 
-  it('0 连接时展示温和空态与一键打开最近一篇文档按钮', async () => {
+  it('0 连接时展示温和空态、禁用搜索/缩放/居中适应控件并将主按钮提权为柔和主色', async () => {
     mockData.docs = {
       d1: makeDoc({ id: 'd1', title: '最近一篇文档', content: { version: 1, markdown: '纯文本无双链' } }),
     }
@@ -220,7 +259,19 @@ describe('KnowledgeGraphPanel 关系图谱工作区', () => {
 
     const wrapper = mount(KnowledgeGraphPanel)
     expect(wrapper.text()).toContain('在任意文档或小记输入 [[ 引用另一篇内容，即可自动织就你的知识图谱')
-    await wrapper.get('.graph-empty button').trigger('click')
+
+    // #W7B-P2-3: 空态禁用搜索框、缩放与居中适应，保留返回阅读可用
+    expect(wrapper.get('.graph-search').classes()).toContain('disabled')
+    expect(wrapper.get('input[aria-label="搜索图谱节点"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[aria-label="缩小画布"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.zoom-readout').classes()).toContain('disabled')
+    expect(wrapper.get('button[aria-label="放大画布"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[aria-label="居中适应画布"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[aria-label="返回阅读"]').attributes('disabled')).toBeUndefined()
+
+    const primaryEmptyBtn = wrapper.get('.graph-empty button')
+    expect(primaryEmptyBtn.classes()).toContain('empty-primary-btn')
+    await primaryEmptyBtn.trigger('click')
     expect(wrapper.emitted('open-node')?.[0]?.[0]).toEqual({
       type: 'doc',
       id: 'd1',
