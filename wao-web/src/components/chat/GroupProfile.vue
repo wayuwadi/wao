@@ -86,6 +86,7 @@ async function save(value: GroupProfile) {
     </label>
     <WaoButton
       v-if="canManage"
+      variant="primary"
       type="submit"
       :loading="busy"
       :disabled="
@@ -95,12 +96,12 @@ async function save(value: GroupProfile) {
       >保存群信息</WaoButton
     >
   </form>
-  <p v-if="error && !avatar" role="alert">{{ error }}</p>
+  <p v-if="error && !avatar" class="group-dialog-error" role="alert">{{ error }}</p>
   <SettingsDialogShell
     v-if="avatar"
     title="修改群头像"
-    icon="ri-image-edit-line"
-    width="560px"
+    appearance="compact"
+    width="520px"
     height="auto"
     :close-disabled="busy"
     @close="avatar = undefined"
@@ -140,14 +141,14 @@ async function save(value: GroupProfile) {
       </div>
       <div class="group-avatar-fields">
         <input ref="file" hidden type="file" accept="image/*" @change="upload" />
-        <WaoField label="自定义文字" hint="文字头像将按统一规则取首字或英文首字母显示">
+        <WaoField label="自定义文字">
           <template #default="{ id }">
             <input
               :id="id"
               v-model="avatar.avatarText"
               maxlength="12"
               @input="avatar.avatarImage = ''"
-              placeholder="输入头像文字（显示首字）"
+              placeholder="输入头像文字"
             />
           </template>
         </WaoField>
@@ -325,11 +326,10 @@ async function save(value: GroupProfile) {
 }
 
 .group-style-btn[aria-pressed='true'] {
-  border-color: var(--wao-primary-line);
-  background: var(--wao-segment-active);
-  color: var(--wao-primary-text);
+  border-color: var(--wao-line-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
-  box-shadow: var(--wao-shadow-card-hover);
 }
 
 .group-color-row {
@@ -373,7 +373,6 @@ async function save(value: GroupProfile) {
   font-size: var(--wao-font-body);
   font-weight: 700;
   line-height: 1;
-  filter: drop-shadow(0 1px 1px var(--wao-mask-bg));
 }
 
 .group-dialog-error {
