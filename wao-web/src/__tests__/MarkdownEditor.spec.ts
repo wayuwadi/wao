@@ -3586,9 +3586,12 @@ describe('站内双向引用（[[ 补全与 wao:// 胶囊）', () => {
 
     const popover = document.body.querySelector('.wikilink-popover')
     expect(popover).not.toBeNull()
-    expect(popover!.textContent).toContain('📄 文档')
-    expect(popover!.textContent).toContain('📝 小记')
-    expect(popover!.textContent).toContain('☑️ 待办')
+    expect(popover!.textContent).toContain('文档')
+    expect(popover!.textContent).toContain('小记')
+    expect(popover!.textContent).toContain('待办')
+    expect(popover!.querySelector('.ri-file-text-line')).not.toBeNull()
+    expect(popover!.querySelector('.ri-sticky-note-line')).not.toBeNull()
+    expect(popover!.querySelector('.ri-checkbox-line')).not.toBeNull()
 
     // ArrowDown 切到第二项（小记）再按 Enter 插入
     await w.get('.tiptap').trigger('keydown', { key: 'ArrowDown' })

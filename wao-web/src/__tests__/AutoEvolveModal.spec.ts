@@ -276,4 +276,60 @@ describe('AutoEvolveModal', () => {
 
     wrapper.unmount()
   })
+
+  it('formats reuse duration >= 60m as hours+minutes and renders archive summary without raw markdown or English enums', async () => {
+    const histRun: api.AutoEvolveRun = {
+      id: 'run-hist-2',
+      ownerMemberId: 'm1',
+      status: 'COMPLETED',
+      scope: 'pc',
+      focusPrompt: 'Wave 6D 抛光',
+      autoDecide: true,
+      stopAt: '2026-12-30T22:30:00+08:00',
+      maxRounds: 5,
+      currentRound: 3,
+      minQuotaPct: 15,
+      dispatchId: 'disp-h2',
+      stopReason: 'DEADLINE_REACHED',
+      deliveredPrs: [],
+      events: [],
+      summaryMarkdown: '### WAO 自进化收口战报\n- **状态**：COMPLETED（DEADLINE_REACHED）\n- **范围**：pc\n- **结论**：完成 **14 项**抛光',
+      startedAt: '2026-12-30T20:00:00+08:00',
+      endedAt: '2026-12-30T22:30:00+08:00',
+      updatedAt: '2026-12-30T22:30:00+08:00',
+      orcaOnline: true,
+      notice: null,
+    }
+    vi.mocked(api.fetchAutoEvolveCurrent).mockResolvedValue({
+      active: null,
+      recent: [histRun],
+      quotaHint: { agyWeeklyRemainPct: 70, agyFiveHourRemainPct: 80, codexRemainPct: 65 },
+      orcaOnline: true,
+    })
+    vi.mocked(api.fetchAutoEvolveRuns).mockResolvedValue([histRun])
+
+    const ae = useAutoEvolve()
+    const wrapper = mount(AutoEvolveModal, {
+      global: { plugins: [pinia], stubs: { Teleport: true } },
+    })
+
+    ae.openModal()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="ae-reuse-last-config-btn"]').text()).toContain('2h 30m')
+
+    await wrapper.get('[data-testid="ae-tab-archive"]').trigger('click')
+    await flushPromises()
+
+    const summary = wrapper.get('[data-testid="ae-archive-summary"]')
+    expect(summary.text()).toContain('WAO 自进化收口战报')
+    expect(summary.text()).toContain('已完成（到达截止时刻自动收口）')
+    expect(summary.text()).toContain('仅 PC')
+    expect(summary.text()).not.toContain('###')
+    expect(summary.text()).not.toContain('**')
+    expect(summary.text()).not.toContain('COMPLETED')
+    expect(summary.text()).not.toContain('DEADLINE_REACHED')
+    expect(summary.findAll('strong').map((el) => el.text())).toEqual(['状态', '范围', '结论', '14 项'])
+    wrapper.unmount()
+  })
 })

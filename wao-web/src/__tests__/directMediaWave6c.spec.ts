@@ -307,4 +307,35 @@ describe('Wave 6C：LiveKit 看屏协同临时白板批注与一键截帧', () =
 
     wrapper.unmount()
   })
+
+  it('Wave 6D 抛光：共享方「允许对方标注」使用 tinted 状态而非实心高亮，自由画笔徽标按包围盒 minY 锚定且截帧浮卡带轻背板', async () => {
+    const store = setupScreenStage('me')
+    store.screenSourceLabel = '整个屏幕 ·'
+    const wrapper = mount(DirectMediaScreenStage, {
+      props: { roomId: ROOM, peerName: PEER.name },
+      attachTo: document.body,
+    })
+
+    // 1. 标题去掉末尾孤立分隔点
+    expect(wrapper.get('.dm-stage-badge').text()).toBe('你正在共享：整个屏幕')
+
+    // 2. 允许对方标注使用 dm-perm-toggle.is-enabled 而非 is-active（与画笔实心高亮区分）
+    const permBtn = wrapper.get('[data-testid="dm-allow-pointer-toggle"]')
+    expect(permBtn.classes()).toContain('dm-perm-toggle')
+    expect(permBtn.classes()).toContain('is-enabled')
+    expect(permBtn.classes()).not.toContain('is-active')
+    expect(permBtn.find('.dm-perm-dot').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="dm-annotate-stroke"]').trigger('click')
+    expect(wrapper.get('[data-testid="dm-annotate-stroke"]').classes()).toContain('is-active')
+
+    // 3. 向上拱起的自由画笔：徽标按整条路径最小 Y（0.25）而非起点 Y（0.55）锚定
+    store.sendAnnotation('stroke', [[0.2, 0.55], [0.35, 0.25], [0.5, 0.52]], 'amber')
+    await flushPromises()
+    const badgeStyle = wrapper.get('[data-testid="dm-annotation-badge"]').attributes('style') || ''
+    expect(badgeStyle).toContain('top: 25%')
+    expect(badgeStyle).not.toContain('55%')
+
+    wrapper.unmount()
+  })
 })

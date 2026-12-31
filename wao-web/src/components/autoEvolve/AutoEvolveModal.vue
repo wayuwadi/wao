@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import AutoEvolveArchivePanel from '@/components/autoEvolve/AutoEvolveArchivePanel.vue'
@@ -11,6 +11,7 @@ import {
   formatAutoEvolveScope,
   formatQuotaResetCountdown,
   formatRemainingShort,
+  parseAutoEvolveSummaryMarkdown,
   parseAutoEvolveTime,
   useAutoEvolve,
   type AutoEvolveLastConfig,
@@ -109,11 +110,20 @@ watch(activeTab, (tab) => {
   })
 })
 
+onMounted(() => {
+  if (autoEvolve.modalOpen.value) {
+    void nextTick(bindScrollObserver)
+  }
+})
+
 onBeforeUnmount(() => {
   disconnectScrollObserver()
 })
 
 const activeRun = computed(() => autoEvolve.activeRun.value)
+const activeRunSummaryBlocks = computed(() =>
+  parseAutoEvolveSummaryMarkdown(activeRun.value?.summaryMarkdown),
+)
 
 const archiveDisplayRuns = computed<AutoEvolveRun[]>(() => {
   if (autoEvolve.archiveRuns.value.length) return autoEvolve.archiveRuns.value
@@ -163,7 +173,11 @@ const recommendReason = computed(() => (autoEvolve.quotaHint.value.recommendReas
 const lastConfig = computed(() => autoEvolve.lastReusableConfig.value)
 
 function formatDurationShortLabel(minutes: number): string {
-  if (minutes % 60 === 0) return `${minutes / 60}h`
+  if (minutes >= 60) {
+    const h = Math.floor(minutes / 60)
+    const m = minutes % 60
+    return m > 0 ? `${h}h ${m}m` : `${h}h`
+  }
   return `${minutes}m`
 }
 
@@ -523,9 +537,36 @@ async function handleStop() {
                     <p v-else class="ae-empty-copy">等待首条心跳事件…</p>
                   </div>
 
-                  <div v-if="activeRun.summaryMarkdown" class="ae-section">
+                  <div v-if="activeRunSummaryBlocks.length" class="ae-section">
                     <h3 class="ae-section-title">收口战报</h3>
-                    <pre class="ae-summary-box">{{ activeRun.summaryMarkdown }}</pre>
+                    <div class="ae-summary-box" data-testid="ae-live-summary">
+                      <template v-for="(block, bIdx) in activeRunSummaryBlocks" :key="bIdx">
+                        <p v-if="block.type === 'heading'" class="ae-summary-heading">
+                          <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
+                            <strong v-if="seg.bold">{{ seg.text }}</strong>
+                            <code v-else-if="seg.code" class="ae-summary-code">{{ seg.text }}</code>
+                            <span v-else>{{ seg.text }}</span>
+                          </template>
+                        </p>
+                        <p v-else-if="block.type === 'bullet'" class="ae-summary-bullet">
+                          <span class="ae-summary-dot" aria-hidden="true">•</span>
+                          <span>
+                            <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
+                              <strong v-if="seg.bold">{{ seg.text }}</strong>
+                              <code v-else-if="seg.code" class="ae-summary-code">{{ seg.text }}</code>
+                              <span v-else>{{ seg.text }}</span>
+                            </template>
+                          </span>
+                        </p>
+                        <p v-else class="ae-summary-para">
+                          <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
+                            <strong v-if="seg.bold">{{ seg.text }}</strong>
+                            <code v-else-if="seg.code" class="ae-summary-code">{{ seg.text }}</code>
+                            <span v-else>{{ seg.text }}</span>
+                          </template>
+                        </p>
+                      </template>
+                    </div>
                   </div>
                 </section>
               </template>
@@ -874,7 +915,7 @@ async function handleStop() {
   position: absolute;
   left: 0;
   right: 0;
-  height: 18px;
+  height: 20px;
   pointer-events: none;
   z-index: 2;
   opacity: 0;
@@ -902,7 +943,7 @@ async function handleStop() {
   min-width: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 14px 26px 16px;
+  padding: 14px 26px 24px;
 }
 
 .ae-body-inner {
@@ -1111,6 +1152,13 @@ async function handleStop() {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 4px var(--wao-space-1);
+}
+
+.ae-two-col .ae-field-head {
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .ae-label {
@@ -1599,6 +1647,40 @@ async function handleStop() {
   font-size: var(--wao-font-help);
 }
 
+.ae-summary-heading,
+.ae-summary-bullet,
+.ae-summary-para {
+  margin: 0;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+}
+
+.ae-summary-heading {
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
+}
+
+.ae-summary-bullet {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.ae-summary-dot {
+  flex: none;
+  color: var(--wao-primary-text);
+}
+
+.ae-summary-code {
+  padding: 0 4px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+}
+
 .ae-summary-box {
   margin: 0;
   padding: 10px 12px;
@@ -1606,8 +1688,10 @@ async function handleStop() {
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
   color: var(--wao-text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   font-size: var(--wao-font-caption);
-  white-space: pre-wrap;
   word-break: break-word;
 }
 
@@ -1624,7 +1708,7 @@ async function handleStop() {
     padding: 10px var(--wao-space-2);
   }
   .ae-body {
-    padding: 12px var(--wao-space-2);
+    padding: 12px var(--wao-space-2) 22px;
   }
   .ae-two-col,
   .ae-scope-grid,

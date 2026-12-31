@@ -60,4 +60,20 @@ describe('时间安排在视口变化时保留编辑', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(document.activeElement).toBe(wrapper.get('.time-chip').element)
   })
+  it('已排时间块任务右侧精简展示「看日历」跳转胶囊并保留完整无障碍标签', () => {
+    const task = {
+      ...useDataStore().tasks[0]!,
+      start: '2026-10-07',
+      startAt: '2026-10-07T14:00',
+      endAt: '2026-10-07T15:00',
+    }
+    const scheduledWrapper = mount(TaskSchedulePopover, {
+      attachTo: document.body,
+      props: { task, day: '2026-10-07' },
+    })
+    const pill = scheduledWrapper.get('.timebox-calendar-pill')
+    expect(pill.text()).toBe('看日历')
+    expect(pill.attributes('aria-label')).toContain('10-07 14:00–15:00')
+    scheduledWrapper.unmount()
+  })
 })

@@ -73,18 +73,20 @@ function shortSender(name: string): string {
 }
 
 function badgePosStyle(item: ScreenAnnotationItem) {
-  if (item.kind === 'rect' && item.points.length >= 2) {
-    const left = Math.min(item.points[0]![0], item.points[1]![0])
-    const top = Math.min(item.points[0]![1], item.points[1]![1])
-    return {
-      left: `${(clamp01(left) * 100).toFixed(3)}%`,
-      top: `${(clamp01(top) * 100).toFixed(3)}%`,
-    }
+  if (item.points.length === 0) {
+    return { left: '1.000%', top: '7.500%' }
   }
-  const first = item.points[0] ?? [0, 0]
+  let minX = item.points[0]![0]
+  let minY = item.points[0]![1]
+  for (const [x, y] of item.points) {
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+  }
+  const clampedLeft = Math.max(0.01, Math.min(0.86, clamp01(minX)))
+  const clampedTop = Math.max(0.075, Math.min(0.95, clamp01(minY)))
   return {
-    left: `${(clamp01(first[0]) * 100).toFixed(3)}%`,
-    top: `${(clamp01(first[1]) * 100).toFixed(3)}%`,
+    left: `${(clampedLeft * 100).toFixed(3)}%`,
+    top: `${(clampedTop * 100).toFixed(3)}%`,
   }
 }
 </script>
@@ -307,7 +309,7 @@ function badgePosStyle(item: ScreenAnnotationItem) {
   font-weight: 600;
   line-height: 1.4;
   white-space: nowrap;
-  transform: translate(4px, calc(-100% - 6px));
+  transform: translate(4px, calc(-100% - 8px));
   transition: opacity 0.8s ease-out;
 }
 
