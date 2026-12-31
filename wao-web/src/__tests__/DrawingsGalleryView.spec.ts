@@ -354,7 +354,7 @@ describe('DrawingsGalleryView', () => {
       expect(wrapper.get('.rail-all-btn').classes()).toContain('active')
       expect(wrapper.findAll('.drawing-card')).toHaveLength(2)
       const d1Card = wrapper.findAll('.drawing-card').find(card => card.text().includes('20261215 SAP 入湖'))!
-      expect(d1Card.get('.group-chip').text()).toContain('未分组')
+      expect(d1Card.get('.meta-group').text()).toContain('未分组')
       // 已打开画板页签和后台编辑器实例原样保留
       expect(wrapper.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(1)
       expect(wrapper.findAll('.embedded-drawing-stub')).toHaveLength(1)
@@ -723,8 +723,9 @@ describe('DrawingsGalleryView', () => {
     })
     try {
       await flushPromises()
-      // 卡片展示 Draw.io 徽标与安全 <img> 预览；目录树为 Draw.io 与 Excalidraw 统一展示对齐的灰色小图标
-      expect(wrapper.find('.engine-chip').text()).toContain('Draw.io')
+      // 卡片展示 Draw.io 小图标（无重芯片）与安全 <img> 预览；目录树为 Draw.io 与 Excalidraw 统一展示对齐的灰色小图标
+      expect(wrapper.find('.card-engine-icon.ri-flow-chart').exists()).toBe(true)
+      expect(wrapper.find('.engine-chip').exists()).toBe(false)
       expect(wrapper.find('.drawio-preview-img').attributes('src')?.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
       const railItems = wrapper.findAll('.rail-item')
       expect(railItems).toHaveLength(2)
@@ -733,18 +734,188 @@ describe('DrawingsGalleryView', () => {
       expect(drawioItem.find('.rail-item-engine-icon.ri-flow-chart').exists()).toBe(true)
       expect(excalidrawItem.find('.rail-item-engine-icon.ri-artboard-line').exists()).toBe(true)
 
-      // 搜索第 5 条深层文字（超出前 4 条 keywords），依赖 searchableText 命中
+      // 搜索第 5 条深层文字（超出前 4 条 keywords），依赖 searchableText 命中并轻显命中摘要
       await wrapper.get('.search-box input').setValue('深层补偿对账')
       expect(wrapper.findAll('.drawing-card')).toHaveLength(1)
       expect(wrapper.get('.drawing-card .card-title').text()).toBe('支付流程图')
+      expect(wrapper.get('.drawing-card .card-search-hit').text()).toContain('深层补偿对账')
       await wrapper.get('.search-box input').setValue('')
+      expect(wrapper.find('.card-search-hit').exists()).toBe(false)
 
-      // 点击工具栏「新建 Draw.io」传 engine: 'drawio'，并在页签栏展示 ri-flow-chart 图标
-      await wrapper.get('.drawio-create').trigger('click')
+      // 展开「+ 新建画板 ▾」下拉菜单，点击「新建 Draw.io 流程图」传 engine: 'drawio'，并在页签栏展示 ri-flow-chart 图标
+      await wrapper.get('.create-split-toggle').trigger('click')
+      const drawioMenuItem = wrapper.findAll('.create-menu-item').find(btn => btn.text().includes('新建 Draw.io 流程图'))!
+      expect(drawioMenuItem).toBeTruthy()
+      await drawioMenuItem.trigger('click')
       await flushPromises()
       expect(drawingsApi.createDrawing).toHaveBeenCalledWith('未命名草图', undefined, { engine: 'drawio' })
       expect(wrapper.find('.gallery-tab-strip [role="tab"] i.ri-flow-chart').exists()).toBe(true)
     } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('E2 顶栏 4 组瘦身、拆分新建菜单、卡片 2 行减噪与知识库直达、灯箱键盘快切及监听清理', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const { useDataStore } = await import('@/stores/data')
+    const { useSessionStore } = await import('@/stores/session')
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useSessionStore().accept({
+      accountId: 'acc-e2',
+      member: { id: 'm1', name: '测试', initial: '测', color: '#4358D6', role: 'member' },
+      identities: [],
+      createdAt: '',
+    })
+    const dataStore = useDataStore()
+    dataStore.kbs = [{ id: 'kb-arch', name: '架构知识库', icon: 'book', desc: '', color: '#4358D6', owner: 'm1', visibility: 'private' } as never]
+
+    vi.mocked(drawingsApi.fetchDrawings).mockResolvedValue([
+      { id: 'd1', title: '订单链路图', revision: 3, createdAt: '2026-12-10T10:00:00Z', updatedAt: '2026-12-15T10:00:00Z', kbId: 'kb-arch', docId: 'doc-9' },
+      { id: 'd2', title: '支付对账流程', engine: 'drawio', revision: 2, createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-12T10:00:00Z' },
+    ])
+    vi.mocked(drawingsApi.fetchDrawing).mockImplementation(async (id: string) => ({
+      id,
+      title: id === 'd1' ? '订单链路图' : '支付对账流程',
+      engine: id === 'd2' ? 'drawio' : 'excalidraw',
+      revision: id === 'd1' ? 3 : 2,
+      kbId: id === 'd1' ? 'kb-arch' : undefined,
+      docId: id === 'd1' ? 'doc-9' : undefined,
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: id === 'd1' ? '2026-12-15T10:00:00Z' : '2026-12-12T10:00:00Z',
+      sceneJson: JSON.stringify({
+        elements: [
+          { id: 'r1', type: 'rectangle', x: 0, y: 0, width: 120, height: 60, strokeColor: '#1e293b', backgroundColor: '#ffffff' },
+          { id: 't1', type: 'text', x: 10, y: 20, width: 100, height: 24, text: id === 'd1' ? '订单节点' : '支付节点', fontSize: 16 },
+        ],
+        appState: { viewBackgroundColor: '#ffffff' },
+      }),
+    }))
+    vi.mocked(drawingsApi.createDrawing).mockResolvedValue({
+      id: 'd-new',
+      title: '未命名草图',
+      revision: 1,
+      createdAt: '2026-12-31T10:00:00Z',
+      updatedAt: '2026-12-31T10:00:00Z',
+      sceneJson: JSON.stringify({ elements: [], appState: { viewBackgroundColor: '#ffffff' } }),
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/drawings', component: { template: '<div />' } },
+        { path: '/knowledge', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/drawings')
+    await router.isReady()
+
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+
+    const wrapper = mount(DrawingsGalleryView, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          DrawingsView: { template: '<div class="embedded-drawing-stub" />' },
+          DrawingPhotoDialog: { template: '<div class="photo-dialog-stub" />' },
+        },
+      },
+    })
+
+    try {
+      await flushPromises()
+
+      // 1. 顶栏严格 4 组控件；展开拆分菜单支持 Esc 关闭与触发「拍照转草图」
+      expect(wrapper.findAll('.header-controls > *')).toHaveLength(4)
+      expect(wrapper.find('.create-split-menu').exists()).toBe(false)
+      await wrapper.get('.create-split-toggle').trigger('click')
+      expect(wrapper.find('.create-split-menu').exists()).toBe(true)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(wrapper.find('.create-split-menu').exists()).toBe(false)
+
+      await wrapper.get('.create-split-toggle').trigger('click')
+      const photoItem = wrapper.findAll('.create-menu-item').find(btn => btn.text().includes('拍照转草图'))!
+      await photoItem.trigger('click')
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(wrapper.find('.photo-dialog-stub').exists()).toBe(true)
+
+      // 2. 卡片底栏常态干净 2 行（无 card-keywords、无 meta-chip 堆砌），知识库画板一键直达 /knowledge
+      expect(wrapper.find('.card-keywords').exists()).toBe(false)
+      expect(wrapper.find('.card-search-hit').exists()).toBe(false)
+      expect(wrapper.find('.meta-chip').exists()).toBe(false)
+
+      const kbLink = wrapper.get('.card-kb-link')
+      expect(kbLink.text()).toContain('架构知识库')
+      await kbLink.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/knowledge')
+      expect(router.currentRoute.value.query).toEqual({ kb: 'kb-arch', doc: 'doc-9', locate: '1' })
+      expect(wrapper.find('.gallery-tab-strip').exists()).toBe(false)
+
+      // 3. 大图灯箱键盘快切（→ / ←）、缩放复位（+ / - / 0）、Esc 关闭与 0 监听残留
+      const keydownAddsBeforeLightbox = addSpy.mock.calls.filter(call => call[0] === 'keydown').length
+      await wrapper.findAll('.drawing-card [aria-label="大图预览"]')[0]!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.lightbox-counter').text()).toBe('1 / 2')
+      expect(wrapper.get('.lightbox-title strong').text()).toBe('订单链路图')
+      expect(addSpy.mock.calls.filter(call => call[0] === 'keydown').length).toBe(keydownAddsBeforeLightbox + 1)
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(wrapper.get('.zoom-reset-btn').text()).toBe('125%')
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(wrapper.get('.zoom-reset-btn').text()).toBe('100%')
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '=', bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(wrapper.get('.zoom-reset-btn').text()).toBe('125%')
+
+      // 切到下一张时同步复位缩放
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(wrapper.get('.lightbox-counter').text()).toBe('2 / 2')
+      expect(wrapper.get('.lightbox-title strong').text()).toBe('支付对账流程')
+      expect(wrapper.get('.zoom-reset-btn').text()).toBe('100%')
+
+      // 切回上一张，再用 0 复位并按 Esc 关闭
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(wrapper.get('.lightbox-counter').text()).toBe('1 / 2')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(wrapper.get('.zoom-reset-btn').text()).toBe('100%')
+
+      const keydownRemovesBeforeClose = removeSpy.mock.calls.filter(call => call[0] === 'keydown').length
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(wrapper.find('.lightbox-card').exists()).toBe(false)
+      expect(removeSpy.mock.calls.filter(call => call[0] === 'keydown').length).toBe(keydownRemovesBeforeClose + 1)
+
+      // 4. 再次打开灯箱点「进入编辑」直接打开编辑并关闭灯箱
+      await wrapper.findAll('.drawing-card [aria-label="大图预览"]')[0]!.trigger('click')
+      await flushPromises()
+      const editBtn = wrapper.findAll('.lightbox-actions button').find(btn => btn.text().includes('进入编辑'))!
+      await editBtn.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.lightbox-card').exists()).toBe(false)
+      expect(wrapper.find('.gallery-tab-strip').exists()).toBe(true)
+
+      // 5. 静态性能红线断言：0 backdrop-filter / 0 will-change
+      const src = readFileSync(resolve(__dirname, '../views/DrawingsGalleryView.vue'), 'utf8')
+      expect(src).not.toMatch(/backdrop-filter/i)
+      expect(src).not.toMatch(/will-change/i)
+    } finally {
+      addSpy.mockRestore()
+      removeSpy.mockRestore()
       wrapper.unmount()
     }
   })
