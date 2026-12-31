@@ -2,7 +2,13 @@
 import { computed, ref, watch } from 'vue'
 import type { Participant } from '@/api/conversations'
 import type { Activity, MemberPresence } from '@/api/presence'
-import type { WeReadPeerReading } from '@/api/weread'
+import {
+  formatWeReadRelativeUpdatedAt,
+  normalizeWeReadCoverUrl,
+  openWeReadBook,
+  type WeReadPeerReading,
+  type WeReadPeerReadingBook,
+} from '@/api/weread'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import TypingIndicatorDots from './TypingIndicatorDots.vue'
 import { useWallClock } from '@/composables/now'
@@ -31,10 +37,16 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'prefill-upgrade': []
+  'open-study': []
+  'prefill-reading-chat': [book: WeReadPeerReadingBook]
 }>()
 
 const anchor = ref<HTMLButtonElement>()
 const open = ref(false)
+const readingAnchor = ref<HTMLButtonElement>()
+const readingOpen = ref(false)
+const coverLoaded = ref(false)
+const coverFailed = ref(false)
 const now = ref(new Date())
 useWallClock(now)
 
@@ -42,8 +54,71 @@ watch(
   () => props.roomId,
   () => {
     open.value = false
+    readingOpen.value = false
   },
 )
+
+const peerReadingBook = computed<WeReadPeerReadingBook | null>(() =>
+  props.peerReading?.visible && props.peerReading.book ? props.peerReading.book : null,
+)
+
+const peerReadingCoverUrl = computed(() => normalizeWeReadCoverUrl(peerReadingBook.value?.cover))
+
+watch(peerReadingCoverUrl, () => {
+  coverLoaded.value = false
+  coverFailed.value = false
+})
+
+watch(peerReadingBook, (book) => {
+  if (!book) readingOpen.value = false
+})
+
+const peerReadingProgress = computed(() => {
+  const raw = Number(peerReadingBook.value?.progress ?? 0)
+  if (!Number.isFinite(raw)) return 0
+  return Math.max(0, Math.min(100, Math.round(raw)))
+})
+
+const peerReadingUpdatedText = computed(() =>
+  formatWeReadRelativeUpdatedAt(peerReadingBook.value?.updatedAt, now.value),
+)
+
+const peerReadingAriaLabel = computed(() => {
+  const book = peerReadingBook.value
+  if (!book) return ''
+  return `对方最近在读《${book.title}》，已读 ${peerReadingProgress.value}%，点击查看详情与去读书`
+})
+
+function togglePresencePopover() {
+  const next = !open.value
+  if (next) readingOpen.value = false
+  open.value = next
+}
+
+function toggleReadingPopover() {
+  const next = !readingOpen.value
+  if (next) open.value = false
+  readingOpen.value = next
+}
+
+function handleOpenBook() {
+  const book = peerReadingBook.value
+  readingOpen.value = false
+  if (!book) return
+  void openWeReadBook(book)
+}
+
+function handleOpenStudy() {
+  readingOpen.value = false
+  emit('open-study')
+}
+
+function handlePrefillReadingChat() {
+  const book = peerReadingBook.value
+  readingOpen.value = false
+  if (!book) return
+  emit('prefill-reading-chat', book)
+}
 
 const normalizedPresence = computed(() => normalizeMemberPresence(props.presence))
 
@@ -121,7 +196,7 @@ function handleUpgradeClick() {
       aria-haspopup="dialog"
       :aria-expanded="open"
       data-testid="direct-presence-pill"
-      @click.stop="open = !open"
+      @click.stop="togglePresencePopover"
     >
       <template v-if="isTyping">
         <TypingIndicatorDots size="sm" />
@@ -144,16 +219,95 @@ function handleUpgradeClick() {
         />
       </template>
     </button>
-    <span
-      v-if="peerReading?.visible && peerReading.book"
+    <button
+      v-if="peerReadingBook"
+      ref="readingAnchor"
+      type="button"
       class="im-peer-reading-pill"
-      :title="`对方最近在读《${peerReading.book.title}》${peerReading.book.author ? ` · ${peerReading.book.author}` : ''}（已读 ${peerReading.book.progress}%）`"
+      :class="{ 'is-open': readingOpen }"
+      :aria-label="peerReadingAriaLabel"
+      aria-haspopup="dialog"
+      :aria-expanded="readingOpen"
       data-testid="direct-peer-reading-pill"
+      @click.stop="toggleReadingPopover"
     >
-      <i class="ri-book-open-line" aria-hidden="true" />
-      <span class="im-peer-reading-title">最近在读《{{ peerReading.book.title }}》</span>
-      <span class="wao-tabular">· {{ peerReading.book.progress }}%</span>
-    </span>
+      <i class="ri-book-open-line im-peer-reading-icon" aria-hidden="true" />
+      <span class="im-peer-reading-title">最近在读《{{ peerReadingBook.title }}》</span>
+      <span class="im-peer-reading-pct wao-tabular">· {{ peerReadingProgress }}%</span>
+      <i class="ri-arrow-down-s-line im-peer-reading-chevron" aria-hidden="true" />
+    </button>
+
+    <WaoPopover
+      v-if="readingOpen && readingAnchor && peerReadingBook"
+      :anchor="readingAnchor"
+      align-start
+      width="min(296px, calc(100vw - 16px))"
+      class="im-reading-popover"
+      aria-label="对方最近在读详情"
+      data-testid="peer-reading-popover"
+      @close="readingOpen = false"
+    >
+      <div class="im-reading-book-card">
+        <div class="im-reading-cover" aria-hidden="true">
+          <img
+            v-if="peerReadingCoverUrl && !coverFailed"
+            :src="peerReadingCoverUrl"
+            :alt="peerReadingBook.title"
+            class="im-reading-cover-img"
+            :class="{ 'is-loaded': coverLoaded }"
+            referrerpolicy="no-referrer"
+            loading="lazy"
+            decoding="async"
+            @load="coverLoaded = true"
+            @error="coverFailed = true"
+          />
+          <div v-else class="im-reading-cover-fallback" data-testid="peer-reading-cover-fallback">
+            <i class="ri-book-open-line" aria-hidden="true" />
+          </div>
+        </div>
+        <div class="im-reading-book-meta">
+          <div class="im-reading-book-title" data-testid="peer-reading-book-title">{{ peerReadingBook.title }}</div>
+          <div class="im-reading-book-author">{{ peerReadingBook.author || '微信读书' }}</div>
+          <div class="im-reading-prog-track" aria-hidden="true">
+            <div class="im-reading-prog-fill" :style="{ width: `${peerReadingProgress}%` }" />
+          </div>
+          <div class="im-reading-prog-text wao-tabular">
+            已读 {{ peerReadingProgress }}%<template v-if="peerReadingUpdatedText"> · {{ peerReadingUpdatedText }}</template>
+          </div>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        class="im-reading-cta-main"
+        data-testid="peer-reading-open-btn"
+        @click="handleOpenBook"
+      >
+        <i class="ri-book-open-line" aria-hidden="true" />
+        <span>去读这本书</span>
+      </button>
+
+      <div class="im-reading-cta-row">
+        <button
+          type="button"
+          class="im-reading-cta-sub"
+          data-testid="peer-reading-study-btn"
+          @click="handleOpenStudy"
+        >
+          <i class="ri-book-shelf-line" aria-hidden="true" />
+          <span>进我的书房</span>
+        </button>
+        <button
+          type="button"
+          class="im-reading-cta-sub"
+          data-testid="peer-reading-chat-btn"
+          @click="handlePrefillReadingChat"
+        >
+          <i class="ri-chat-3-line" aria-hidden="true" />
+          <span>顺手聊聊</span>
+        </button>
+      </div>
+    </WaoPopover>
 
     <WaoPopover
       v-if="open && anchor"
@@ -232,19 +386,6 @@ function handleUpgradeClick() {
         <div v-else class="im-presence-empty-note">对方暂未共享在线状态或网络尚未同步</div>
       </div>
 
-      <div v-if="peerReading?.visible && peerReading.book" class="im-presence-pop-section" data-testid="presence-reading-section">
-        <div class="im-presence-pop-label">最近在读（公开书目）</div>
-        <div class="im-presence-reading-row">
-          <i class="ri-book-open-line im-presence-reading-icon" aria-hidden="true" />
-          <div class="im-presence-reading-meta">
-            <strong class="im-presence-reading-title">《{{ peerReading.book.title }}》</strong>
-            <span class="im-presence-reading-sub wao-tabular">
-              {{ peerReading.book.author || '微信读书' }} · 已读 {{ peerReading.book.progress }}%
-            </span>
-          </div>
-        </div>
-      </div>
-
       <div v-if="peer?.clientVersion || ownVersion" class="im-presence-pop-foot">
         <div class="im-presence-version-line">
           <span class="im-peer-version" :title="peerVersionTooltip">{{ peer?.clientVersion ? '对方 v' + peer.clientVersion : '对方版本未知' }}</span>
@@ -274,61 +415,212 @@ function handleUpgradeClick() {
   flex: 0 1 auto;
 }
 
-.im-peer-reading-pill {
+.im-presence-wrap > button.im-peer-reading-pill[type='button'] {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-height: 24px;
   max-width: 240px;
+  min-width: 0;
   padding: 0 9px;
   border-radius: var(--wao-radius-pill);
   border: 1px solid var(--wao-weread-accent-line);
   background: var(--wao-weread-accent-soft);
   color: var(--wao-weread-accent);
+  font-family: inherit;
   font-size: var(--wao-font-caption);
   font-weight: 500;
+  line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.im-presence-wrap > button.im-peer-reading-pill[type='button']:hover,
+.im-presence-wrap > button.im-peer-reading-pill[type='button'].is-open {
+  border-color: var(--wao-weread-accent);
+  box-shadow: var(--wao-weread-accent-ring);
+}
+
+.im-peer-reading-icon {
+  flex: none;
 }
 
 .im-peer-reading-title {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.im-presence-reading-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-weread-accent-soft);
-  border: 1px solid var(--wao-weread-accent-line);
-}
-
-.im-presence-reading-icon {
-  color: var(--wao-weread-accent);
-  font-size: var(--wao-font-body);
-  flex-shrink: 0;
-}
-
-.im-presence-reading-meta {
-  display: grid;
-  gap: 1px;
   min-width: 0;
 }
 
-.im-presence-reading-title {
-  font-size: var(--wao-font-caption);
+.im-peer-reading-pct {
+  flex: none;
+}
+
+.im-peer-reading-chevron {
+  flex: none;
+  font-size: var(--wao-font-help);
+  opacity: 0.78;
+  transition: transform 0.16s ease;
+}
+
+.im-presence-wrap > button.im-peer-reading-pill[type='button'].is-open .im-peer-reading-chevron {
+  transform: rotate(180deg);
+}
+
+/* 共读轻浮层：1 层柔和浅青书卡（0 嵌套边框）+ 唯一品牌蓝主键 + 2 枚轻次键 */
+.im-reading-popover {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.im-reading-book-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-weread-accent-soft);
+}
+
+.im-reading-cover {
+  width: 44px;
+  height: 60px;
+  border-radius: var(--wao-radius-control);
+  overflow: hidden;
+  flex: none;
+  background: var(--wao-weread-cover-bg);
+}
+
+.im-reading-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.im-reading-cover-img.is-loaded {
+  opacity: 1;
+}
+
+.im-reading-cover-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--wao-weread-cover-fg);
+  font-size: var(--wao-font-section);
+}
+
+.im-reading-book-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.im-reading-book-title {
+  font-size: var(--wao-font-body);
+  font-weight: 600;
+  line-height: 1.35;
   color: var(--wao-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.im-reading-book-author {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.im-reading-prog-track {
+  height: 4px;
+  margin-top: 3px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-weread-accent-line);
+  overflow: hidden;
+}
+
+.im-reading-prog-fill {
+  height: 100%;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-weread-accent);
+}
+
+.im-reading-prog-text {
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  color: var(--wao-weread-accent);
+  line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.im-presence-reading-sub {
+.im-reading-cta-main {
+  width: 100%;
+  height: 36px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-family: inherit;
+  font-size: var(--wao-font-body);
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 0.14s ease;
+}
+
+.im-reading-cta-main:hover {
+  background: var(--wao-primary-hover);
+}
+
+.im-reading-cta-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.im-reading-cta-sub {
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-family: inherit;
   font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.im-reading-cta-sub:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-primary-text);
 }
 
 .im-presence-wrap > button.im-presence-pill[type='button'] {
@@ -640,7 +932,12 @@ function handleUpgradeClick() {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .im-presence-wrap > button.im-presence-pill[type='button'] {
+  .im-presence-wrap > button.im-presence-pill[type='button'],
+  .im-presence-wrap > button.im-peer-reading-pill[type='button'],
+  .im-peer-reading-chevron,
+  .im-reading-cover-img,
+  .im-reading-cta-main,
+  .im-reading-cta-sub {
     transition: none;
   }
 }
