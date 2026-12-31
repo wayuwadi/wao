@@ -329,3 +329,136 @@ it('独立查词页查询绝不弹出居中全局浮层，非查词页仍完整�
   expect(document.querySelector('.lookup-host .lookup-card')).not.toBeNull()
   host.unmount()
 })
+
+it('闪卡复习闭环：入口计数徽标、全键盘 Space/R/1/2/3/Esc、生疏重现、模糊记间隔、已掌握同步服务端与结算卡', async () => {
+  const speak = vi.fn()
+  const localVoice = { lang: 'en-US', localService: true }
+  vi.stubGlobal('speechSynthesis', {
+    speak,
+    getVoices: () => [localVoice],
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })
+  vi.stubGlobal(
+    'SpeechSynthesisUtterance',
+    class {
+      constructor(public text: string) {}
+    },
+  )
+
+  const w1: Word = {
+    ...word,
+    id: 'w-1',
+    term: 'curious',
+    meaning: 'adj. 好奇的。\n解释：对未知事物抱有强烈探索欲。\n搭配：curious about 对……好奇\n音标：/ˈkjʊriəs/',
+    mastered: false,
+    revision: 1,
+  }
+  const w2: Word = {
+    ...word,
+    id: 'w-2',
+    term: 'resilient',
+    meaning: 'adj. 有韧性的。\n搭配：resilient system 弹性系统\n音标：/rɪˈzɪliənt/',
+    mastered: false,
+    revision: 2,
+  }
+  vi.mocked(searchWords).mockResolvedValue([w1, w2])
+  vi.mocked(updateWord).mockResolvedValue(undefined)
+
+  page = mount(LookupView)
+  await flushPromises()
+
+  // 顶部入口徽标显示 2 个待复习词条
+  expect(page.get('.flashcard-trigger').text()).toContain('闪卡复习')
+  expect(page.get('.flashcard-badge').text()).toBe('2')
+
+  // 点击进入闪卡正面
+  await page.get('.flashcard-trigger').trigger('click')
+  await flushPromises()
+  expect(page.get('.flashcard-front .headword-text').text()).toBe('curious')
+  expect(page.get('.counter').text()).toBe('1 / 2')
+
+  // R 键触发发音
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }))
+  expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: 'curious' }))
+
+  // Space 翻面展示背面释义、解释与例句（纯文本安全渲染）
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space' }))
+  await flushPromises()
+  expect(page.find('.flashcard-back').exists()).toBe(true)
+  expect(page.get('.meaning-text').text()).toContain('好奇的')
+  expect(page.get('.explain-block').text()).toContain('强烈探索欲')
+  expect(page.get('.example-block').text()).toContain('curious about')
+
+  // 1 键（生疏）：追加到本轮末尾重现并切到下一张 w2
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '1' }))
+  await flushPromises()
+  expect(page.get('.flashcard-front .headword-text').text()).toBe('resilient')
+  expect(page.get('.counter').text()).toBe('2 / 3')
+
+  // 翻面后按 3 键（已掌握）：真实调用 updateWord(w2, true)
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space' }))
+  await flushPromises()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '3' }))
+  await flushPromises()
+  expect(updateWord).toHaveBeenCalledWith(w2, true)
+
+  // 本轮末尾重现 curious
+  expect(page.get('.flashcard-front .headword-text').text()).toBe('curious')
+  expect(page.get('.counter').text()).toBe('3 / 3')
+
+  // 翻面后按 2 键（模糊）：记录本地 1 天间隔，结束本轮进入结算卡
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space' }))
+  await flushPromises()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '2' }))
+  await flushPromises()
+
+  expect(page.find('.summary-card').exists()).toBe(true)
+  expect(page.get('.summary-card').text()).toContain('本轮复习完成')
+  const statValues = page.findAll('.stat-value').map((el) => el.text())
+  expect(statValues).toEqual(['2', '1', '1'])
+  expect(page.find('.flashcard-badge').exists()).toBe(false)
+
+  // Esc 退出回到生词本
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await flushPromises()
+  expect(page.find('.flashcard-stage').exists()).toBe(false)
+  expect(page.find('.book').exists()).toBe(true)
+})
+
+it('闪卡复习：0 生词温和空态、全部已掌握可切换随机重温，且输入框聚焦不劫持快捷键', async () => {
+  vi.mocked(searchWords).mockResolvedValue([])
+  page = mount(LookupView)
+  await flushPromises()
+
+  await page.get('.flashcard-trigger').trigger('click')
+  await flushPromises()
+  expect(page.get('.flashcard-stage').text()).toContain('查词后点星标收藏，即可开启闪卡复习')
+  page.unmount()
+
+  // 全部已掌握时支持切换随机重温已掌握
+  const masteredWord: Word = { ...word, id: 'm-1', term: 'serene', mastered: true }
+  vi.mocked(searchWords).mockResolvedValue([masteredWord])
+  page = mount(LookupView)
+  await flushPromises()
+
+  await page.get('.flashcard-trigger').trigger('click')
+  await flushPromises()
+  expect(page.get('.flashcard-stage').text()).toContain('全部生词均已掌握')
+
+  const revisitBtn = page
+    .findAll('.flashcard-stage button')
+    .find((b) => b.text().includes('随机重温已掌握'))!
+  await revisitBtn.trigger('click')
+  await flushPromises()
+  expect(page.get('.flashcard-front .headword-text').text()).toBe('serene')
+
+  // 输入框聚焦时不劫持 Space 快捷键
+  const fakeInput = document.createElement('input')
+  document.body.appendChild(fakeInput)
+  fakeInput.focus()
+  fakeInput.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }))
+  await flushPromises()
+  expect(page.find('.flashcard-front').exists()).toBe(true)
+  fakeInput.remove()
+})
