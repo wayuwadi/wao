@@ -532,8 +532,9 @@ const allSearchGroups = computed<
           badge: entry.badge,
           snippet: compactSnippet(bodyHit),
           go: () => {
+            const query = q.value.trim()
             close()
-            void nextTick(() => ui.openTask(entry.taskId, entry.subId))
+            void nextTick(() => ui.openTask(entry.taskId, entry.subId, query || undefined))
           },
         },
       ]

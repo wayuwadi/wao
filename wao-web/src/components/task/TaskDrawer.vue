@@ -526,6 +526,7 @@ const PR_OPTS: { key: Priority; sub: string }[] = [
 const PROP_TYPES = ['文本', '数字', '单选', '链接']
 
 function close() {
+  clearSearchHighlight()
   const id = task.value?.id
   if (id && (saveState.value === 'saving' || saveState.value === 'error') && !data.taskConflicts[id]) {
     void data.flushTask(id)
@@ -595,6 +596,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', syncTaskAiRunsImmediately)
   document.removeEventListener('visibilitychange', onTaskAiRunsVisibilityChange)
   clearAiRunsTimer()
+  clearSearchHighlight()
 })
 function editTitle(e: Event) {
   if (task.value) data.patchTask(task.value.id, { title: (e.target as HTMLTextAreaElement).value })
@@ -715,7 +717,93 @@ const updateCurrentDesc = computed(() => {
 /** 分区布局仅保存浏览位置，业务输入继续走原有任务草稿。 */
 const detailLayout = ref<InstanceType<typeof TaskDetailLayout>>()
 const detailContextKey = computed(() => `${task.value?.id ?? ''}/${openSubId.value ?? ''}`)
+const descFieldEl = ref<HTMLElement | null>(null)
+const subtasksBlockEl = ref<HTMLElement | null>(null)
 const commentList = ref<HTMLElement>()
+const SEARCH_HIGHLIGHT_MS = 1800
+type SearchHighlightTarget = 'description' | 'subtasks' | 'comments' | null
+const searchHighlightTarget = ref<SearchHighlightTarget>(null)
+const searchHighlightCommentKey = ref<string | null>(null)
+let searchHighlightTimer: ReturnType<typeof setTimeout> | null = null
+let searchHighlightGeneration = 0
+
+function clearSearchHighlight() {
+  searchHighlightGeneration += 1
+  if (searchHighlightTimer) {
+    clearTimeout(searchHighlightTimer)
+    searchHighlightTimer = null
+  }
+  searchHighlightTarget.value = null
+  searchHighlightCommentKey.value = null
+}
+
+function commentDomKey(comment: Comment, index: number): string {
+  return comment.id ? `id:${comment.id}` : `idx:${index}`
+}
+
+function findSearchHighlightTarget(query: string): { target: SearchHighlightTarget; commentKey: string | null } {
+  const kw = query.trim().toLowerCase()
+  if (!kw || !task.value) return { target: null, commentKey: null }
+
+  if (detailDescription.value.toLowerCase().includes(kw)) {
+    return { target: 'description', commentKey: null }
+  }
+
+  const matchedSubtask = detailSubtasks.value.some(
+    (row) => row.sub.text.toLowerCase().includes(kw) || (row.sub.desc ?? '').toLowerCase().includes(kw),
+  ) || (!openSub.value && fullChildren.value.some(
+    (child) => child.title.toLowerCase().includes(kw) || (child.desc ?? '').toLowerCase().includes(kw),
+  ))
+  if (matchedSubtask) {
+    return { target: 'subtasks', commentKey: null }
+  }
+
+  const matchedComment = comments.value.find((cm) => cm.text.toLowerCase().includes(kw))
+  if (matchedComment) {
+    return { target: 'comments', commentKey: commentDomKey(matchedComment.comment, matchedComment.index) }
+  }
+
+  return { target: null, commentKey: null }
+}
+
+watch(
+  [() => ui.openTaskId, openSubId, () => ui.openTaskHighlightVersion, () => ui.openTaskHighlightQuery, detailLayout],
+  async ([taskId, _subId, _version, query, layout]) => {
+    clearSearchHighlight()
+    const trimmed = query.trim()
+    if (!taskId || !trimmed || !layout || !task.value) return
+    const { target, commentKey } = findSearchHighlightTarget(trimmed)
+    if (!target) return
+
+    const generation = ++searchHighlightGeneration
+    await layout.selectSection('overview')
+    await nextTick()
+    if (generation !== searchHighlightGeneration || ui.openTaskId !== taskId) return
+
+    searchHighlightTarget.value = target
+    searchHighlightCommentKey.value = commentKey
+    await nextTick()
+    if (generation !== searchHighlightGeneration || ui.openTaskId !== taskId) return
+
+    let element: HTMLElement | null = null
+    if (target === 'description') {
+      element = descFieldEl.value
+    } else if (target === 'subtasks') {
+      element = subtasksBlockEl.value
+    } else if (target === 'comments' && commentKey && commentList.value) {
+      element = Array.from(commentList.value.querySelectorAll<HTMLElement>('[data-comment-key]'))
+        .find((item) => item.dataset.commentKey === commentKey) ?? null
+    }
+    element?.scrollIntoView?.({ block: 'center' })
+
+    searchHighlightTimer = setTimeout(() => {
+      searchHighlightTimer = null
+      searchHighlightTarget.value = null
+      searchHighlightCommentKey.value = null
+    }, SEARCH_HIGHLIGHT_MS)
+  },
+  { flush: 'post', immediate: true },
+)
 const requestedCommentId = computed(() =>
   route.query.task === task.value?.id && (route.query.sub ?? null) === openSubId.value
     && typeof route.query.comment === 'string' ? route.query.comment : '',
@@ -1017,11 +1105,47 @@ function gotoProject() {
   if (pid) router.push(`/projects/${pid}`)
   else router.push({ path:'/todo', query:{scope:'inbox'} })
 }
+function resolveLinkedDocFindQuery(docId: string): string {
+  const activeQuery = ui.openTaskHighlightQuery.trim()
+  const subTitle = openSub.value?.text?.trim() ?? ''
+  const taskTitle = task.value?.title?.trim() ?? ''
+  const primaryCandidates = [activeQuery, subTitle, taskTitle].filter(Boolean)
+  if (!primaryCandidates.length) return ''
+
+  const doc = data.docById(docId)
+  const docText = doc && doc.bodyLoaded !== false ? data.docOf(docId).text : ''
+  if (docText) {
+    const lowerText = docText.toLowerCase()
+    for (const candidate of primaryCandidates) {
+      if (lowerText.includes(candidate.toLowerCase())) return candidate
+    }
+    for (const candidate of primaryCandidates) {
+      const tokens = candidate
+        .split(/[\s:：·—\-/、，,。()（）【】[\]「」『』]+/)
+        .map((part) => part.trim())
+        .filter((part) => part.length >= 2)
+      for (const token of tokens) {
+        if (lowerText.includes(token.toLowerCase())) return token
+      }
+    }
+  }
+
+  return primaryCandidates[0]!.slice(0, 60)
+}
 function openDoc(id: string) {
   const k = data.kbs.find((kk) => kk.folders.some((f) => f.docs.includes(id)))
+  const find = resolveLinkedDocFindQuery(id)
   close()
-  if (k) router.push({ path: `/kb/${k.id}`, query: { doc: id } })
-  else router.push('/knowledge')
+  if (k) {
+    router.push({
+      path: `/kb/${k.id}`,
+      query: find
+        ? { doc: id, find, findRequest: String(Date.now()) }
+        : { doc: id },
+    })
+  } else {
+    router.push('/knowledge')
+  }
 }
 function openLinkTask(id: string) {
   ui.openTask(id)
@@ -1265,7 +1389,7 @@ async function uploadAttachment(event: Event) {
         </template>
         <template #description="{ compact }">
           <template v-if="openSub">
-            <div class="field">
+            <div ref="descFieldEl" class="field" :class="{ 'search-hit-flash': searchHighlightTarget === 'description' }">
               <div v-if="!compact" class="field-headline">
                 <div class="field-label">描述</div>
               </div>
@@ -1296,7 +1420,7 @@ async function uploadAttachment(event: Event) {
 
           </template>
           <template v-else>
-            <div class="field">
+            <div ref="descFieldEl" class="field" :class="{ 'search-hit-flash': searchHighlightTarget === 'description' }">
               <div v-if="!compact" class="field-headline">
                 <div class="field-label">描述</div>
               </div>
@@ -1376,7 +1500,7 @@ async function uploadAttachment(event: Event) {
             <div class="field-label">下级任务</div>
             <button v-for="child in fullChildren" :key="child.id" type="button" class="full-child-link" @click="ui.openTask(child.id)"><WorkItemIcon v-if="child.workItemType==='note'" kind="note" /><TaskProgressCircle v-else :status="child.status" :priority="child.pr" /><span>#{{ child.number ?? '…' }} {{ child.title }}</span></button>
           </div>
-          <div class="main detail-subtasks">
+          <div ref="subtasksBlockEl" class="main detail-subtasks" :class="{ 'search-hit-flash': searchHighlightTarget === 'subtasks' }">
             <KeepAlive :max="30"><InlineSubtasks v-if="!detailIsNote" hide-alarms :key="detailContextKey" :task-id="task.id" :parent-id="openSubId" @menu="openSubtaskMenu" /></KeepAlive>
           </div>
         </template>
@@ -1410,7 +1534,11 @@ async function uploadAttachment(event: Event) {
             <div v-if="comments.length" ref="commentList" class="comment-list">
               <div v-for="cm in comments" :key="cm.comment.id ?? cm.index" class="comment"
                 :data-comment-id="cm.comment.id"
-                :class="{ 'comment-linked': !!linkedComment && cm.comment.id === linkedComment.id }"
+                :data-comment-key="commentDomKey(cm.comment, cm.index)"
+                :class="{
+                  'comment-linked': !!linkedComment && cm.comment.id === linkedComment.id,
+                  'search-hit-flash': searchHighlightTarget === 'comments' && searchHighlightCommentKey === commentDomKey(cm.comment, cm.index),
+                }"
                 :tabindex="linkedComment && cm.comment.id === linkedComment.id ? -1 : undefined">
                 <span class="c-av" :style="{ background: cm.color }">{{ cm.initial }}</span>
                 <div class="c-main">
@@ -1779,6 +1907,17 @@ async function uploadAttachment(event: Event) {
 .comment-linked {
   background: var(--wao-primary-soft);
   border-radius: var(--wao-radius-control);
+}
+.field,
+.detail-subtasks,
+.comment {
+  transition: background-color 0.25s ease, outline-color 0.25s ease;
+}
+.search-hit-flash {
+  background-color: var(--wao-primary-soft);
+  border-radius: var(--wao-radius-control);
+  outline: 1px solid var(--wao-primary);
+  outline-offset: -1px;
 }
 .comment:hover .c-op {
   opacity: 1;

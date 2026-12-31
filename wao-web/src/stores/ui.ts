@@ -79,6 +79,8 @@ export const useUiStore = defineStore('ui', () => {
   const subtaskDoneVisibility = ref<Record<string, boolean>>({})
   const openTaskId = ref<string | null>(null)
   const openTaskSubId = ref<string | null>(null)
+  const openTaskHighlightQuery = ref('')
+  const openTaskHighlightVersion = ref(0)
 
   /** 任务视图偏好，按项目、跨会话记忆。 */
   const taskViews = ref<Record<string, TaskView>>(loadTaskViews())
@@ -118,12 +120,16 @@ export const useUiStore = defineStore('ui', () => {
   const chatReviewId = ref('')
   const chatReviewRequestVersion = ref(0)
 
-  function openTask(id: string, subId?: string) {
+  function openTask(id: string, subId?: string, highlightQuery?: string) {
     openTaskSubId.value = subId ?? null
+    const normalizedQuery = highlightQuery?.trim() ?? ''
+    openTaskHighlightQuery.value = normalizedQuery
+    if (normalizedQuery) openTaskHighlightVersion.value += 1
     openTaskId.value = id
   }
   function closeTask() {
     openTaskId.value = null
+    openTaskHighlightQuery.value = ''
   }
 
   function openModal(
@@ -271,7 +277,7 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   return {
-    subtaskDoneVisibility, openTaskId, openTaskSubId, modalOpenTaskAfterCreate, taskComposerLocked, modal, modalProject, modalPriority, modalTaskSeed, modalDue, modalScheduleDate, modalStartAt, modalEndAt,
+    subtaskDoneVisibility, openTaskId, openTaskSubId, openTaskHighlightQuery, openTaskHighlightVersion, modalOpenTaskAfterCreate, taskComposerLocked, modal, modalProject, modalPriority, modalTaskSeed, modalDue, modalScheduleDate, modalStartAt, modalEndAt,
     searchOpen, celebrating, helpOpen, assistantOpen, assistantDraft,
     chatOpen, chatDraft, chatDraftRequestVersion, chatUnreadCount, chatLatestUnread, chatRefreshVersion, shareToChat, consumeChatDraft, chatReviewId, chatReviewRequestVersion, taskViews,
     openTask, closeTask, openNewTask, openModal, closeModal, openSearch, closeSearch, toggleSearch, celebrate, stopCelebrate,
