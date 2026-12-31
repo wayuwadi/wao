@@ -155,36 +155,73 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section class="discovery-preference card thin" aria-label="小记顺手发现设置">
-    <strong>小记顺手发现</strong>
-    <p>读取本人小记，在后台寻找有原文依据的联系。可以随时暂停，已有发现和收藏仍可查看。</p>
-    <p v-if="loading" role="status">读取中…</p>
+    <div class="discovery-head">
+      <h3 class="discovery-title">小记顺手发现</h3>
+      <span v-if="loading" class="discovery-status" role="status">读取中…</span>
+      <span v-else-if="saved" class="discovery-status is-saved" role="status">设置已保存</span>
+    </div>
     <template v-if="preference">
       <AiSettingsToggleRow
         v-model="draft"
         title="自动分析本人小记"
-        description="已有发现与收藏继续保留。"
+        description="后台发现小记间的原文关联，可随时暂停，已有发现与收藏继续保留。"
         icon="ri-lightbulb-flash-line"
         control-label="自动分析本人小记"
         :disabled="saving || loading || (!preference.available && !preference.enabled)"
       />
-      <p v-if="!preference.available">{{ preference.message }}</p>
-      <p v-else-if="state === 'FAILED'">最近一次分析未完成，失败记录已保留。</p>
-      <p v-else-if="state === 'DEFERRED'">分析暂时延后，稍后继续。</p>
-      <button type="button" :disabled="saving || loading || conflict" @click="save">
+      <p v-if="!preference.available" class="discovery-note">{{ preference.message }}</p>
+      <p v-else-if="state === 'FAILED'" class="discovery-note">最近一次分析未完成，失败记录已保留。</p>
+      <p v-else-if="state === 'DEFERRED'" class="discovery-note">分析暂时延后，稍后继续。</p>
+    </template>
+    <div class="discovery-actions">
+      <button
+        v-if="preference"
+        type="button"
+        class="discovery-btn discovery-btn-primary"
+        :disabled="saving || loading || conflict"
+        @click="save"
+      >
         {{ saving ? '保存中…' : '保存顺手发现设置' }}
       </button>
-    </template>
-    <div v-if="conflict" role="alert">
-      <p>账号当前为{{ preference?.enabled ? '开启' : '暂停' }}；本机草稿保留。</p>
-      <button :disabled="loading || saving" @click="resolve(true)">保留草稿，基于最新版本</button
-      ><button :disabled="loading || saving" @click="resolve(false)">使用账号当前设置</button>
+      <button
+        type="button"
+        class="discovery-btn discovery-btn-neutral"
+        :disabled="loading || saving"
+        @click="load(true)"
+      >
+        重新读取设置
+      </button>
     </div>
-    <p v-if="storageError" role="alert">{{ storageError }}</p>
-    <button type="button" :disabled="loading || saving" @click="load(true)">重新读取设置</button>
-    <p v-if="saved" role="status">设置已保存</p>
-    <p v-if="error" role="alert">
-      {{ error }}
-      <button type="button" :disabled="loading || saving" @click="preference ? save() : load()">
+    <div v-if="conflict" class="discovery-conflict" role="alert">
+      <p class="discovery-note">账号当前为{{ preference?.enabled ? '开启' : '暂停' }}；本机草稿保留。</p>
+      <div class="discovery-actions">
+        <button
+          type="button"
+          class="discovery-btn discovery-btn-neutral"
+          :disabled="loading || saving"
+          @click="resolve(true)"
+        >
+          保留草稿，基于最新版本
+        </button>
+        <button
+          type="button"
+          class="discovery-btn discovery-btn-neutral"
+          :disabled="loading || saving"
+          @click="resolve(false)"
+        >
+          使用账号当前设置
+        </button>
+      </div>
+    </div>
+    <p v-if="storageError" class="discovery-alert" role="alert">{{ storageError }}</p>
+    <p v-if="error" class="discovery-alert" role="alert">
+      <span>{{ error }}</span>
+      <button
+        type="button"
+        class="discovery-btn discovery-btn-neutral"
+        :disabled="loading || saving"
+        @click="preference ? save() : load()"
+      >
         重试
       </button>
     </p>
@@ -193,24 +230,99 @@ onBeforeUnmount(() => {
 <style scoped>
 .discovery-preference {
   margin: 12px 0;
-  padding: 18px;
-  font-size: 13px;
-  line-height: 1.8;
+  padding: 20px 24px;
+  font-size: var(--wao-font-help);
+  line-height: 1.6;
+  color: var(--wao-text);
+  background: var(--wao-bg-card);
+  border-radius: var(--wao-radius-card);
 }
-.discovery-preference p {
+.discovery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+.discovery-title {
+  margin: 0;
+  font-size: var(--wao-font-card-title);
+  font-weight: 600;
+  line-height: var(--wao-line-heading);
+  color: var(--wao-text);
+}
+.discovery-status {
+  font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
 }
-.discovery-preference label {
-  display: flex;
-  gap: 9px;
-  align-items: center;
+.discovery-status.is-saved {
+  color: var(--wao-success-strong);
 }
-.discovery-preference button {
-  margin-top: 10px;
-  padding: 7px 12px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: 8px;
+.discovery-note {
+  margin: 8px 0 0;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.discovery-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+.discovery-btn {
+  font: inherit;
+  font-size: var(--wao-font-body);
+  line-height: 1.4;
+  min-height: 36px;
+  padding: 7px 15px;
+  border-radius: var(--wao-radius-control);
+  cursor: pointer;
+}
+.discovery-btn:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+.discovery-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.discovery-btn-primary {
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  border: 1px solid var(--wao-primary);
+}
+.discovery-btn-primary:hover:not(:disabled) {
+  background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
+}
+.discovery-btn-neutral {
   background: var(--wao-bg-card);
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
+  border: 1px solid var(--wao-line-control);
+}
+.discovery-btn-neutral:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.discovery-conflict {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+.discovery-conflict .discovery-note {
+  margin-top: 0;
+  color: var(--wao-text-2);
+}
+.discovery-alert {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0 0;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-danger-strong);
 }
 </style>

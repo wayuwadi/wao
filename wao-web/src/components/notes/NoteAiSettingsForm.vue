@@ -323,7 +323,7 @@ onBeforeUnmount(() => {
           :error="catalogError || polishValidationError"
           scope="正文润色"
           default-effort="low"
-          description="整篇与选中文字润色共用。默认 GPT-6 Luna · 低思考，优先快速完成；保存后用于下一次任务。"
+          description="整篇与选段润色共用，保存后用于下一次任务。"
           @refresh="loadModels"
         /><AIModelFields
           v-else-if="draft && active !== 'display'"
@@ -336,7 +336,7 @@ onBeforeUnmount(() => {
           :error="catalogError || validationError"
           scope="小记"
           allow-default
-          description="用于小记标题、标签、总览图与思考图；正文润色可在左侧独立设置，不影响卦象。"
+          description="用于标题、标签、总览图与思考图；正文润色单独配置。"
           @refresh="loadModels"
         />
         <p v-else-if="active !== 'display'" role="status">
@@ -346,26 +346,17 @@ onBeforeUnmount(() => {
       <p v-if="loading && draft" role="status">正在读取小记 AI 设置…</p>
       <section v-if="active === 'display'" class="display-settings">
         <div class="section-heading">
-          <div>
-            <h3>编辑时的图片显示</h3>
-            <p>默认在正文原位置直接嵌入显示图片，也可切换为图号引用与右侧清单。</p>
-          </div>
+          <h3>编辑时的图片显示</h3>
         </div>
         <NoteImageModeSwitch v-model="imageMode" />
-        <p class="behavior-note">
-          当前浏览器立即生效，按账号记住；只改变显示，不重新上传图片或修改正文。
-        </p>
-        <div class="section-heading">
-          <div>
-            <h3>系统文章的表达</h3>
-            <p>轻淡的底色用于区分系统交付文章，个人记录保持原样。</p>
-          </div>
+        <div class="section-heading section-heading-spaced">
+          <h3>系统文章的表达</h3>
         </div>
         <AiSettingsToggleRow
           :model-value="noteDisplay.settings.value.distinguishSystem"
           @update:model-value="noteDisplay.update({ distinguishSystem: $event })"
           title="区分系统文章"
-          description="关闭后使用普通卡片底色，系统来源和筛选继续保留。"
+          description="关闭后使用普通卡片底色，来源和筛选继续保留。"
           icon="ri-palette-line"
           control-label="区分系统文章"
         />
@@ -376,8 +367,12 @@ onBeforeUnmount(() => {
             :value="noteDisplay.settings.value.systemColor"
             :disabled="!noteDisplay.settings.value.distinguishSystem"
             @input="noteDisplay.update({ systemColor: ($event.target as HTMLInputElement).value })"
-          /><span>{{ noteDisplay.settings.value.systemColor }}</span
-          ><button type="button" @click="noteDisplay.update({ systemColor: '#7c83b8' })">
+          /><span class="system-color-value">{{ noteDisplay.settings.value.systemColor }}</span
+          ><button
+            type="button"
+            class="neutral-action"
+            @click="noteDisplay.update({ systemColor: '#7c83b8' })"
+          >
             恢复默认颜色
           </button></label
         >
@@ -389,22 +384,18 @@ onBeforeUnmount(() => {
               : 'var(--wao-bg-card)',
           }"
         >
-          系统 · 文章标题<span>轻描淡写地表达来源</span>
+          系统 · 文章标题<span>来源底色预览</span>
         </div>
       </section>
       <fieldset v-if="draft && active !== 'display'" :disabled="loading || saving">
         <p v-if="active === 'imagePrompt'" class="identity-default-link">
-          自动配图按内容选用本人形象：任务进展、计划和技术说明优先用信息图；生活场景需要本人时才使用。<RouterLink
-            to="/digital-members"
+          生活场景按需使用默认形象，信息图优先。<RouterLink to="/digital-members"
             >管理默认形象</RouterLink
           >
         </p>
         <template v-if="active === 'capabilities'"
           ><div class="section-heading">
-            <div>
-              <h3>自动整理</h3>
-              <p>保存小记后，按你的选择继续处理。</p>
-            </div>
+            <h3>自动整理</h3>
           </div>
           <div class="auto-list">
             <AiSettingsToggleRow
@@ -431,22 +422,19 @@ onBeforeUnmount(() => {
             <AiSettingsToggleRow
               :model-value="draft.thinking ?? true" @update:model-value="draft.thinking = $event"
               title="思考图"
-              description="从本篇原文提炼关系、具体问题与小验证，独立保存为第二张 AI 图片。"
+              description="提炼关系与待验证问题，生成独立思考图。"
               icon="ri-lightbulb-line"
               control-label="保存后自动生成思考图"
             />
           </div>
           <div class="behavior-note">
             <i class="ri-information-line" aria-hidden="true"></i
-            ><span> 开启后用于新建和修改的小记，不重新处理历史内容。 </span>
+            ><span>仅作用于后续新建和修改的小记，不处理历史内容。</span>
           </div>
           <details class="usage-details">
             <summary>处理范围与字数限制</summary>
-            <p>关闭阻止旧自动结果写回；手动单项执行仍可用。</p>
-            <p>
-              整篇润色最多 12000 个实现字符；超长内容可选段润色，每次最多 4000。自动配图暂需至少 80
-              个实现字符，短文可手动配图。
-            </p>
+            <p>关闭后停止自动写回，手动单项执行仍可用。</p>
+            <p>整篇润色上限 12000 字，选段润色上限 4000 字；自动配图需至少 80 字。</p>
           </details></template
         >
         <template v-else-if="promptField"
@@ -456,12 +444,12 @@ onBeforeUnmount(() => {
               <p>
                 {{
                   promptField === 'polishPrompt'
-                    ? '轻量润色适合日常记录；需要复杂改写时可选择 Astra。提示词留空沿用默认。'
+                    ? '留空沿用默认提示词。'
                     : promptField === 'thinkingPrompt'
-                      ? '控制第二张图从小记里发现什么、怎样推进思考。保存后，在小记的思考图操作中选择重做即可调试；第一张总览图不受影响。'
+                      ? '控制思考图的提炼方向，保存后重做思考图生效。'
                       : promptField === 'thinkingImagePrompt'
-                        ? '控制第二张图的构图、配色、风格和信息密度。保存后重做思考图，或用于下次正文保存；历史图片不会自动重画。'
-                    : '用于下一次生成；留空沿用默认提示词。'
+                        ? '控制思考图的构图与风格，保存后用于后续重做。'
+                        : '留空沿用默认提示词，保存后生效。'
                 }}
               </p>
             </div>
@@ -478,17 +466,11 @@ onBeforeUnmount(() => {
         /></template>
         <template v-else
           ><div class="section-heading">
-            <div>
-              <h3>执行安排</h3>
-              <p>独立任务同时执行，不设置成员入队数量上限。</p>
-            </div>
+            <h3>执行安排</h3>
           </div>
           <div class="behavior-note">
             <i class="ri-information-line" aria-hidden="true"></i>
-            <span
-              >标题、正文、标签和配图可并行处理，包括多篇小记和多项选段生图。每项任务独立保存进度；实际调用仍以
-              Codex 的响应为准。</span
-            >
+            <span>标题、正文、标签与配图按独立任务并行处理，互不阻塞。</span>
           </div></template
         >
       </fieldset>
@@ -534,20 +516,20 @@ onBeforeUnmount(() => {
           :loading="loading"
           :saving="saving"
           :error="!!(storageError || error || conflict)"
-          hint="本次保存所有小记 AI 分项，下一次生成生效；显示偏好单独即时生效"
+          hint="保存小记 AI 分项，下一次生成生效"
         />
-        <p v-else class="muted">显示偏好在当前浏览器立即生效，按账号记住</p>
+        <p v-else class="display-footer-note">显示偏好在当前浏览器立即生效，按账号记住</p>
         <div class="footer-actions">
           <button
             v-if="active !== 'display'"
-            class="light-action"
+            class="neutral-footer-action"
             type="button"
             :disabled="loading || saving"
             @click="load"
           >
             <i class="ri-refresh-line" aria-hidden="true"></i>
             {{ error ? '重新读取 / 重试' : '刷新设置' }}</button
-          ><button v-if="closable" type="button" @click="close">关闭</button
+          ><button v-if="closable" class="neutral-action" type="button" @click="close">关闭</button
           ><button
             v-if="active !== 'display'"
             class="primary"
@@ -575,6 +557,24 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 0;
 }
+.section-heading-spaced {
+  margin-top: 24px;
+}
+.identity-default-link {
+  margin: 0 0 14px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.6;
+}
+.identity-default-link a {
+  margin-left: 6px;
+  color: var(--wao-primary-text);
+  text-decoration: none;
+  font-weight: 500;
+}
+.identity-default-link a:hover {
+  text-decoration: underline;
+}
 .usage-details {
   margin-top: 10px;
   color: var(--wao-text-3);
@@ -582,47 +582,31 @@ onBeforeUnmount(() => {
 }
 .usage-details summary {
   cursor: pointer;
+  color: var(--wao-text-2);
 }
-.execution-fields {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  margin-top: 24px;
-}
-.execution-fields label {
-  display: grid;
-  gap: 8px;
+.display-footer-note {
+  margin: 0;
   color: var(--wao-text-3);
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
 }
-.execution-fields small {
-  font-size: var(--wao-font-help);
-  line-height: 1.6;
-}
-select {
-  box-sizing: border-box;
-  padding: 0 10px;
-  height: 40px;
-  width: 100%;
-  min-width: 0;
+.neutral-action,
+.footer-actions .neutral-footer-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--wao-text-2);
   border: 1px solid var(--wao-line-control);
   background: var(--wao-bg-card);
+  border-radius: var(--wao-radius-control);
+}
+.footer-actions .neutral-footer-action {
+  padding: 8px 14px;
+}
+.neutral-action:hover:not(:disabled),
+.footer-actions .neutral-footer-action:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
   color: var(--wao-text);
-  border-radius: 8px;
-  font: inherit;
-  font-size: var(--wao-font-body);
 }
-@media (max-width: 650px) {
-  .execution-fields {
-    grid-template-columns: 1fr;
-  }
-  select {
-    font-size: var(--wao-font-card-title);
-  }
-}
-</style>
-
-<style scoped>
 .system-color-field {
   display: flex;
   align-items: center;
@@ -637,25 +621,27 @@ select {
   height: 36px;
   cursor: pointer;
   border: 1px solid var(--wao-line-control);
-  border-radius: 8px;
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   padding: 4px;
 }
-.system-color-field span {
+.system-color-value {
+  font-family: var(--wao-font-mono);
   font-size: var(--wao-font-caption);
-  color: var(--wao-text-faint);
+  color: var(--wao-text-3);
 }
 .system-color-preview {
   border: 1px solid var(--wao-line);
-  border-radius: 12px;
-  padding: 20px;
+  border-radius: var(--wao-radius-card);
+  padding: 18px 20px;
   font-weight: 600;
+  color: var(--wao-text);
 }
 .system-color-preview span {
   display: block;
-  margin-top: 10px;
+  margin-top: 8px;
   font-size: var(--wao-font-caption);
   font-weight: 400;
-  color: var(--wao-text-faint);
+  color: var(--wao-text-3);
 }
 </style>
