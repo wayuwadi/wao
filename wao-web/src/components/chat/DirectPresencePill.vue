@@ -266,7 +266,7 @@ function handleUpgradeClick() {
           </div>
         </div>
         <div class="im-reading-book-meta">
-          <div class="im-reading-book-title" data-testid="peer-reading-book-title">《{{ peerReadingBook.title }}》</div>
+          <div class="im-reading-book-title" data-testid="peer-reading-book-title">{{ peerReadingBook.title }}</div>
           <div class="im-reading-book-author">{{ peerReadingBook.author || '微信读书' }}</div>
           <div class="im-reading-prog-track" aria-hidden="true">
             <div class="im-reading-prog-fill" :style="{ width: `${peerReadingProgress}%` }" />

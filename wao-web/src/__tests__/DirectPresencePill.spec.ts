@@ -411,7 +411,7 @@ describe('DirectPresencePill.vue', () => {
     expect(document.body.querySelector('.im-presence-popover')).toBeNull()
     const pop = document.body.querySelector('[data-testid="peer-reading-popover"]')
     expect(pop).not.toBeNull()
-    expect(pop?.textContent).toContain('《第一笔钱，别急着花完》')
+    expect(pop?.querySelector('[data-testid="peer-reading-book-title"]')?.textContent).toBe('第一笔钱，别急着花完')
     expect(pop?.textContent).toContain('李明')
     expect(pop?.textContent).toContain('已读 87%')
 
@@ -554,7 +554,9 @@ describe('DirectPresencePill.vue', () => {
     expect(roomThreadSrc).toContain('@open-study="openWeReadStudy"')
     expect(roomThreadSrc).toContain('@prefill-reading-chat="prefillPeerReadingChat"')
     expect(roomThreadSrc).toContain("void router.push('/reading')")
-    expect(roomThreadSrc).toContain('看你在读《${cleanTitle}》，这本怎么样？')
+    expect(roomThreadSrc).toContain('看你在读《${cleanTitle}》，这本怎么样\uFF1F')
+    const prefillFn = roomThreadSrc.match(/function prefillPeerReadingChat[\s\S]*?\n\}/)?.[0] ?? ''
+    expect(prefillFn).not.toContain('toast(')
 
     const pillSrc = readFileSync(resolve(__dirname, '../components/chat/DirectPresencePill.vue'), 'utf8')
     expect(pillSrc).not.toMatch(/backdrop-filter|will-change|translateZ\(0\)|v-html/i)
