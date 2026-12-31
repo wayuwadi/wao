@@ -7,11 +7,15 @@ import orcaHandoffDialogSource from '@/components/chat/OrcaHandoffDialog.vue?raw
 import {
   buildOrcaHandoffMarkdown,
   extractChatOrcaPayload,
+  formatOrcaBatchRange,
   formatOrcaDispatchError,
   MAX_ORCA_ATTACHMENTS,
   ORCA_CONVERSION_LABEL_MAX_CHARS,
   ORCA_CONVERSION_TARGET_ID_PATTERN,
+  parseOrcaBatchMeta,
+  pickPrimaryOrcaConversion,
   recordOrcaConversion,
+  resolveOrcaReceiptState,
   sanitizeOrcaDisplayLabel,
   sanitizeOrcaTargetId,
 } from '@/utils/chatOrcaHandoff'
@@ -892,5 +896,54 @@ describe('formatOrcaDispatchError 错误原因透出与状态码映射', () => {
       '自定义兜底',
     )
     expect(MAX_ORCA_ATTACHMENTS).toBe(60)
+  })
+})
+
+describe('Orca 6 态细粒度与单/多条批次元数据解析', () => {
+  it('按 6 态映射状态并按 needs_you > failed > running > queued > delivered > done 选取最高关注态', () => {
+    expect(resolveOrcaReceiptState('queued')).toBe('queued')
+    expect(resolveOrcaReceiptState('delivered')).toBe('delivered')
+    expect(resolveOrcaReceiptState('succeeded')).toBe('delivered')
+    expect(resolveOrcaReceiptState('running')).toBe('running')
+    expect(resolveOrcaReceiptState('needs_you')).toBe('needs_you')
+    expect(resolveOrcaReceiptState('done')).toBe('done')
+    expect(resolveOrcaReceiptState('failed')).toBe('failed')
+    expect(resolveOrcaReceiptState(undefined)).toBe('delivered')
+
+    const picked1 = pickPrimaryOrcaConversion([
+      { status: 'done' },
+      { status: 'delivered' },
+      { status: 'queued' },
+    ])
+    expect(picked1?.status).toBe('queued')
+
+    const picked2 = pickPrimaryOrcaConversion([
+      { status: 'running' },
+      { status: 'failed' },
+      { status: 'queued' },
+    ])
+    expect(picked2?.status).toBe('failed')
+
+    const picked3 = pickPrimaryOrcaConversion([
+      { status: 'failed' },
+      { status: 'needs_you' },
+      { status: 'running' },
+    ])
+    expect(picked3?.status).toBe('needs_you')
+  })
+
+  it('旧记录缺省按 batchCount = 1 兼容，多条合并按升序去重格式化范围文案', () => {
+    expect(parseOrcaBatchMeta(null)).toEqual({ batchCount: 1, sourceSeqs: [] })
+    expect(parseOrcaBatchMeta({ label: 'LegacyBot' })).toEqual({ batchCount: 1, sourceSeqs: [] })
+    expect(formatOrcaBatchRange({ label: 'LegacyBot' })).toBe('')
+
+    expect(parseOrcaBatchMeta({ batchCount: 3, sourceSeqs: [6316, 6314, 6315, 6314] })).toEqual({
+      batchCount: 3,
+      sourceSeqs: [6314, 6315, 6316],
+    })
+    expect(formatOrcaBatchRange({ batchCount: 3, sourceSeqs: [6314, 6315, 6316] })).toBe(
+      '合并转交 3 条消息（#6314–#6316）',
+    )
+    expect(formatOrcaBatchRange({ batchCount: 2 })).toBe('合并转交 2 条消息')
   })
 })

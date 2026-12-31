@@ -1,12 +1,24 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { submitConversionReceipt, type MessageConversion } from '@/api/conversations'
-import { cancelOrcaDispatch, listOrcaDispatches, type OrcaDispatch } from '@/api/orcaRelay'
+import {
+  cancelOrcaDispatch,
+  fetchOrcaNodes,
+  listOrcaDispatches,
+  type OrcaDispatch,
+} from '@/api/orcaRelay'
+import {
+  formatOrcaBatchRange,
+  ORCA_RECEIPT_LABELS,
+  parseOrcaBatchMeta,
+  pickPrimaryOrcaConversion,
+  resolveOrcaReceiptState,
+  type OrcaReceiptState,
+} from '@/utils/chatOrcaHandoff'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
 type SupportedKind = 'todo' | 'task' | 'note' | 'orca'
-type OrcaVisualState = 'in_progress' | 'needs_you' | 'done' | 'failed'
 const ORDER: SupportedKind[] = ['todo', 'task', 'note', 'orca']
 
 const META: Record<SupportedKind, { short: string; full: string; icon: string }> = {
@@ -16,14 +28,13 @@ const META: Record<SupportedKind, { short: string; full: string; icon: string }>
   orca: { short: 'Orca', full: 'Orca 执行', icon: 'ri-flashlight-line' },
 }
 
-const ORCA_STATUS_LABELS: Record<string, string> = {
-  queued: '已排队',
-  running: '执行中',
-  delivered: '已送达 · 执行中',
-  succeeded: '已送达',
-  needs_you: '待确认',
-  done: '已完成',
-  failed: '执行失败',
+const ORCA_STATE_ICONS: Record<OrcaReceiptState, string> = {
+  queued: 'ri-time-line',
+  delivered: 'ri-flashlight-line',
+  running: 'ri-flashlight-line',
+  needs_you: '',
+  done: 'ri-check-line',
+  failed: 'ri-error-warning-line',
 }
 
 const props = defineProps<{
@@ -40,18 +51,24 @@ const emit = defineEmits<{
 interface BadgeGroup {
   kind: SupportedKind
   items: MessageConversion[]
-  orcaState: OrcaVisualState | null
+  orcaState: OrcaReceiptState | null
+  orcaBatchCount: number
   failed: boolean
   icon: string
   shortLabel: string
   title: string
 }
 
-function resolveOrcaState(status?: string | null): OrcaVisualState {
-  if (status === 'done') return 'done'
-  if (status === 'needs_you') return 'needs_you'
-  if (status === 'failed') return 'failed'
-  return 'in_progress'
+function orcaStateLabel(status?: string | null): string {
+  return ORCA_RECEIPT_LABELS[resolveOrcaReceiptState(status)]
+}
+
+function orcaStateHasDot(state: OrcaReceiptState | null): boolean {
+  return state === 'running' || state === 'needs_you'
+}
+
+function orcaStateClass(state: OrcaReceiptState): string {
+  return state === 'needs_you' ? 'is-needs-you' : `is-${state}`
 }
 
 const filtered = computed(() =>
@@ -73,32 +90,20 @@ const groups = computed<BadgeGroup[]>(() => {
   for (const kind of ORDER) {
     const list = buckets.get(kind)
     if (!list?.length) continue
-    const latest = list[list.length - 1]!
     const base = META[kind]
     if (kind === 'orca') {
-      const orcaState = resolveOrcaState(latest.status)
-      const failed = orcaState === 'failed'
-      const shortLabel =
-        orcaState === 'done'
-          ? 'Orca Done'
-          : orcaState === 'needs_you'
-            ? 'Orca 待确认'
-            : orcaState === 'failed'
-              ? 'Orca 失败'
-              : base.short
-      const icon =
-        orcaState === 'done'
-          ? 'ri-check-line'
-          : orcaState === 'failed'
-            ? 'ri-error-warning-line'
-            : base.icon
+      const primary = pickPrimaryOrcaConversion(list) ?? list[list.length - 1]!
+      const orcaState = resolveOrcaReceiptState(primary.status)
+      const orcaBatchCount = parseOrcaBatchMeta(primary.meta).batchCount
+      const failed = list.some((item) => resolveOrcaReceiptState(item.status) === 'failed')
       out.push({
         kind,
         items: list,
         orcaState,
+        orcaBatchCount,
         failed,
-        icon,
-        shortLabel,
+        icon: ORCA_STATE_ICONS[orcaState],
+        shortLabel: ORCA_RECEIPT_LABELS[orcaState],
         title: buildGroupTitle(kind, list, failed),
       })
       continue
@@ -107,6 +112,7 @@ const groups = computed<BadgeGroup[]>(() => {
       kind,
       items: list,
       orcaState: null,
+      orcaBatchCount: 1,
       failed: false,
       icon: base.icon,
       shortLabel: base.short,
@@ -123,6 +129,7 @@ const activeGroup = computed(() =>
   openKind.value ? groups.value.find((group) => group.kind === openKind.value) ?? null : null,
 )
 const remoteDispatches = ref<OrcaDispatch[]>([])
+const nodeLabels = ref<Record<string, string>>({})
 const cancelBusyId = ref('')
 const receiptBusyId = ref('')
 const actionError = ref('')
@@ -164,9 +171,24 @@ function matchingDispatch(entry: MessageConversion): OrcaDispatch | undefined {
         ? d.status === 'queued'
         : entry.status === 'failed'
           ? d.status === 'failed' || d.status === 'expired'
-          : d.status === entry.status) &&
+          : d.status === entry.status ||
+            (resolveOrcaReceiptState(entry.status) === 'delivered' &&
+              (d.status === 'delivered' || d.status === 'succeeded'))) &&
       (!label || d.botName.includes(label) || label.includes(d.botName.slice(0, 8))),
   )
+}
+
+function entryHostLabel(entry: MessageConversion): string {
+  const metaEnv = (entry.meta?.environment ?? '').trim()
+  if (metaEnv) return metaEnv
+  const dispatch = matchingDispatch(entry)
+  const nodeId = (dispatch?.claimedNodeId || dispatch?.targetNodeId || '').trim()
+  if (!nodeId) return ''
+  return nodeLabels.value[nodeId] || nodeId
+}
+
+function entryBatchText(entry: MessageConversion): string {
+  return formatOrcaBatchRange(entry.meta)
 }
 
 async function loadRoomDispatchesIfNeeded(group: BadgeGroup) {
@@ -178,6 +200,25 @@ async function loadRoomDispatchesIfNeeded(group: BadgeGroup) {
   actionError.value = ''
   try {
     remoteDispatches.value = await listOrcaDispatches(props.roomId, 20)
+    const missingNodeIds = remoteDispatches.value
+      .map((d) => (d.claimedNodeId || d.targetNodeId || '').trim())
+      .filter((id) => Boolean(id) && !nodeLabels.value[id])
+    if (missingNodeIds.length) {
+      try {
+        const res = await fetchOrcaNodes()
+        if (Array.isArray(res?.nodes)) {
+          const next = { ...nodeLabels.value }
+          for (const node of res.nodes) {
+            if (node?.deviceId && node?.deviceLabel) {
+              next[node.deviceId] = node.deviceLabel
+            }
+          }
+          nodeLabels.value = next
+        }
+      } catch {
+        /* friendly host label lookup is best-effort */
+      }
+    }
   } catch {
     remoteDispatches.value = []
   }
@@ -228,10 +269,12 @@ async function handleMarkDone(entry: MessageConversion) {
 function itemSummary(item: MessageConversion): string {
   const kind = item.kind as SupportedKind
   if (kind === 'orca') {
-    const stateText = ORCA_STATUS_LABELS[item.status] || item.status
+    const stateText = orcaStateLabel(item.status)
     const label = item.meta?.label ? ` · ${item.meta.label}` : ''
+    const { batchCount } = parseOrcaBatchMeta(item.meta)
+    const batch = batchCount > 1 ? ` · ${batchCount}条合并` : ''
     const code = item.status === 'failed' && item.meta?.errorCode ? `（${item.meta.errorCode}）` : ''
-    return `${item.creatorName} 已转给 Orca：${stateText}${label}${code}`
+    return `${item.creatorName} 已转给 Orca：${stateText}${label}${batch}${code}`
   }
   if (!item.accessible) {
     const kindLabel = kind === 'note' ? '私密小记' : kind === 'todo' ? '个人待办' : '项目任务'
@@ -307,20 +350,19 @@ function openFromPopover(item: MessageConversion) {
         class="im-conv-chip"
         :class="[
           `is-${group.kind}`,
-          {
-            'is-needs-you': group.orcaState === 'needs_you',
-            'is-done': group.orcaState === 'done',
-            'is-failed': group.failed,
-          },
+          group.orcaState ? orcaStateClass(group.orcaState) : '',
         ]"
         :title="group.title"
         :aria-label="group.title"
         :aria-expanded="openKind === group.kind"
         @click.stop="handleClick(group)"
       >
-        <span v-if="group.orcaState === 'needs_you'" class="im-conv-dot" aria-hidden="true" />
-        <i v-else :class="group.icon" aria-hidden="true" />
+        <span v-if="orcaStateHasDot(group.orcaState)" class="im-conv-dot" aria-hidden="true" />
+        <i v-if="group.icon" :class="group.icon" aria-hidden="true" />
         <span class="im-conv-label">{{ group.shortLabel }}</span>
+        <span v-if="group.kind === 'orca' && group.orcaBatchCount > 1" class="im-conv-batch">
+          ·{{ group.orcaBatchCount }}条
+        </span>
         <span v-if="group.items.length > 1" class="im-conv-count">×{{ group.items.length }}</span>
       </button>
 
@@ -355,24 +397,28 @@ function openFromPopover(item: MessageConversion) {
             <div class="im-conv-pop-orca-head">
               <span
                 class="im-conv-pop-status"
-                :class="`is-${resolveOrcaState(entry.status)}`"
+                :class="orcaStateClass(resolveOrcaReceiptState(entry.status))"
               >
-                <span v-if="resolveOrcaState(entry.status) === 'needs_you'" class="im-conv-dot" aria-hidden="true" />
-                <i
-                  v-else
-                  :class="
-                    resolveOrcaState(entry.status) === 'done'
-                      ? 'ri-check-line'
-                      : resolveOrcaState(entry.status) === 'failed'
-                        ? 'ri-error-warning-line'
-                        : 'ri-flashlight-line'
-                  "
+                <span
+                  v-if="orcaStateHasDot(resolveOrcaReceiptState(entry.status))"
+                  class="im-conv-dot"
                   aria-hidden="true"
                 />
-                {{ ORCA_STATUS_LABELS[entry.status] || entry.status }}
+                <i
+                  v-if="ORCA_STATE_ICONS[resolveOrcaReceiptState(entry.status)]"
+                  :class="ORCA_STATE_ICONS[resolveOrcaReceiptState(entry.status)]"
+                  aria-hidden="true"
+                />
+                {{ orcaStateLabel(entry.status) }}
               </span>
               <span v-if="entry.meta?.label" class="im-conv-pop-bot">{{ entry.meta.label }}</span>
             </div>
+            <p v-if="entryHostLabel(entry)" class="im-conv-pop-detail">
+              目标主机：{{ entryHostLabel(entry) }}
+            </p>
+            <p v-if="entryBatchText(entry)" class="im-conv-pop-detail">
+              {{ entryBatchText(entry) }}
+            </p>
             <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
             <p v-if="entry.mine && entry.meta?.summary" class="im-conv-pop-summary">
               {{ entry.meta.summary }}
@@ -507,6 +553,33 @@ function openFromPopover(item: MessageConversion) {
   color: var(--wao-conv-orca-fg);
   border-color: var(--wao-conv-orca-fg);
 }
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-queued {
+  color: var(--wao-text-2);
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-queued:hover {
+  color: var(--wao-text);
+  border-color: var(--wao-text-3);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-delivered {
+  color: var(--wao-conv-orca-fg);
+  background: var(--wao-conv-orca-bg);
+  border-color: var(--wao-conv-orca-line);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-delivered:hover {
+  color: var(--wao-conv-orca-fg);
+  border-color: var(--wao-conv-orca-fg);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-running {
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+  border-color: var(--wao-primary-line);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-running:hover {
+  color: var(--wao-primary-text);
+  border-color: var(--wao-primary);
+}
 .im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-needs-you {
   color: var(--wao-conv-orca-needs-fg);
   background: var(--wao-conv-orca-needs-bg);
@@ -547,6 +620,11 @@ function openFromPopover(item: MessageConversion) {
   border-radius: 50%;
   background: currentColor;
   flex-shrink: 0;
+}
+.im-conv-batch {
+  opacity: 0.82;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 .im-conv-count {
   font-variant-numeric: tabular-nums;
@@ -610,7 +688,22 @@ function openFromPopover(item: MessageConversion) {
   font-weight: 600;
   line-height: 1.4;
 }
-.im-conv-pop-status.is-needs_you {
+.im-conv-pop-status.is-queued {
+  color: var(--wao-text-2);
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line);
+}
+.im-conv-pop-status.is-delivered {
+  color: var(--wao-conv-orca-fg);
+  background: var(--wao-conv-orca-bg);
+  border-color: var(--wao-conv-orca-line);
+}
+.im-conv-pop-status.is-running {
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+  border-color: var(--wao-primary-line);
+}
+.im-conv-pop-status.is-needs-you {
   color: var(--wao-conv-orca-needs-fg);
   background: var(--wao-conv-orca-needs-bg);
   border-color: var(--wao-conv-orca-needs-line);
@@ -626,14 +719,22 @@ function openFromPopover(item: MessageConversion) {
   border-color: var(--wao-danger-line);
 }
 .im-conv-pop-bot {
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.im-conv-pop-detail {
+  margin: 0;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 .im-conv-pop-summary {
   margin: 0;
   padding: 6px 8px;
-  border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
   color: var(--wao-text);

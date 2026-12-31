@@ -626,4 +626,73 @@ class ConversationConversionIntegrationTest {
         assertThat(recreatedNote.stream().map(MessageConversionDto::targetId)).contains("note-a-2");
         assertThat(conversionService.listForSeqs("a", "r1", List.of(2L))).hasSize(2);
     }
+
+    @Test
+    void orcaBatchMetadataPopulatesPreservesAcrossUpdatesAndKeepsLegacyCompatibilityAndPrivacy() {
+        // 增加一条未撤回消息 seq=4 用于多条合并测试
+        jdbc.update("INSERT INTO im_message(room_id,seq,sender_id,nonce,body,created_at,revision,recalled) VALUES ('r1',4,'a','n4','第四条消息',CURRENT_TIMESTAMP,0,FALSE)");
+        jdbc.update("UPDATE im_room SET last_seq = 4 WHERE id = 'r1'");
+
+        // 1. 单条转交自动写入 batchCount = 1 与 sourceSeqs = [2]
+        var single = conversionService.record("a", "r1", 2, "orca", "orca_single_1", "queued", Map.of("label", "研发Bot"));
+        assertThat(single).hasSize(1);
+        assertThat(single.get(0).meta())
+                .containsEntry("label", "研发Bot")
+                .containsEntry("batchCount", 1)
+                .containsEntry("sourceSeqs", List.of(2L));
+
+        // 2. 多条合并（乱序 + 重复 seq）自动归一化写入 batchCount = 2 与升序去重 sourceSeqs = [2, 4]
+        var batch = conversionService.recordBatch(
+                "a", "r1", List.of(4L, 2L, 2L), "orca", "orca_batch_1", "queued", Map.of("label", "产品经理"));
+        assertThat(batch).hasSize(3); // seq=2 有 single + batch，seq=4 有 batch
+        var batchItems = batch.stream()
+                .filter(i -> "产品经理".equals(i.meta().get("label")))
+                .toList();
+        assertThat(batchItems).hasSize(2);
+        assertThat(batchItems).allSatisfy(item -> {
+            assertThat(item.meta()).containsEntry("batchCount", 2);
+            assertThat(item.meta()).containsEntry("sourceSeqs", List.of(2L, 4L));
+        });
+
+        // 3. updateByTarget 推进状态（未显式传 batchCount/sourceSeqs）仍自动保留 batchCount 与 sourceSeqs
+        conversionService.updateByTarget(
+                "orca", "orca_batch_1", "needs_you", Map.of("label", "产品经理", "summary", "请老板拍板方案"));
+        var ownAfterNeeds = conversionService.listForSeqs("a", "r1", List.of(2L, 4L)).stream()
+                .filter(i -> "产品经理".equals(i.meta().get("label")))
+                .toList();
+        assertThat(ownAfterNeeds).hasSize(2);
+        assertThat(ownAfterNeeds).allSatisfy(item -> {
+            assertThat(item.status()).isEqualTo("needs_you");
+            assertThat(item.meta())
+                    .containsEntry("batchCount", 2)
+                    .containsEntry("sourceSeqs", List.of(2L, 4L))
+                    .containsEntry("summary", "请老板拍板方案");
+        });
+
+        // 4. 非本人 b 查看时严守 summary 隐私脱敏，同时透传 batchCount 与 sourceSeqs
+        var peerAfterNeeds = conversionService.listForSeqs("b", "r1", List.of(2L, 4L)).stream()
+                .filter(i -> "产品经理".equals(i.meta().get("label")))
+                .toList();
+        assertThat(peerAfterNeeds).hasSize(2);
+        assertThat(peerAfterNeeds).allSatisfy(item -> {
+            assertThat(item.mine()).isFalse();
+            assertThat(item.meta())
+                    .containsEntry("label", "产品经理")
+                    .containsEntry("batchCount", 2)
+                    .containsEntry("sourceSeqs", List.of(2L, 4L))
+                    .doesNotContainKey("summary");
+        });
+
+        // 5. 历史旧记录（meta_json 缺省 batchCount/sourceSeqs）原样兼容透传不报错
+        jdbc.update("""
+                INSERT INTO im_message_conversion(id,room_id,seq,kind,creator_id,target_id,status,meta_json,created_at,updated_at)
+                VALUES ('legacy_orca_1','r1',4,'orca','a','legacy_target','succeeded','{"label":"LegacyBot"}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """);
+        var legacy = conversionService.listForSeqs("a", "r1", List.of(4L)).stream()
+                .filter(i -> "legacy_orca_1".equals(i.id()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(legacy.status()).isEqualTo("succeeded");
+        assertThat(legacy.meta()).containsEntry("label", "LegacyBot").doesNotContainKey("batchCount");
+    }
 }

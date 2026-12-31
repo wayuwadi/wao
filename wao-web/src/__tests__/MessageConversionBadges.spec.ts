@@ -88,9 +88,9 @@ describe('MessageConversionBadges', () => {
       'is-orca',
     ])
     expect(chips.every((c) => c.attributes('type') === 'button' && !c.classes().includes('is-icon-only'))).toBe(true)
-    expect(chips.map((c) => c.text())).toEqual(['待办', '任务', '小记×2', 'Orca 失败'])
+    expect(chips.map((c) => c.text())).toEqual(['待办', '任务', '小记×2', '失败'])
     expect(chips[3]!.classes()).toContain('is-failed')
-    expect(chips[3]!.attributes('title')).toContain('执行失败')
+    expect(chips[3]!.attributes('title')).toContain('失败')
     expect(chips[3]!.attributes('title')).toContain('TIMEOUT')
 
     const sfc = readFileSync(resolve(process.cwd(), 'src/components/chat/MessageConversionBadges.vue'), 'utf8')
@@ -99,8 +99,14 @@ describe('MessageConversionBadges', () => {
     expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-task:hover")
     expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-note:hover")
     expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca:hover")
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-queued")
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-delivered")
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-running")
     expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-needs-you")
     expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-done")
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-failed")
+    // 高基数列表性能红线：禁止 backdrop-filter / will-change / translateZ(0) / @keyframes / v-html
+    expect(sfc).not.toMatch(/backdrop-filter|will-change|translateZ\s*\(|@keyframes|v-html/i)
   })
 
   it('有权限单条直接 emit open，无权限与 Orca 仅展开只读明细绝不删除', async () => {
@@ -140,7 +146,7 @@ describe('MessageConversionBadges', () => {
     const w3 = mount(MessageConversionBadges, { props: { items: [orcaItem] } })
     await w3.get('.im-conv-chip').trigger('click')
     expect(w3.emitted('open')).toBeUndefined()
-    expect(w3.text()).toContain('已排队 · Demo Bot')
+    expect(w3.text()).toContain('排队中 · Demo Bot')
     expect(w3.findAll('.im-conv-chip')).toHaveLength(1)
   })
 
@@ -279,7 +285,7 @@ describe('MessageConversionBadges', () => {
     // 1. Web 浏览器端（无 waoOrcaBridge）：点击单条本人 Orca 展开 Popover，展示脱敏摘要与完成时间并提示 Mac 直达
     delete window.waoOrcaBridge
     const wWeb = mount(MessageConversionBadges, { attachTo: document.body, props: { roomId: 'r1', items: [mineOrca1] } })
-    expect(wWeb.get('.im-conv-chip').text()).toBe('Orca Done')
+    expect(wWeb.get('.im-conv-chip').text()).toBe('已完成')
     expect(wWeb.get('.im-conv-chip').classes()).toContain('is-done')
     await wWeb.get('.im-conv-chip').trigger('click')
     expect(wWeb.emitted('open')).toBeUndefined()
@@ -310,12 +316,12 @@ describe('MessageConversionBadges', () => {
     wSingle.unmount()
     document.body.replaceChildren()
 
-    // 3. Mac 桌面端多条 Orca（×2）：点击打开 Popover，每条均有「打开 Orca」，未完成态另有「标记已完成」
+    // 3. Mac 桌面端多条 Orca（×2）：按优先级 delivered > done 取最高关注态，点击打开 Popover 每条均有「打开 Orca」
     const wMulti = mount(MessageConversionBadges, {
       attachTo: document.body,
       props: { roomId: 'r1', items: [mineOrca1, mineOrca2] },
     })
-    expect(wMulti.get('.im-conv-chip').text()).toBe('Orca×2')
+    expect(wMulti.get('.im-conv-chip').text()).toBe('已送达×2')
     await wMulti.get('.im-conv-chip').trigger('click')
     expect(wMulti.emitted('open')).toBeUndefined()
     const openBtns = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).filter((b) =>
@@ -330,7 +336,7 @@ describe('MessageConversionBadges', () => {
 
     // 4. Mac 桌面端非本人 Orca（V247 脱敏视角）：绝不展示摘要区、打开 Orca 或标记已完成按钮
     const wPeer = mount(MessageConversionBadges, { attachTo: document.body, props: { roomId: 'r1', items: [peerOrca] } })
-    expect(wPeer.get('.im-conv-chip').text()).toBe('Orca Done')
+    expect(wPeer.get('.im-conv-chip').text()).toBe('已完成')
     await wPeer.get('.im-conv-chip').trigger('click')
     expect(wPeer.emitted('open')).toBeUndefined()
     expect(document.body.querySelector('.im-conv-pop-summary')).toBeNull()
@@ -341,17 +347,26 @@ describe('MessageConversionBadges', () => {
     document.body.replaceChildren()
   })
 
-  it('方案 A 四态原地跃迁：queued/running/delivered/历史 succeeded 保持浅青 Orca，needs_you 琥珀待确认，done 翠绿 Done，支持本人一键标记已完成与防连点', async () => {
-    // 1. queued / running / delivered / 历史 succeeded 均渲染浅青 Orca，绝不误亮绿
-    for (const status of ['queued', 'running', 'delivered', 'succeeded']) {
+  it('6 态克制细粒度胶囊、单/多条 ·N条 后缀、多转交优先级与原地跃迁：支持本人一键标记已完成与防连点', async () => {
+    // 1. 6 态全覆盖（单条不加缀）
+    const stateCases: Array<{ status: string; label: string; cls: string; hasDot: boolean }> = [
+      { status: 'queued', label: '排队中', cls: 'is-queued', hasDot: false },
+      { status: 'delivered', label: '已送达', cls: 'is-delivered', hasDot: false },
+      { status: 'succeeded', label: '已送达', cls: 'is-delivered', hasDot: false },
+      { status: 'running', label: '执行中', cls: 'is-running', hasDot: true },
+      { status: 'needs_you', label: '待拍板', cls: 'is-needs-you', hasDot: true },
+      { status: 'done', label: '已完成', cls: 'is-done', hasDot: false },
+      { status: 'failed', label: '失败', cls: 'is-failed', hasDot: false },
+    ]
+    for (const tc of stateCases) {
       const w = mount(MessageConversionBadges, {
         props: {
           roomId: 'r1',
           items: [
             makeItem({
-              id: `o-${status}`,
+              id: `o-${tc.status}`,
               kind: 'orca',
-              status,
+              status: tc.status,
               mine: true,
               accessible: false,
               targetId: null,
@@ -363,18 +378,18 @@ describe('MessageConversionBadges', () => {
         },
       })
       const chip = w.get('.im-conv-chip')
-      expect(chip.text()).toBe('Orca')
+      expect(chip.text()).toBe(tc.label)
       expect(chip.classes()).toContain('is-orca')
-      expect(chip.classes()).not.toContain('is-done')
-      expect(chip.classes()).not.toContain('is-needs-you')
-      expect(chip.classes()).not.toContain('is-failed')
+      expect(chip.classes()).toContain(tc.cls)
+      expect(chip.find('.im-conv-dot').exists()).toBe(tc.hasDot)
+      expect(chip.find('.im-conv-batch').exists()).toBe(false)
       w.unmount()
     }
 
-    // 2. needs_you 渲染柔和琥珀 Orca 待确认 + 实心状态点
-    const needsItem = makeItem({
-      id: 'o-needs',
-      seq: 30,
+    // 2. 多条合并转交（batchCount = 3）尾部轻附 ·3条，并在浮层展示「合并转交 3 条消息（#6314–#6316）」与目标主机
+    const batchNeedsItem = makeItem({
+      id: 'o-batch-needs',
+      seq: 6314,
       kind: 'orca',
       status: 'needs_you',
       mine: true,
@@ -382,7 +397,13 @@ describe('MessageConversionBadges', () => {
       targetId: null,
       targetTitle: null,
       targetRoute: null,
-      meta: { label: '产品经理', summary: '方案 A/B 等老板拍板' },
+      meta: {
+        label: '产品经理',
+        summary: '方案 A/B 等老板拍板',
+        environment: 'Home-Win32G',
+        batchCount: 3,
+        sourceSeqs: [6314, 6315, 6316],
+      } as unknown as MessageConversion['meta'],
     })
     let resolvePost: ((val: unknown) => void) | null = null
     const postSpy = vi
@@ -397,14 +418,16 @@ describe('MessageConversionBadges', () => {
 
     const wNeeds = mount(MessageConversionBadges, {
       attachTo: document.body,
-      props: { roomId: 'r1', items: [needsItem] },
+      props: { roomId: 'r1', items: [batchNeedsItem] },
     })
     const needsChip = wNeeds.get('.im-conv-chip')
-    expect(needsChip.text()).toBe('Orca 待确认')
+    expect(needsChip.text()).toBe('待拍板 ·3条')
     expect(needsChip.classes()).toContain('is-needs-you')
     expect(needsChip.find('.im-conv-dot').exists()).toBe(true)
 
     await needsChip.trigger('click')
+    expect(document.body.textContent).toContain('目标主机：Home-Win32G')
+    expect(document.body.textContent).toContain('合并转交 3 条消息（#6314–#6316）')
     expect(document.body.textContent).toContain('方案 A/B 等老板拍板')
     const markBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
       b.textContent?.includes('标记已完成'),
@@ -421,22 +444,46 @@ describe('MessageConversionBadges', () => {
     markBtn.click()
     expect(postSpy).toHaveBeenCalledTimes(2)
     expect(postSpy).toHaveBeenLastCalledWith(
-      '/api/conversations/r1/messages/30/conversions/o-needs/receipt',
+      '/api/conversations/r1/messages/6314/conversions/o-batch-needs/receipt',
       { status: 'done' },
     )
-    const updatedItem = { ...needsItem, status: 'done', meta: { label: '产品经理', doneAt: '2026-12-29T22:40:00+08:00' } }
+    const updatedItem = {
+      ...batchNeedsItem,
+      status: 'done',
+      meta: {
+        label: '产品经理',
+        doneAt: '2026-12-29T22:40:00+08:00',
+        batchCount: 3,
+        sourceSeqs: [6314, 6315, 6316],
+      } as unknown as MessageConversion['meta'],
+    }
     resolvePost!({ data: { code: 0, data: updatedItem } })
     await flushPromises()
     expect(wNeeds.emitted('receipt')).toEqual([[updatedItem]])
 
-    // 3. 原地响应 props 更新为 done -> 同一胶囊原地跃迁为翠绿 Orca Done
+    // 3. 原地响应 props 更新为 done -> 同一胶囊原地跃迁为柔绿「已完成 ·3条」
     await wNeeds.setProps({ items: [updatedItem] })
     const doneChip = wNeeds.get('.im-conv-chip')
-    expect(doneChip.text()).toBe('Orca Done')
+    expect(doneChip.text()).toBe('已完成 ·3条')
     expect(doneChip.classes()).toContain('is-done')
     expect(doneChip.classes()).not.toContain('is-needs-you')
     wNeeds.unmount()
     document.body.replaceChildren()
+
+    // 4. 同一条消息多次转交按优先级 needs_you > failed > running > queued > delivered > done 取最高关注态并轻附 ×M
+    const wPriority = mount(MessageConversionBadges, {
+      props: {
+        roomId: 'r1',
+        items: [
+          makeItem({ id: 'p-done', kind: 'orca', status: 'done', meta: { label: 'BotA' } }),
+          makeItem({ id: 'p-needs', kind: 'orca', status: 'needs_you', meta: { label: 'BotB' } }),
+          makeItem({ id: 'p-fail', kind: 'orca', status: 'failed', meta: { label: 'BotC' } }),
+        ],
+      },
+    })
+    expect(wPriority.get('.im-conv-chip').text()).toBe('待拍板×3')
+    expect(wPriority.get('.im-conv-chip').classes()).toContain('is-needs-you')
+    wPriority.unmount()
   })
 
   it('resolveOrcaJumpTarget 正确匹配本机记录与多 Bot 回退并严守 mine 权限', () => {
@@ -657,7 +704,7 @@ describe('connectConversationEvents', () => {
     ]
     const w = mount(MessageConversionBadges, { attachTo: document.body, props: { items: peerItems } })
     const chips = w.findAll('.im-conv-chip')
-    expect(chips.map((c) => c.text())).toEqual(['待办', '任务×2', '小记', 'Orca'])
+    expect(chips.map((c) => c.text())).toEqual(['待办', '任务×2', '小记', '已送达'])
     expect(chips[0]!.attributes('title')).toBe('由 娃弟 转为个人待办 · 仅本人可见')
     expect(chips[2]!.attributes('title')).toBe('由 娃弟 转为私密小记 · 仅本人可见')
     expect(chips[3]!.attributes('title')).toContain('娃弟 已转给 Orca：已送达 · task-helper')

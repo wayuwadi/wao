@@ -68,7 +68,8 @@ public class ConversationConversionService {
     private static final Set<String> ORCA_STATUSES =
             Set.of("queued", "running", "delivered", "needs_you", "done", "succeeded", "failed");
     private static final Set<String> ORCA_RECEIPT_STATUSES = Set.of("needs_you", "done", "failed");
-    private static final Set<String> META_ALLOWED_KEYS = Set.of("label", "errorCode", "summary", "doneAt");
+    private static final Set<String> META_ALLOWED_KEYS =
+            Set.of("label", "errorCode", "summary", "doneAt", "batchCount", "sourceSeqs");
     private static final Pattern SAFE_TARGET_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern SAFE_ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.-]{1,32}$");
     private static final Pattern SAFE_DONE_AT = Pattern.compile(
@@ -454,7 +455,7 @@ public class ConversationConversionService {
         } else {
             // orca
             status = normalizeOrcaStatus(rawStatus, true);
-            metaJson = encodeSanitizedMeta(rawMeta);
+            metaJson = encodeSanitizedMeta(enrichOrcaBatchMeta(rawMeta, seqs));
         }
 
         Collection<String> lookupKinds = TASK_KINDS.contains(canonicalKind)
@@ -509,7 +510,9 @@ public class ConversationConversionService {
             throw new BadRequestException("仅 Orca 执行记录支持更新状态");
         }
         String nextStatus = rawStatus == null ? existing.status() : normalizeOrcaStatus(rawStatus, false);
-        String nextMetaJson = rawMeta == null ? existing.metaJson() : encodeSanitizedMeta(rawMeta);
+        String nextMetaJson = rawMeta == null
+                ? existing.metaJson()
+                : encodeSanitizedMeta(preserveOrcaBatchMeta(rawMeta, safeParseMeta(existing.metaJson())));
         conversions.updateStatusAndMeta(existing.id(), nextStatus, nextMetaJson);
         publish(roomId, List.of(seq), "upsert", existing.kind());
         return hydrateForPage(actor, roomId, List.of(seq)).stream()
@@ -556,6 +559,7 @@ public class ConversationConversionService {
         if (existingMeta != null && existingMeta.get("label") instanceof String existingLabel && !existingLabel.isBlank()) {
             nextMeta.put("label", existingLabel);
         }
+        copyOrcaBatchMeta(existingMeta, nextMeta);
 
         String targetId = existing.targetId();
         if (targetId != null && targetId.startsWith("orca_")) {
@@ -648,9 +652,21 @@ public class ConversationConversionService {
         String nextStatus = REVOKED_STATUS.equals(rawStatus)
                 ? REVOKED_STATUS
                 : normalizeOrcaStatus(rawStatus, false);
-        String metaJson = rawMeta == null ? null : encodeSanitizedMeta(rawMeta);
         List<RoomSeq> affected = conversions.findRoomSeqsByKindsAndTarget(List.of(kind), targetId);
         if (affected == null || affected.isEmpty()) return;
+        Map<String, Object> effectiveMeta = rawMeta;
+        if (rawMeta != null && !REVOKED_STATUS.equals(nextStatus)) {
+            List<Long> affectedSeqs = affected.stream()
+                    .map(RoomSeq::seq)
+                    .filter(s -> s > 0)
+                    .distinct()
+                    .sorted()
+                    .toList();
+            if (!affectedSeqs.isEmpty()) {
+                effectiveMeta = enrichOrcaBatchMeta(rawMeta, affectedSeqs);
+            }
+        }
+        String metaJson = effectiveMeta == null ? null : encodeSanitizedMeta(effectiveMeta);
         conversions.updateStatusByTarget(kind, targetId, nextStatus, metaJson);
         publishByRoomSeqs(affected, REVOKED_STATUS.equals(nextStatus) ? "delete" : "upsert", kind);
     }
@@ -812,6 +828,34 @@ public class ConversationConversionService {
         }
     }
 
+    private static Map<String, Object> enrichOrcaBatchMeta(Map<String, Object> rawMeta, List<Long> normalizedSeqs) {
+        Map<String, Object> enriched = new LinkedHashMap<>();
+        if (rawMeta != null && !rawMeta.isEmpty()) {
+            enriched.putAll(rawMeta);
+        }
+        if (normalizedSeqs != null && !normalizedSeqs.isEmpty()) {
+            enriched.put("batchCount", normalizedSeqs.size());
+            enriched.put("sourceSeqs", normalizedSeqs);
+        }
+        return enriched;
+    }
+
+    private static Map<String, Object> preserveOrcaBatchMeta(
+            Map<String, Object> rawMeta, Map<String, Object> existingMeta) {
+        Map<String, Object> merged = new LinkedHashMap<>();
+        copyOrcaBatchMeta(existingMeta, merged);
+        if (rawMeta != null && !rawMeta.isEmpty()) {
+            merged.putAll(rawMeta);
+        }
+        return merged;
+    }
+
+    private static void copyOrcaBatchMeta(Map<String, Object> source, Map<String, Object> target) {
+        if (source == null || source.isEmpty()) return;
+        if (source.containsKey("batchCount")) target.put("batchCount", source.get("batchCount"));
+        if (source.containsKey("sourceSeqs")) target.put("sourceSeqs", source.get("sourceSeqs"));
+    }
+
     private String encodeSanitizedMeta(Map<String, Object> rawMeta) {
         if (rawMeta == null || rawMeta.isEmpty()) return null;
         Map<String, Object> sanitized = new LinkedHashMap<>();
@@ -822,6 +866,38 @@ public class ConversationConversionService {
             }
             Object rawValue = entry.getValue();
             if (rawValue == null) continue;
+            if ("batchCount".equals(key)) {
+                if (!(rawValue instanceof Number num)) {
+                    throw new BadRequestException("转存元数据批次数量格式无效");
+                }
+                int count = num.intValue();
+                if (count < 1 || count > MAX_BATCH_SEQS) {
+                    throw new BadRequestException("转存元数据批次数量超出范围");
+                }
+                sanitized.put("batchCount", count);
+                continue;
+            }
+            if ("sourceSeqs".equals(key)) {
+                if (!(rawValue instanceof Collection<?> col)) {
+                    throw new BadRequestException("转存元数据来源消息序号格式无效");
+                }
+                List<Long> parsedSeqs = new ArrayList<>(col.size());
+                for (Object item : col) {
+                    if (!(item instanceof Number num)) {
+                        throw new BadRequestException("转存元数据来源消息序号格式无效");
+                    }
+                    long seqVal = num.longValue();
+                    if (seqVal > 0) parsedSeqs.add(seqVal);
+                }
+                List<Long> normalizedSeqs = parsedSeqs.stream().distinct().sorted().toList();
+                if (normalizedSeqs.size() > MAX_BATCH_SEQS) {
+                    throw new BadRequestException("转存元数据来源消息序号超出上限");
+                }
+                if (!normalizedSeqs.isEmpty()) {
+                    sanitized.put("sourceSeqs", normalizedSeqs);
+                }
+                continue;
+            }
             if (!(rawValue instanceof String str)) {
                 throw new BadRequestException("转存元数据字段仅支持文本：" + key);
             }
@@ -867,6 +943,31 @@ public class ConversationConversionService {
             Map<String, Object> filtered = new LinkedHashMap<>();
             for (String key : META_ALLOWED_KEYS) {
                 Object val = raw.get(key);
+                if (val == null) continue;
+                if ("batchCount".equals(key)) {
+                    if (val instanceof Number num) {
+                        int count = num.intValue();
+                        if (count >= 1 && count <= MAX_BATCH_SEQS) {
+                            filtered.put("batchCount", count);
+                        }
+                    }
+                    continue;
+                }
+                if ("sourceSeqs".equals(key)) {
+                    if (val instanceof Collection<?> col) {
+                        List<Long> seqs = new ArrayList<>(col.size());
+                        for (Object item : col) {
+                            if (item instanceof Number num && num.longValue() > 0) {
+                                seqs.add(num.longValue());
+                            }
+                        }
+                        List<Long> normalizedSeqs = seqs.stream().distinct().sorted().limit(MAX_BATCH_SEQS).toList();
+                        if (!normalizedSeqs.isEmpty()) {
+                            filtered.put("sourceSeqs", Collections.unmodifiableList(normalizedSeqs));
+                        }
+                    }
+                    continue;
+                }
                 if (!(val instanceof String str) || str.isBlank()) continue;
                 String trimmed = str.trim();
                 if ("summary".equals(key)) {
