@@ -149,6 +149,32 @@ class NotificationCenterServiceTest {
         assertThat(service.get("wd", false).events()).isEmpty();
     }
 
+    @Test
+    void threadMentionEventExposesStructuredDeepLinkPayloadForWebAndIos() {
+        when(notificationSettings.personalPolicy("wd")).thenReturn(allEvents());
+        NotificationEventRow mention = aiEvent("mention-thread:abc123", "INFO", "@娃弟 请确认分支方案");
+        mention.setEventType("INTERNAL");
+        mention.setTitle("娃哥 在分支回复中 @ 了你");
+        mention.setTargetPath("/communication?room=room-9&message=42&threadRootSeq=42&rootSeq=42&messageSeq=47");
+        when(center.recentEvents(120, "wd")).thenReturn(List.of(mention));
+        when(center.eventsSince(org.mockito.ArgumentMatchers.any(), eq("wd"))).thenReturn(List.of(mention));
+        when(center.loginUsage(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(List.of());
+
+        var result = service.get("wd");
+        assertThat(result.events()).singleElement().satisfies(item -> {
+            assertThat(item.id()).isEqualTo("mention-thread:abc123");
+            assertThat(item.type()).isEqualTo("INTERNAL");
+            assertThat(item.targetPath())
+                    .isEqualTo("/communication?room=room-9&message=42&threadRootSeq=42&rootSeq=42&messageSeq=47");
+            assertThat(item.deepLink()).isNotNull();
+            assertThat(item.deepLink().roomId()).isEqualTo("room-9");
+            assertThat(item.deepLink().rootSeq()).isEqualTo(42L);
+            assertThat(item.deepLink().threadRootSeq()).isEqualTo(42L);
+            assertThat(item.deepLink().messageSeq()).isEqualTo(47L);
+        });
+        assertThat(result.unreadCount()).isEqualTo(1);
+    }
+
     private static NotificationEventRow aiEvent(String id, String severity, String detail) {
         NotificationEventRow event = new NotificationEventRow();
         event.setEventId(id);

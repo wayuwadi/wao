@@ -18,7 +18,7 @@ public interface NotificationCenterMapper {
             long aiRunCount, LocalDateTime maxAiRunAt,
             long loginCount, LocalDateTime maxLoginAt) {}
 
-    // Only explicit personal date, habit and task reminders join the feed; legacy organization cards stay hidden.
+    // Only explicit personal date, habit, task reminders and branch-thread @ mentions join the feed; legacy organization cards stay hidden.
     String PERSONAL_ROUTINE_EVENTS = """
             SELECT CONCAT('routine:', n.id) AS event_id, 'INTERNAL' AS event_type,
                    n.title, n.body AS detail, NULL AS actor_name,
@@ -27,6 +27,15 @@ public interface NotificationCenterMapper {
              WHERE n.member_id = #{memberId}
                AND (n.target_path = '/countdowns' OR n.target_path LIKE '/habits?habit=%'
                     OR n.target_path LIKE '/todo?task=_%')
+            """;
+    String THREAD_MENTION_EVENTS = """
+            SELECT CASE WHEN n.id LIKE 'mention-%' THEN n.id ELSE CONCAT('mention-thread:', n.id) END AS event_id,
+                   'INTERNAL' AS event_type,
+                   n.title, n.body AS detail, NULL AS actor_name,
+                   n.created_at AS occurred_at, n.target_path, 'INFO' AS severity
+              FROM internal_notification n
+             WHERE n.member_id = #{memberId}
+               AND n.target_path LIKE '/communication?room=%&threadRootSeq=%'
             """;
     String TASK_MENTION_EVENTS = """
             SELECT tm.event_id,
@@ -46,7 +55,7 @@ public interface NotificationCenterMapper {
              WHERE tm.mentioned_member_id = #{memberId}
                AND (p.owner_id = #{memberId} OR JSON_CONTAINS(p.detail_json, JSON_QUOTE(#{memberId}), '$.members'))
             """;
-    String EVENT_UNION = PERSONAL_ROUTINE_EVENTS + " UNION ALL " + """
+    String EVENT_UNION = PERSONAL_ROUTINE_EVENTS + " UNION ALL " + THREAD_MENTION_EVENTS + " UNION ALL " + """
             SELECT CONCAT('mention-chat:', c.id) AS event_id, 'INTERNAL' AS event_type,
                    '聊天中有人 @ 你' AS title, c.content AS detail, sender.name AS actor_name,
                    c.created_at AS occurred_at, '/?chat=1' AS target_path, 'INFO' AS severity
@@ -80,11 +89,13 @@ public interface NotificationCenterMapper {
               (SELECT COUNT(*) FROM internal_notification n
                 WHERE n.member_id = #{memberId}
                   AND (n.target_path = '/countdowns' OR n.target_path LIKE '/habits?habit=%'
-                       OR n.target_path LIKE '/todo?task=_%')) AS routine_count,
+                       OR n.target_path LIKE '/todo?task=_%'
+                       OR n.target_path LIKE '/communication?room=%&threadRootSeq=%')) AS routine_count,
               (SELECT MAX(n.created_at) FROM internal_notification n
                 WHERE n.member_id = #{memberId}
                   AND (n.target_path = '/countdowns' OR n.target_path LIKE '/habits?habit=%'
-                       OR n.target_path LIKE '/todo?task=_%')) AS max_routine_at,
+                       OR n.target_path LIKE '/todo?task=_%'
+                       OR n.target_path LIKE '/communication?room=%&threadRootSeq=%')) AS max_routine_at,
               (SELECT COUNT(*) FROM shared_chat_message c
                 WHERE c.source = 'WAO' AND c.deleted = 0 AND c.member_id <> #{memberId}) AS chat_count,
               (SELECT MAX(c.created_at) FROM shared_chat_message c

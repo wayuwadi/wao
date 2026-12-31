@@ -140,11 +140,13 @@ const props = defineProps<{
   contacts: Member[]
   visible: boolean
   focusMessage?: number
+  focusBranchRoot?: number
+  focusBranchMessage?: number
   sidebarCollapsed?: boolean
   otherUnreadCount?: number
   otherMutedUnread?: boolean
 }>()
-const emit = defineEmits(['back', 'group', 'contacts', 'expand-sidebar', 'located-message'])
+const emit = defineEmits(['back', 'group', 'contacts', 'expand-sidebar', 'located-message', 'located-branch'])
 const otherUnreadBadge = computed(() => {
   const count = props.otherUnreadCount ?? 0
   if (count > 0) return count > 99 ? '99+' : String(count)
@@ -597,6 +599,7 @@ const groupTabActive = ref(false)
 const groupTabs = ref<InstanceType<typeof GroupConversationTabs>>()
 const drawer = ref(''),
   activeBranchRootSeq = ref<number | null>(null),
+  activeBranchFocusSeq = ref<number | null>(null),
   includeRecentContext = ref(false),
   editing = ref<im.Message>(),
   editText = ref(''),
@@ -2161,10 +2164,20 @@ function openBranchDrawer(m: im.Message, pending?: Outgoing) {
   if (!(seq > 0)) return
   drawer.value = ''
   activeBranchRootSeq.value = seq
+  activeBranchFocusSeq.value = null
   markBranchSeen(id, seq, Math.max(seq, m.threadSummary?.replyCount ?? 0))
+}
+function openBranchByRootSeq(rootSeq: number, messageSeq?: number) {
+  if (!(rootSeq > 0)) return
+  drawer.value = ''
+  activeBranchRootSeq.value = rootSeq
+  activeBranchFocusSeq.value = messageSeq && messageSeq > 0 ? messageSeq : null
+  markBranchSeen(id, rootSeq, Math.max(rootSeq, messageSeq ?? 0))
+  emit('located-branch', rootSeq)
 }
 function closeBranchDrawer() {
   activeBranchRootSeq.value = null
+  activeBranchFocusSeq.value = null
 }
 function onBranchSummaryUpdated(rootSeq: number, summary: im.ThreadSummary | null) {
   const normalized = summary && (summary.replyCount > 0 || summary.generating) ? summary : null
@@ -4782,6 +4795,15 @@ watch([ready, stream, lastLoaded, groupTabActive, expanded, () => props.focusMes
   if (!seq) focusedMessage = undefined
   else locateMessage(seq)
 }, { flush: 'post' })
+watch(
+  [ready, () => props.focusBranchRoot, () => props.focusBranchMessage, () => props.visible],
+  () => {
+    const rootSeq = props.focusBranchRoot
+    if (!ready.value || !props.visible || !rootSeq || rootSeq <= 0) return
+    openBranchByRootSeq(rootSeq, props.focusBranchMessage)
+  },
+  { immediate: true, flush: 'post' },
+)
 const pendingInlineQueue: { key: string; name: string }[] = []
 const pendingInlineKeys = new Set<string>()
 let flushingInline = false
@@ -6620,7 +6642,7 @@ function jumpToLatest() {
     void nextTick(triggerLatestSync)
   }
 }
-defineExpose({ openLatest, jumpToLatest, focusComposer, reopenMessage })
+defineExpose({ openLatest, jumpToLatest, focusComposer, reopenMessage, reopenBranch: openBranchByRootSeq })
 let blurredAtSeq = props.room.lastSeq
 function leaveWindow() {
   blurredAtSeq = props.room.lastSeq
@@ -7512,6 +7534,8 @@ onBeforeUnmount(() => {
     :root-seq="activeBranchRootSeq"
     :me="me"
     :people="people"
+    :twins="supportsOrcaTwins ? groupTwins : []"
+    :focus-seq="activeBranchFocusSeq"
     :initial-root-message="activeBranchRootMessage"
     :initial-summary="activeBranchRootMessage?.threadSummary ?? null"
     :can-operate-twin="canOperateTwin"

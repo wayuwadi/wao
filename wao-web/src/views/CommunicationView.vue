@@ -128,21 +128,48 @@ const otherMutedUnread = computed(() =>
       (r.unread > 0 || !!r.manualUnread),
   ),
 )
-function targetMessage(roomId: string) {
-  const { room, message } = router.currentRoute.value.query
-  if (room !== roomId || typeof message !== 'string' || !/^[1-9]\d*$/.test(message)) return undefined
-  const seq = Number(message)
+function parsePositiveQuerySeq(raw: unknown): number | undefined {
+  if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw)) return undefined
+  const seq = Number(raw)
   return Number.isSafeInteger(seq) ? seq : undefined
 }
+function targetBranch(roomId: string): { rootSeq: number; messageSeq?: number } | undefined {
+  const { room, threadRootSeq, rootSeq, messageSeq } = router.currentRoute.value.query
+  if (room !== roomId) return undefined
+  const effectiveRoot = parsePositiveQuerySeq(threadRootSeq) ?? parsePositiveQuerySeq(rootSeq)
+  if (effectiveRoot === undefined) return undefined
+  return { rootSeq: effectiveRoot, messageSeq: parsePositiveQuerySeq(messageSeq) }
+}
+function targetMessage(roomId: string) {
+  const { room, message } = router.currentRoute.value.query
+  if (room !== roomId) return undefined
+  return parsePositiveQuerySeq(message) ?? targetBranch(roomId)?.rootSeq
+}
 const focusedRouteMessage = ref<{ roomId: string; seq: number } | null>(null)
+const focusedRouteBranch = ref<{ roomId: string; rootSeq: number; messageSeq?: number } | null>(null)
 const focusMessage = computed(() =>
   focusedRouteMessage.value && focusedRouteMessage.value.roomId === active.value
     ? focusedRouteMessage.value.seq
     : undefined,
 )
+const focusBranchRoot = computed(() =>
+  focusedRouteBranch.value && focusedRouteBranch.value.roomId === active.value
+    ? focusedRouteBranch.value.rootSeq
+    : undefined,
+)
+const focusBranchMessage = computed(() =>
+  focusedRouteBranch.value && focusedRouteBranch.value.roomId === active.value
+    ? focusedRouteBranch.value.messageSeq
+    : undefined,
+)
 function onLocatedMessage(seq: number) {
   if (focusedRouteMessage.value?.roomId === active.value && focusedRouteMessage.value.seq === seq) {
     focusedRouteMessage.value = null
+  }
+}
+function onLocatedBranch(rootSeq: number) {
+  if (focusedRouteBranch.value?.roomId === active.value && focusedRouteBranch.value.rootSeq === rootSeq) {
+    focusedRouteBranch.value = null
   }
 }
 const EMPTY_PEOPLE: Participant[] = []
@@ -399,7 +426,10 @@ function preference(key: string, value?: string) {
 const threadView = ref<InstanceType<typeof RoomThread>>()
 function open(id: string, locateMessage = false, options?: { fromRoute?: boolean }) {
   const existingThread = active.value === id ? threadView.value : undefined
-  if (!locateMessage) focusedRouteMessage.value = null
+  if (!locateMessage) {
+    focusedRouteMessage.value = null
+    focusedRouteBranch.value = null
+  }
   if (existingThread && !locateMessage && !options?.fromRoute && !list.value && !creating.value) {
     existingThread.openLatest()
   }
@@ -428,20 +458,29 @@ function openTarget(id: string, repeat = false) {
     query.value = ''
   }
   const message = targetMessage(id)
+  const branch = targetBranch(id)
   focusedRouteMessage.value = message !== undefined ? { roomId: id, seq: message } : null
+  focusedRouteBranch.value = branch ? { roomId: id, rootSeq: branch.rootSeq, messageSeq: branch.messageSeq } : null
   if (repeat && message && active.value === id) threadView.value?.reopenMessage(message)
-  open(id, message !== undefined, { fromRoute: true })
+  if (repeat && branch && active.value === id) threadView.value?.reopenBranch(branch.rootSeq, branch.messageSeq)
+  open(id, message !== undefined || branch !== undefined, { fromRoute: true })
   return true
 }
 watch([
   () => router.currentRoute.value.name,
   () => router.currentRoute.value.query.room,
   () => router.currentRoute.value.query.message,
+  () => router.currentRoute.value.query.threadRootSeq,
+  () => router.currentRoute.value.query.rootSeq,
+  () => router.currentRoute.value.query.messageSeq,
 ], ([view, id]) => {
   if (view !== 'communication' && view !== 'communication-window') return
   target.value = typeof id === 'string' ? id : ''
   if (target.value) openTarget(target.value)
-  else focusedRouteMessage.value = null
+  else {
+    focusedRouteMessage.value = null
+    focusedRouteBranch.value = null
+  }
 }, { immediate: true })
 // A notification may repeat the same URL after a manual switch to another room.
 const stopRepeatOpen = router.afterEach((to, _from, failure) => {
@@ -889,6 +928,8 @@ onBeforeUnmount(() => {
       :contacts="contacts"
       :visible="!list && !creating && pageVisible"
       :focus-message="focusMessage"
+      :focus-branch-root="focusBranchRoot"
+      :focus-branch-message="focusBranchMessage"
       :sidebar-collapsed="inboxFolded"
       :other-unread-count="otherUnreadCount"
       :other-muted-unread="otherMutedUnread"
@@ -896,6 +937,7 @@ onBeforeUnmount(() => {
       @back="onThreadBack"
       @expand-sidebar="onThreadExpandSidebar"
       @located-message="onLocatedMessage"
+      @located-branch="onLocatedBranch"
       @group="startGroupFromCurrent"
     />
     <div v-else class="im-blank">

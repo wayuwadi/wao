@@ -219,15 +219,19 @@ const positionStyle = computed(() =>
 }
 
 .im-hover-tools.is-inside-top {
-  top: 4px;
+  top: 2px;
 }
 
-/* 防脱焦桥接：向下延伸至消息行顶缘，鼠标从气泡斜移至操作条不丢失悬停态 */
+/* 防脱焦桥接：紧贴工具条与消息顶缘，鼠标斜移不失焦且绝不向下/向上覆盖分支胶囊 */
 .im-hover-tools::before {
   content: '';
   position: absolute;
-  inset: -6px -8px -18px -8px;
+  inset: -4px -8px -8px -8px;
   z-index: -1;
+}
+
+.im-hover-tools.is-inside-top::before {
+  inset: -2px -6px -4px -6px;
 }
 
 .im-ht-reactions {

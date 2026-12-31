@@ -98,6 +98,8 @@ public class ConversationService {
     @Autowired(required = false)
     private ConversationTypingService typingService;
     @Autowired(required = false)
+    private InternalNotificationService internalNotifications;
+    @Autowired(required = false)
     private com.fasterxml.jackson.databind.ObjectMapper objectMapper;
     private static final com.fasterxml.jackson.databind.ObjectMapper FALLBACK_JSON =
             new com.fasterxml.jackson.databind.ObjectMapper();
@@ -1390,6 +1392,7 @@ public class ConversationService {
             }
             events.publishEvent(new ConversationThreadChangedEvent(
                     room, threadRootSeq, seq, "created", System.nanoTime()));
+            dispatchThreadMentionNotifications(me, room, threadRootSeq, seq, body, a.selfChat());
             clearTypingAfterCommit(room, me, a.selfChat());
             boolean twinTriggered = false;
             if (!a.topic() && groupOrcaTwins != null) {
@@ -1418,6 +1421,124 @@ public class ConversationService {
     private static String deriveMainSyncNonce(String token) {
         if (token.length() <= 58) return token + ":main";
         return "ms_" + token.substring(token.length() - 55) + ":main";
+    }
+
+    /**
+     * 解析分支回复中的 @真实成员 并写入标准站内 @ 提及通知（0 DB 迁移，复用 internal_notification）。
+     * 支持半角 @ 与全角 ＠，边界判定排除邮箱和更长分身名称误命中，自动跳过发送人自己与重复提及。
+     */
+    private void dispatchThreadMentionNotifications(
+            String senderId, String room, long threadRootSeq, long messageSeq, String body, boolean selfChat) {
+        if (selfChat || internalNotifications == null || body == null
+                || (!body.contains("@") && !body.contains("＠"))) {
+            return;
+        }
+        List<MentionMember> members = db.roomMentionMembers(room);
+        if (members == null || members.isEmpty()) return;
+        String senderName = members.stream()
+                .filter(p -> p != null && senderId.equals(p.memberId()) && p.name() != null && !p.name().isBlank())
+                .map(MentionMember::name)
+                .findFirst()
+                .orElse("成员");
+        List<Bot> roomBots = db.bots(room);
+        List<String> botNames = roomBots == null ? List.of() : roomBots.stream()
+                .filter(b -> b != null && b.name() != null && !b.name().isBlank())
+                .map(b -> b.name().trim())
+                .toList();
+        List<MentionMember> mentioned = resolveMentionedMembers(body, senderId, members, botNames);
+        if (mentioned.isEmpty()) return;
+        String targetPath = "/communication?room=" + room
+                + "&message=" + threadRootSeq
+                + "&threadRootSeq=" + threadRootSeq
+                + "&rootSeq=" + threadRootSeq
+                + "&messageSeq=" + messageSeq;
+        String excerpt = body.replaceAll("\\s+", " ").trim();
+        if (excerpt.length() > 160) {
+            excerpt = excerpt.substring(0, 160) + "…";
+        }
+        String title = senderName + " 在分支回复中 @ 了你";
+        for (MentionMember recipient : mentioned) {
+            String eventId = "mention-thread:" + digest("thread-mention:" + room + ":" + threadRootSeq
+                    + ":" + messageSeq + ":" + recipient.memberId()).substring(0, 32);
+            internalNotifications.publishThreadMention(eventId, recipient.memberId(), title, excerpt, targetPath);
+        }
+    }
+
+    static List<MentionMember> resolveMentionedMembers(
+            String body, String senderId, List<MentionMember> participants, List<String> botNames) {
+        if (body == null || body.isBlank() || participants == null || participants.isEmpty()) return List.of();
+        List<String> longerBotNames = botNames == null ? List.of() : botNames.stream()
+                .filter(n -> n != null && !n.isBlank())
+                .sorted(Comparator.comparingInt(String::length).reversed())
+                .toList();
+        List<MentionMember> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (MentionMember person : participants) {
+            if (person == null || person.memberId() == null || person.memberId().equals(senderId)) continue;
+            if (person.name() == null || person.name().isBlank()) continue;
+            if (!seen.contains(person.memberId()) && containsChatMention(body, person.name().trim(), longerBotNames)) {
+                seen.add(person.memberId());
+                result.add(person);
+            }
+        }
+        return result;
+    }
+
+    static boolean containsChatMention(String text, String memberName, List<String> excludedLongerNames) {
+        if (text == null || text.isBlank() || memberName == null || memberName.isBlank()) return false;
+        for (char trigger : new char[] {'@', '＠'}) {
+            String token = trigger + memberName;
+            int from = 0;
+            while (true) {
+                int pos = text.indexOf(token, from);
+                if (pos < 0) break;
+                boolean validPrefix = pos == 0 || isMentionPrefixBoundary(text.charAt(pos - 1));
+                int end = pos + token.length();
+                boolean validSuffix = end >= text.length() || isMentionSuffixBoundary(text.charAt(end));
+                if (validPrefix && validSuffix && !matchedByLongerExcludedName(text, pos, trigger, memberName, excludedLongerNames)) {
+                    return true;
+                }
+                from = pos + 1;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchedByLongerExcludedName(
+            String text, int pos, char trigger, String memberName, List<String> excludedLongerNames) {
+        if (excludedLongerNames == null || excludedLongerNames.isEmpty()) return false;
+        for (String excluded : excludedLongerNames) {
+            if (excluded.length() <= memberName.length()) continue;
+            String excludedToken = trigger + excluded;
+            if (text.startsWith(excludedToken, pos)) {
+                int end = pos + excludedToken.length();
+                if (end >= text.length() || isMentionSuffixBoundary(text.charAt(end))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isMentionPrefixBoundary(char ch) {
+        return !(Character.isLetterOrDigit(ch) && ch < 128)
+                && ch != '.' && ch != '_' && ch != '%' && ch != '+' && ch != '-' && ch != '@' && ch != '＠';
+    }
+
+    private static boolean isMentionSuffixBoundary(char ch) {
+        if (Character.isWhitespace(ch)) return true;
+        int type = Character.getType(ch);
+        return type == Character.CONNECTOR_PUNCTUATION
+                || type == Character.DASH_PUNCTUATION
+                || type == Character.START_PUNCTUATION
+                || type == Character.END_PUNCTUATION
+                || type == Character.INITIAL_QUOTE_PUNCTUATION
+                || type == Character.FINAL_QUOTE_PUNCTUATION
+                || type == Character.OTHER_PUNCTUATION
+                || type == Character.MATH_SYMBOL
+                || type == Character.CURRENCY_SYMBOL
+                || type == Character.MODIFIER_SYMBOL
+                || type == Character.OTHER_SYMBOL;
     }
 
     private Set<String> urgentRecipients(String me, String room, List<String> requested) {
