@@ -132,7 +132,10 @@ function closePanel() {
 useOverlayDismiss(() => !!props.overlayOpen || mobileOpen.value, closePanel)
 window.addEventListener('resize', resizePanel)
 let generation = 0,
-  request = 0
+  request = 0,
+  lastPollAt = 0
+let windowBlurred = false
+const RESUME_THROTTLE_MS = 2_000
 let pendingChat: { id: string; message: string; rev: number; sources: string[] } | undefined
 const note = computed(() => props.notes.find((n) => n.id === props.activeId))
 const ownNotes = computed(() => props.notes.filter((n) => n.author === session.currentUser.id))
@@ -292,6 +295,7 @@ function keepQuestion() {
 }
 watch(question, keepQuestion)
 async function refresh(append = false) {
+  lastPollAt = Date.now()
   const mine = generation,
     sequence = ++request,
     id = props.activeId
@@ -548,13 +552,57 @@ function confirmTransfer() {
   transfer.value = undefined
   closePanel()
 }
-const timer = setInterval(() => {
-  if (!document.hidden && !busy.value && (!props.focused || results.value?.attempts.some(a => ['PENDING', 'QUEUED', 'RUNNING', 'WAITING'].includes(a.state)) || chatRunning.value)) void refresh()
-}, 10_000)
+function isCompanionActive() {
+  return (typeof document === 'undefined' || !document.hidden) && !windowBlurred
+}
+function shouldPollCompanion() {
+  return (
+    !busy.value &&
+    (!props.focused ||
+      results.value?.attempts.some((a) => ['PENDING', 'QUEUED', 'RUNNING', 'WAITING'].includes(a.state)) ||
+      chatRunning.value)
+  )
+}
+function pollCompanion() {
+  if (!isCompanionActive() || !shouldPollCompanion()) return
+  void refresh()
+}
+function syncCompanionOnResume() {
+  if (!isCompanionActive() || !shouldPollCompanion()) return
+  if (Date.now() - lastPollAt < RESUME_THROTTLE_MS) return
+  void refresh()
+}
+function onWindowBlur() {
+  windowBlurred = true
+}
+function onWindowFocus() {
+  windowBlurred = false
+  syncCompanionOnResume()
+}
+function onVisibilityChange() {
+  if (!document.hidden) syncCompanionOnResume()
+}
+const timer = setInterval(pollCompanion, 10_000)
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
+})
 onBeforeUnmount(() => {
   generation++
   if (timer) clearInterval(timer)
   window.removeEventListener('resize', resizePanel)
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('blur', onWindowBlur)
+    window.removeEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
 })
 async function seedThinkingQuestion(text: string) {
   if (question.value.trim()) { error.value = '伴读里还有未发送的问题，已保留；请先处理后再带入新问题'; return }

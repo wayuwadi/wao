@@ -36,10 +36,49 @@ async function check(item:RoutineItem,day:string,forceLog=false){
 async function saveLog(){if(await store.saveLog())logging.value=false}
 function changeMonth(value:number){const d=new Date(store.state!.month+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+value);void store.load(d.toISOString().slice(0,7))}
 async function action(item:RoutineItem,change:Partial<RoutineItem>){await store.save({...item,...change})}
-watch(()=>store.identity,()=>{selected.value='';clearFilters();editing.value=false;logging.value=false;void store.load()},{immediate:true})
+let timer: ReturnType<typeof setInterval> | null = null
+let windowBlurred = false
+let lastRefreshAt = 0
+const RESUME_THROTTLE_MS = 2_000
+watch(()=>store.identity,()=>{selected.value='';clearFilters();editing.value=false;logging.value=false;lastRefreshAt=Date.now();void store.load()},{immediate:true})
 watch(()=>route.query.habit,value=>{if(typeof value==='string')selected.value=value},{immediate:true})
-let timer:ReturnType<typeof setInterval>;function refresh(){if(!document.hidden)void store.load()}
-onMounted(()=>{timer=setInterval(refresh,60_000);window.addEventListener('focus',refresh)});onBeforeUnmount(()=>{clearInterval(timer);window.removeEventListener('focus',refresh)})
+const isActive = () => (typeof document === 'undefined' || !document.hidden) && !windowBlurred
+function refresh() {
+  if (!isActive()) return
+  lastRefreshAt = Date.now()
+  void store.load()
+}
+function syncOnResume() {
+  if (!isActive()) return
+  if (Date.now() - lastRefreshAt < RESUME_THROTTLE_MS) return
+  refresh()
+}
+function onWindowBlur() { windowBlurred = true }
+function onWindowFocus() { windowBlurred = false; syncOnResume() }
+function onVisibilityChange() { if (!document.hidden) syncOnResume() }
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
+  timer = setInterval(refresh, 60_000)
+})
+onBeforeUnmount(() => {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('blur', onWindowBlur)
+    window.removeEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
+})
 </script>
 <template><div class="routine-page">
  <header><div><h1>习惯打卡</h1><p>每天一点点，让进步看得见。</p></div><WaoButton variant="primary" :disabled="!store.state" @click="edit()">添加习惯</WaoButton></header>

@@ -13,26 +13,79 @@ const mounted = ref(false)
 const saving = ref(false)
 const fullscreen = ref(false)
 let returnFocus: HTMLElement | null = null
+let retryTimer: number | null = null
+let retryAttempts = 0
+let windowBlurred = false
+let lastResumeFlushAt = 0
+const RESUME_THROTTLE_MS = 200
+function isActive() {
+  return (typeof document === 'undefined' || !document.hidden) && !windowBlurred
+}
+function stopRetryTimer() {
+  if (retryTimer !== null) {
+    window.clearInterval(retryTimer)
+    retryTimer = null
+  }
+  retryAttempts = 0
+}
 function flushPendingImages() {
   if (!pendingImages.length || !composer.value?.insertImageFiles) return false
   const ok = composer.value.insertImageFiles([...pendingImages])
   if (ok) pendingImages.length = 0
   return ok
 }
+function tryFlushPendingImages() {
+  if (flushPendingImages()) {
+    stopRetryTimer()
+    return true
+  }
+  return false
+}
+function startRetryTimer() {
+  if (retryTimer !== null) return
+  retryAttempts = 0
+  retryTimer = window.setInterval(() => {
+    if (!isActive()) return
+    retryAttempts++
+    if (tryFlushPendingImages() || retryAttempts >= 25) stopRetryTimer()
+  }, 80)
+}
+function syncOnResume() {
+  if (!isActive() || !pendingImages.length) return
+  const now = Date.now()
+  if (now - lastResumeFlushAt < RESUME_THROTTLE_MS) return
+  lastResumeFlushAt = now
+  tryFlushPendingImages()
+}
+function onWindowBlur() {
+  windowBlurred = true
+}
+function onWindowFocus() {
+  windowBlurred = false
+  syncOnResume()
+}
+function onVisibilityChange() {
+  if (!document.hidden) syncOnResume()
+}
 function onQuickNoteImage(event: Event) {
   const file = (event as CustomEvent<File>).detail
   if (!(file instanceof File)) return
   pendingImages.push(file)
-  if (!flushPendingImages()) {
-    let attempts = 0
-    const timer = window.setInterval(() => {
-      attempts++
-      if (flushPendingImages() || attempts >= 25) window.clearInterval(timer)
-    }, 80)
-  }
+  if (!tryFlushPendingImages()) startRetryTimer()
 }
-onMounted(() => window.addEventListener('wao-quick-note-image', onQuickNoteImage))
-onBeforeUnmount(() => window.removeEventListener('wao-quick-note-image', onQuickNoteImage))
+onMounted(() => {
+  window.addEventListener('wao-quick-note-image', onQuickNoteImage)
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('focus', onWindowFocus)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onBeforeUnmount(() => {
+  stopRetryTimer()
+  window.removeEventListener('wao-quick-note-image', onQuickNoteImage)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('focus', onWindowFocus)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 watch(() => props.open, async open => {
   if (!open) return
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
