@@ -11,6 +11,7 @@ import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.common.UnauthorizedException;
 import cn.wayuwa.wao.domain.MemberEntity;
+import cn.wayuwa.wao.domain.ProjectEntity;
 import cn.wayuwa.wao.domain.ProjectSkillBindingEntity;
 import cn.wayuwa.wao.domain.SkillEntity;
 import cn.wayuwa.wao.domain.SkillVersionEntity;
@@ -58,6 +59,7 @@ public class AiSkillCapabilityService {
     public List<AiSkillCapabilityDto> projectSkills(String projectId) {
         requireProject(projectId);
         return bindings.selectList(new LambdaQueryWrapper<ProjectSkillBindingEntity>()
+                .select(ProjectSkillBindingEntity::getSkillId, ProjectSkillBindingEntity::getSkillVersionId)
                 .eq(ProjectSkillBindingEntity::getProjectId, projectId)
                 .orderByAsc(ProjectSkillBindingEntity::getCreatedAt)).stream()
                 .map(binding -> capability(binding.getSkillId(), binding.getSkillVersionId(), PROJECT_SCOPE)).toList();
@@ -66,6 +68,7 @@ public class AiSkillCapabilityService {
     /** 返回 WAO 应用默认启用的固定审核版本。 */
     public List<AiSkillCapabilityDto> waoApplicationSkills() {
         return applicationBindings.selectList(new LambdaQueryWrapper<WaoApplicationSkillBindingEntity>()
+                .select(WaoApplicationSkillBindingEntity::getSkillId, WaoApplicationSkillBindingEntity::getSkillVersionId)
                 .eq(WaoApplicationSkillBindingEntity::getApplicationId, WAO_APPLICATION)
                 .orderByAsc(WaoApplicationSkillBindingEntity::getCreatedAt)).stream()
                 .map(binding -> capability(binding.getSkillId(), binding.getSkillVersionId(), WAO_APPLICATION_SCOPE)).toList();
@@ -76,6 +79,7 @@ public class AiSkillCapabilityService {
     public List<AiSkillCapabilityDto> saveProjectSkills(String projectId, List<String> rawVersionIds, String memberId) {
         requireProject(projectId);
         var existingBindings = bindings.selectList(new LambdaQueryWrapper<ProjectSkillBindingEntity>()
+                .select(ProjectSkillBindingEntity::getSkillVersionId)
                 .eq(ProjectSkillBindingEntity::getProjectId, projectId));
         var retainedVersionIds = existingBindings.stream().map(ProjectSkillBindingEntity::getSkillVersionId)
                 .collect(java.util.stream.Collectors.toSet());
@@ -110,6 +114,7 @@ public class AiSkillCapabilityService {
     public List<AiSkillCapabilityDto> saveWaoApplicationSkills(List<String> rawVersionIds, String memberId) {
         requireAdmin(memberId);
         var existingBindings = applicationBindings.selectList(new LambdaQueryWrapper<WaoApplicationSkillBindingEntity>()
+                .select(WaoApplicationSkillBindingEntity::getSkillVersionId)
                 .eq(WaoApplicationSkillBindingEntity::getApplicationId, WAO_APPLICATION));
         Set<String> retainedVersionIds = existingBindings.stream()
                 .map(WaoApplicationSkillBindingEntity::getSkillVersionId).collect(java.util.stream.Collectors.toSet());
@@ -193,8 +198,24 @@ public class AiSkillCapabilityService {
         return new AiSkillCapabilityDto(skillId, versionId, version.getDisplayName(), version.getSummary(),
                 version.getVersion(), version.getSha256(), readStrings(version.getCompatiblePlatformsJson()), activationScope);
     }
-    private void requireProject(String id){if(projects.selectById(id)==null)throw new NotFoundException("项目不存在："+id);}
-    private void requireAdmin(String memberId){MemberEntity member=members.selectById(memberId);if(member==null||!Set.of("管理员","超级管理员").contains(member.getRole()))throw new UnauthorizedException("只有管理员可以设置 WAO 默认 Skill");}
+    private void requireProject(String id) {
+        if (id == null || projects.selectOne(new LambdaQueryWrapper<ProjectEntity>()
+                .select(ProjectEntity::getId)
+                .eq(ProjectEntity::getId, id)
+                .last("LIMIT 1")) == null) {
+            throw new NotFoundException("项目不存在：" + id);
+        }
+    }
+
+    private void requireAdmin(String memberId) {
+        MemberEntity member = memberId == null ? null : members.selectOne(new LambdaQueryWrapper<MemberEntity>()
+                .select(MemberEntity::getId, MemberEntity::getRole)
+                .eq(MemberEntity::getId, memberId)
+                .last("LIMIT 1"));
+        if (member == null || !Set.of("管理员", "超级管理员").contains(member.getRole())) {
+            throw new UnauthorizedException("只有管理员可以设置 WAO 默认 Skill");
+        }
+    }
     private List<String> readStrings(String value){try{return value==null?List.of():json.readValue(value,new TypeReference<List<String>>(){});}catch(JsonProcessingException ex){return List.of();}}
     private String allowedStatus(String value){return List.of("loaded","failed","incompatible").contains(value)?value:"failed";}
     private String limit(String value,int max){if(value==null)return null;String v=value.strip();return v.length()<=max?v:v.substring(0,max);}
