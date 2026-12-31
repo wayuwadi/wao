@@ -107,7 +107,24 @@ function measureBottomClearance() {
   }
 }
 
+function isDocumentHidden(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.visibilityState === 'hidden' || document.hidden
+}
+
+function stopRestTimer() {
+  if (restTimer) {
+    clearInterval(restTimer)
+    restTimer = undefined
+  }
+  restTimerMs = 0
+}
+
 function syncRestTimer() {
+  if (isDocumentHidden()) {
+    stopRestTimer()
+    return
+  }
   const targetMs =
     reminder.mode === 'resting-expanded' || reminder.mode === 'resting-collapsed'
       ? 1000
@@ -115,18 +132,14 @@ function syncRestTimer() {
         ? 15_000
         : 0
   if (targetMs === 0) {
-    if (restTimer) {
-      clearInterval(restTimer)
-      restTimer = undefined
-    }
-    restTimerMs = 0
+    stopRestTimer()
     return
   }
   if (restTimerMs !== targetMs || !restTimer) {
     if (restTimer) clearInterval(restTimer)
     restTimerMs = targetMs
     restTimer = setInterval(() => {
-      if (windowBlurred || (typeof document !== 'undefined' && document.hidden)) return
+      if (windowBlurred || isDocumentHidden()) return
       reminder.tickRest(Date.now())
     }, targetMs)
   }
@@ -143,15 +156,39 @@ function onBlur() {
 function onFocus() {
   windowBlurred = false
   measureBottomClearance()
-  if (!document.hidden) {
-    reminder.evaluateTrigger(Date.now())
+  if (!isDocumentHidden()) {
+    const now = Date.now()
+    reminder.tickRest(now)
+    reminder.evaluateTrigger(now)
+    syncRestTimer()
   }
 }
 
 function onVisibilityChange() {
-  if (document.visibilityState === 'visible') {
-    measureBottomClearance()
-    reminder.evaluateTrigger(Date.now())
+  if (isDocumentHidden()) {
+    stopRestTimer()
+    if (measureRafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(measureRafId)
+      measureRafId = null
+    }
+    return
+  }
+  const now = Date.now()
+  measureBottomClearance()
+  reminder.tickRest(now)
+  reminder.evaluateTrigger(now)
+  syncRestTimer()
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+  if (reminder.mode === 'hidden' || reminder.drinking || reminder.meditating) return
+  if (reminder.mode === 'prompt' || reminder.mode === 'rest-complete') {
+    event.preventDefault()
+    reminder.snooze()
+  } else if (reminder.mode === 'resting-expanded') {
+    event.preventDefault()
+    reminder.collapseRest()
   }
 }
 
@@ -224,21 +261,19 @@ onMounted(() => {
   window.addEventListener('blur', onBlur)
   window.addEventListener('focus', onFocus)
   window.addEventListener('resize', onResize)
+  window.addEventListener('keydown', onKeydown)
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('storage', onStorage)
   window.addEventListener('beforeunload', onBeforeUnload)
-  if (!document.hidden) {
+  if (!isDocumentHidden()) {
     reminder.evaluateTrigger(Date.now())
+    syncRestTimer()
   }
 })
 
 onBeforeUnmount(() => {
   mounted = false
-  if (restTimer) {
-    clearInterval(restTimer)
-    restTimer = undefined
-  }
-  restTimerMs = 0
+  stopRestTimer()
   composeResizeObserver?.disconnect()
   composeResizeObserver = undefined
   observedComposeEl = null
@@ -251,6 +286,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', onBlur)
   window.removeEventListener('focus', onFocus)
   window.removeEventListener('resize', onResize)
+  window.removeEventListener('keydown', onKeydown)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('storage', onStorage)
   window.removeEventListener('beforeunload', onBeforeUnload)
@@ -763,12 +799,21 @@ onBeforeUnmount(() => {
 .water-rest-btn--ghost {
   background: transparent;
   border-color: var(--wao-line-control);
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
 }
 
 .water-rest-btn--ghost:hover:not(:disabled) {
   background: var(--wao-bg-hover);
   color: var(--wao-text);
+}
+
+.water-rest-btn:focus-visible,
+.water-rest-close:focus-visible,
+.water-rest-collapse-btn:focus-visible,
+.water-rest-capsule-main:focus-visible,
+.water-rest-capsule-drink:focus-visible {
+  outline: 2px solid var(--wao-water-rest-accent);
+  outline-offset: 2px;
 }
 
 /* 5 分钟闭眼冥想呼吸表盘 */
@@ -796,8 +841,9 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 10px;
   border-radius: 50%;
+  border: 1px solid var(--wao-water-rest-breeze-line);
   background: var(--wao-water-rest-ring-halo);
-  animation: waterRestBreathe 6.4s ease-in-out infinite;
+  opacity: 0.72;
 }
 
 .water-rest-ring {
@@ -889,7 +935,7 @@ onBeforeUnmount(() => {
   height: 8px;
   border-radius: 50%;
   background: var(--wao-water-rest-breeze);
-  animation: waoPulse 3.2s ease-in-out infinite;
+  opacity: 0.85;
 }
 
 .water-rest-capsule-label {
@@ -922,18 +968,6 @@ onBeforeUnmount(() => {
   background: var(--wao-water-rest-primary-hover);
 }
 
-@keyframes waterRestBreathe {
-  0%,
-  100% {
-    transform: scale(0.92);
-    opacity: 0.45;
-  }
-  50% {
-    transform: scale(1.08);
-    opacity: 0.9;
-  }
-}
-
 @media (max-width: 640px) {
   .water-rest-host {
     right: var(--wao-space-2);
@@ -955,9 +989,7 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .water-rest-card,
-  .water-rest-breath-halo,
-  .water-rest-capsule-dot {
+  .water-rest-card {
     animation: none;
   }
   .water-rest-ring-fill,
