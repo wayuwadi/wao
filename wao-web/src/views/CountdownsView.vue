@@ -14,9 +14,48 @@ function clearFilters(){search.value='';category.value='';status.value='active'}
 const items=computed(()=>(store.state?.items||[]).filter(i=>i.kind==='countdown'&&i.status===status.value&&(!category.value||i.category===category.value)&&i.name.toLocaleLowerCase('zh-CN').includes(keyword.value)).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||(Math.abs(summaries.value.get(a.id)?.days??Infinity)-Math.abs(summaries.value.get(b.id)?.days??Infinity))))
 function edit(item?:RoutineItem){if(!store.drafts.countdown)store.edit(item??newRoutine('countdown',store.state!.today));editing.value=true}
 async function action(item:RoutineItem,change:Partial<RoutineItem>){await store.save({...item,...change})}
-watch(()=>store.identity,()=>{editing.value=false;clearFilters();void store.load()},{immediate:true})
-let timer:ReturnType<typeof setInterval>;function refresh(){if(!document.hidden)void store.load()}
-onMounted(()=>{timer=setInterval(refresh,60_000);window.addEventListener('focus',refresh)});onBeforeUnmount(()=>{clearInterval(timer);window.removeEventListener('focus',refresh)})
+let timer: ReturnType<typeof setInterval> | null = null
+let windowBlurred = false
+let lastRefreshAt = 0
+const RESUME_THROTTLE_MS = 2_000
+watch(()=>store.identity,()=>{editing.value=false;clearFilters();lastRefreshAt=Date.now();void store.load()},{immediate:true})
+const isActive = () => (typeof document === 'undefined' || !document.hidden) && !windowBlurred
+function refresh() {
+  if (!isActive()) return
+  lastRefreshAt = Date.now()
+  void store.load()
+}
+function syncOnResume() {
+  if (!isActive()) return
+  if (Date.now() - lastRefreshAt < RESUME_THROTTLE_MS) return
+  refresh()
+}
+function onWindowBlur() { windowBlurred = true }
+function onWindowFocus() { windowBlurred = false; syncOnResume() }
+function onVisibilityChange() { if (!document.hidden) syncOnResume() }
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
+  timer = setInterval(refresh, 60_000)
+})
+onBeforeUnmount(() => {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('blur', onWindowBlur)
+    window.removeEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
+})
 </script>
 <template><div class="routine-page">
  <header><WaoButton variant="primary" :disabled="!store.state" @click="edit()">添加日期</WaoButton></header>

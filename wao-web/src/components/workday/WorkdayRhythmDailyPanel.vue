@@ -20,6 +20,54 @@ const timerTick = ref(0)
 const timerAnchors = new Map<string, { remaining: number; receivedAt: number }>()
 const timerFinishFailed = new Set<string>()
 let timerInterval: ReturnType<typeof setInterval> | null = null
+let windowBlurred = false
+let lastResumeTickAt = 0
+const RESUME_THROTTLE_MS = 200
+
+function isActive() {
+  return (typeof document === 'undefined' || !document.hidden) && !windowBlurred
+}
+
+function advanceTimers() {
+  timerTick.value += 1
+  dashboard.value?.checklist.forEach((item) => {
+    if (
+      item.itemType === 'COUNTDOWN' &&
+      item.timerRunning &&
+      !item.completedAt &&
+      remainingSeconds(item) === 0 &&
+      !timerFinishFailed.has(item.id)
+    ) {
+      void timerAction(item, 'PAUSE', true)
+    }
+  })
+}
+
+function onTimerTick() {
+  if (!isActive()) return
+  advanceTimers()
+}
+
+function syncOnResume() {
+  if (!isActive()) return
+  const now = Date.now()
+  if (now - lastResumeTickAt < RESUME_THROTTLE_MS) return
+  lastResumeTickAt = now
+  advanceTimers()
+}
+
+function onWindowBlur() {
+  windowBlurred = true
+}
+
+function onWindowFocus() {
+  windowBlurred = false
+  syncOnResume()
+}
+
+function onVisibilityChange() {
+  if (!document.hidden) syncOnResume()
+}
 
 function statusText(item: RhythmOccurrence) {
   if (item.status === 'ON_TIME') return '准时完成'
@@ -140,23 +188,27 @@ watch(
 )
 onMounted(() => {
   void load()
-  timerInterval = setInterval(() => {
-    timerTick.value += 1
-    dashboard.value?.checklist.forEach((item) => {
-      if (
-        item.itemType === 'COUNTDOWN' &&
-        item.timerRunning &&
-        !item.completedAt &&
-        remainingSeconds(item) === 0 &&
-        !timerFinishFailed.has(item.id)
-      ) {
-        void timerAction(item, 'PAUSE', true)
-      }
-    })
-  }, 250)
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
+  timerInterval = setInterval(onTimerTick, 250)
 })
 onBeforeUnmount(() => {
-  if (timerInterval) clearInterval(timerInterval)
+  if (timerInterval) {
+    clearInterval(timerInterval)
+    timerInterval = null
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('blur', onWindowBlur)
+    window.removeEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
 })
 </script>
 

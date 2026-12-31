@@ -32,6 +32,41 @@ let lastGeneration = 0
 let unlisten: (() => void) | undefined
 let unlistenMode: (() => void) | undefined
 let clock: ReturnType<typeof setInterval> | undefined
+let windowBlurred = false
+let lastClockSyncAt = 0
+let unmounted = false
+const CLOCK_RESUME_THROTTLE_MS = 1_000
+
+function isClockActive() {
+  return (typeof document === 'undefined' || !document.hidden) && !windowBlurred
+}
+
+function tickClock() {
+  if (!isClockActive()) return
+  lastClockSyncAt = Date.now()
+  now.value = lastClockSyncAt
+}
+
+function syncClockOnResume() {
+  if (!isClockActive()) return
+  const ts = Date.now()
+  if (ts - lastClockSyncAt < CLOCK_RESUME_THROTTLE_MS) return
+  lastClockSyncAt = ts
+  now.value = ts
+}
+
+function onWindowBlur() {
+  windowBlurred = true
+}
+
+function onWindowFocus() {
+  windowBlurred = false
+  syncClockOnResume()
+}
+
+function onVisibilityChange() {
+  if (!document.hidden) syncClockOnResume()
+}
 
 const tipMessage = computed(() =>
   tipKind.value === 'offline' ? 'Orca 当前未运行' : '当前暂无待确认的 Orca 决策',
@@ -209,21 +244,40 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 onMounted(async () => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
   if (props.initialSnapshot) {
     applySnapshot(props.initialSnapshot)
   }
   if (displayMode.value === 'picker') {
     await loadInitial()
   }
+  if (unmounted) return
   if (props.onUpdated) {
     unlisten = await props.onUpdated(applySnapshot)
+  }
+  if (unmounted) {
+    unlisten?.()
+    unlisten = undefined
+    return
   }
   if (props.onModeChanged) {
     unlistenMode = await props.onModeChanged(applyDisplayState)
   }
-  clock = setInterval(() => {
-    now.value = Date.now()
-  }, 30_000)
+  if (unmounted) {
+    unlisten?.()
+    unlisten = undefined
+    unlistenMode?.()
+    unlistenMode = undefined
+    return
+  }
+  lastClockSyncAt = Date.now()
+  clock = setInterval(tickClock, 30_000)
   window.addEventListener('keydown', onKeydown, true)
   window.addEventListener('wao-orca-picker-focus', onPickerFocus)
   window.addEventListener('wao-orca-picker-mode', onWindowMode)
@@ -233,12 +287,25 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   unlisten?.()
+  unlisten = undefined
   unlistenMode?.()
-  if (clock) clearInterval(clock)
+  unlistenMode = undefined
+  if (clock) {
+    clearInterval(clock)
+    clock = undefined
+  }
   window.removeEventListener('keydown', onKeydown, true)
   window.removeEventListener('wao-orca-picker-focus', onPickerFocus)
   window.removeEventListener('wao-orca-picker-mode', onWindowMode)
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('blur', onWindowBlur)
+    window.removeEventListener('focus', onWindowFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
 })
 </script>
 
