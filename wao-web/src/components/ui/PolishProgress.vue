@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 const props = defineProps<{ message?: string; startedAt?: number }>()
 const mountedAt = Date.now()
 const now = ref(mountedAt)
-const timer = setInterval(() => { now.value = Date.now() }, 1000)
-onBeforeUnmount(() => clearInterval(timer))
+const syncNow = () => {
+  if (typeof document === 'undefined' || !document.hidden) now.value = Date.now()
+}
+const timer = setInterval(syncNow, 1000)
+onMounted(() => {
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', syncNow)
+})
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', syncNow)
+})
 const seconds = computed(() => Math.max(0, Math.floor((now.value - (props.startedAt ?? mountedAt)) / 1000)))
 </script>
 
