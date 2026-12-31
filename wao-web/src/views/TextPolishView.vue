@@ -47,9 +47,9 @@ const result = ref<TextPolishRecord | null>(null)
 const records = ref<TextPolishRecord[]>([])
 const copyState = ref<'idle' | 'copied' | 'error'>('idle')
 const initialized = ref(false)
-const restoredDraft = ref(false)
 const methodOpen = ref(false)
 const methodSettings = ref<HTMLDetailsElement | null>(null)
+const originalInput = ref<HTMLTextAreaElement | null>(null)
 async function showMethod() {
   methodOpen.value = true
   await nextTick()
@@ -132,7 +132,6 @@ async function load() {
     savedPrompt.value = workspace.prompt.trim()
     prompt.value = localPrompt ?? savedPrompt.value
     originalText.value = localOriginal ?? ''
-    restoredDraft.value = localPrompt !== null || localOriginal !== null
     records.value = workspace.records
     initialized.value = true
     try {
@@ -257,11 +256,36 @@ async function copyResult() {
     if (current(version)) copyState.value = 'error'
   }
 }
-function reuse(record: TextPolishRecord) {
+async function clearOriginal() {
+  if (running.value) return
+  originalText.value = ''
+  runError.value = ''
+  await nextTick()
+  originalInput.value?.focus()
+}
+async function refillFromResult() {
+  if (!result.value || running.value) return
+  originalText.value = result.value.polishedText
+  runError.value = ''
+  copyState.value = 'idle'
+  await nextTick()
+  originalInput.value?.focus()
+}
+function onOriginalKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (!canRun.value) return
+    event.preventDefault()
+    void run()
+  }
+}
+async function reuse(record: TextPolishRecord) {
   originalText.value = record.originalText
   result.value = record
   runError.value = ''
+  copyState.value = 'idle'
   window.scrollTo({ top: 0, behavior: 'smooth' })
+  await nextTick()
+  originalInput.value?.focus()
 }
 function formatTime(value: string) {
   return new Intl.DateTimeFormat('zh-CN', {
@@ -309,7 +333,6 @@ watch(
     pendingJob.value = null
     runProgress.value = ''
     copyState.value = 'idle'
-    restoredDraft.value = false
     methodOpen.value = false
     draftErrors.value = { prompt: false, original: false }
     void load()
@@ -328,14 +351,11 @@ onBeforeUnmount(() => {
     :class="settingsOnly ? 'embedded-settings' : 'wao-page-frame'"
   >
     <header v-if="!settingsOnly" class="page-header">
-      <div>
-        <span class="eyebrow">WRITING TOOL</span>
-        <h1><i class="ri-magic-line"></i> 润色</h1>
-        <p>把口语化长文整理成清晰、自然、可直接发送的表达，并保留每次前后对照。</p>
-      </div>
-      <div class="privacy-note">
-        <i class="ri-user-shared-line"></i> 提示词、历史与本机草稿按当前账号隔离
-      </div>
+      <h1><i class="ri-magic-line"></i> 润色</h1>
+      <button type="button" class="header-action" @click="showMethod">
+        <i class="ri-sliders-horizontal"></i>
+        <span>{{ promptDirty ? '润色方法（未保存）' : '润色方法' }}</span>
+      </button>
     </header>
 
     <section v-if="loading" class="state-card" aria-busy="true"></section>
@@ -351,36 +371,38 @@ onBeforeUnmount(() => {
         <span>本机草稿保存不可用，请保持页面打开或复制原文备份。</span>
         <button @click="persistDrafts">重试保存草稿</button>
       </div>
-      <p v-else-if="restoredDraft" class="draft-notice" role="status">
-        已恢复当前账号的本机草稿；原文不会跨设备同步。
-      </p>
-      <p v-if="!settingsOnly" class="start-hint">
-        粘贴原文后即可开始，将沿用你已保存的润色方法。需要调整表达风格时，可展开下方“润色方法”。
-      </p>
-      <p v-else class="start-hint">
-        保存本人润色方法，下一次工作台润色生效。不会运行任务或修改原文草稿。
-      </p>
       <section v-if="!settingsOnly" class="workbench-grid">
         <article class="editor-card">
           <div class="section-title compact">
-            <div>
-              <span>润色前</span>
-              <h2>粘贴或输入原文</h2>
+            <h2 class="pane-title">润色前</h2>
+            <div class="pane-actions">
+              <small class="char-count">{{ originalText.length }} / 12000</small>
+              <button
+                v-if="originalText.length > 0 && !running"
+                type="button"
+                class="pane-action-button clear-button"
+                @click="clearOriginal"
+              >
+                <i class="ri-delete-bin-line"></i> 清空
+              </button>
             </div>
-            <small>{{ originalText.length }} / 12000</small>
           </div>
           <textarea
+            ref="originalInput"
             v-model="originalText"
             maxlength="12000"
             aria-label="待润色原文"
-            placeholder="例如：这件事情吧现在大概就是……"
+            placeholder="粘贴或输入待润色原文（⌘/Ctrl + Enter 开始润色）"
+            @keydown="onOriginalKeydown"
           ></textarea>
           <div v-if="runError" class="inline-error">
             <i class="ri-error-warning-line"></i><span>{{ runError }}</span>
             <button :disabled="running" @click="run">重试</button>
           </div>
-          <button class="run-button" :disabled="!canRun" @click="run">
-            <i :class="running ? 'ri-loader-4-line spin' : 'ri-sparkling-2-line'"></i>{{ runLabel }}
+          <button type="button" class="run-button" :disabled="!canRun" @click="run">
+            <i :class="running ? 'ri-loader-4-line spin' : 'ri-sparkling-2-line'"></i>
+            <span>{{ runLabel }}</span>
+            <kbd v-if="!running" class="run-shortcut">⌘/Ctrl + Enter</kbd>
           </button>
           <p v-if="promptDirty" class="method-notice">
             润色方法有未保存修改；开始时会先保存，并用于后续润色。<button
@@ -394,17 +416,23 @@ onBeforeUnmount(() => {
 
         <article class="result-card">
           <div class="section-title compact">
-            <div>
-              <span>润色后</span>
-              <h2>可直接使用的结果</h2>
+            <h2 class="pane-title">润色后</h2>
+            <div v-if="result && !running" class="pane-actions">
+              <button
+                type="button"
+                class="pane-action-button refill-button"
+                @click="refillFromResult"
+              >
+                <i class="ri-arrow-left-up-line"></i> 填入原文继续改
+              </button>
+              <button type="button" class="pane-action-button copy-button" @click="copyResult">
+                <i :class="copyState === 'copied' ? 'ri-check-line' : 'ri-file-copy-line'"></i>
+                {{ copyState === 'copied' ? '已复制' : copyState === 'error' ? '复制失败' : '复制' }}
+              </button>
             </div>
-            <button v-if="result && !running" class="copy-button" @click="copyResult">
-              <i :class="copyState === 'copied' ? 'ri-check-line' : 'ri-file-copy-line'"></i>
-              {{ copyState === 'copied' ? '已复制' : copyState === 'error' ? '复制失败' : '复制' }}
-            </button>
           </div>
           <div v-if="running && preview">
-            <small>正在生成，完成后可复制</small>
+            <small class="stream-hint">正在生成，完成后可复制</small>
             <pre class="result-text">{{ preview }} ▍</pre>
           </div>
           <div v-else-if="running" class="result-empty active">
@@ -426,13 +454,10 @@ onBeforeUnmount(() => {
         @toggle="methodOpen = ($event.target as HTMLDetailsElement).open"
       >
         <summary>
-          润色方法（可选调整）<span>{{ promptDirty ? '有未保存修改' : '沿用已保存的方法' }}</span>
+          润色方法<span>{{ promptDirty ? '有未保存修改' : '沿用已保存的方法' }}</span>
         </summary>
-        <div class="section-title">
-          <div>
-            <span>润色方法</span>
-            <h2>希望怎样表达</h2>
-          </div>
+        <div class="section-title compact">
+          <h2 class="pane-title">润色方法</h2>
           <div class="save-status" :class="promptState">
             <template v-if="promptState === 'saving'"
               ><i class="ri-loader-4-line spin"></i> 保存中</template
@@ -444,18 +469,16 @@ onBeforeUnmount(() => {
             <template v-else><i class="ri-cloud-line"></i> 已同步</template>
           </div>
         </div>
-        <p class="method-help">
-          可以说明用途和语气，例如“用于工作沟通，先给结论，表达简洁”或“保留我的口语风格”。这里的提示词会保存为你后续润色使用的方法，不必每次填写。
-        </p>
         <textarea
           v-model="prompt"
           maxlength="4000"
           aria-label="润色提示词"
-          placeholder="写下希望机器人遵循的润色方法"
+          placeholder="写下偏好的语气、结构或风格，如“先给结论，表达简洁”"
         ></textarea>
         <div class="prompt-actions">
           <span>{{ prompt.length }} / 4000</span>
           <button
+            type="button"
             class="secondary-button"
             :disabled="!promptDirty || promptSaving || running"
             @click="savePrompt"
@@ -470,11 +493,8 @@ onBeforeUnmount(() => {
       </details>
 
       <section v-if="!settingsOnly" class="history-card">
-        <div class="section-title">
-          <div>
-            <span>历史记录</span>
-            <h2>每一次润色都有前后对照</h2>
-          </div>
+        <div class="section-title compact">
+          <h2 class="pane-title">历史记录</h2>
           <small>最近 {{ records.length }} 条</small>
         </div>
         <div v-if="records.length === 0" class="history-empty">
@@ -536,33 +556,30 @@ onBeforeUnmount(() => {
 </style>
 
 <style scoped>
-.start-hint,
-.method-help,
 .method-notice {
   font-size: var(--wao-font-help);
   color: var(--wao-text-3);
-  line-height: 1.7;
+  line-height: 1.65;
+  margin: 10px 0 0;
 }
-.start-hint {
-  margin: 0 0 16px;
+.method-settings {
+  margin-top: 14px;
 }
 .method-settings > summary {
   cursor: pointer;
   font-size: var(--wao-font-body);
   font-weight: 600;
-  line-height: 1.7;
+  line-height: 1.6;
+  color: var(--wao-text);
 }
 .method-settings > summary span {
-  margin-left: 12px;
+  margin-left: 10px;
   font-size: var(--wao-font-help);
   font-weight: 400;
   color: var(--wao-text-3);
 }
 .method-settings[open] > summary {
-  margin-bottom: 20px;
-}
-.method-help {
-  margin: 0 0 14px;
+  margin-bottom: 14px;
 }
 .method-notice button {
   border: 0;
@@ -573,55 +590,56 @@ onBeforeUnmount(() => {
   font: inherit;
 }
 .method-settings > summary:focus-visible,
-.method-notice button:focus-visible {
+.method-notice button:focus-visible,
+.header-action:focus-visible,
+.pane-action-button:focus-visible,
+.secondary-button:focus-visible,
+.reuse-button:focus-visible,
+.run-button:focus-visible {
   outline: 2px solid var(--wao-primary-text);
-  outline-offset: 3px;
-}
-.draft-notice {
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-help);
-  margin: 0 0 14px;
+  outline-offset: 2px;
 }
 .polish-page {
   max-width: none;
   margin: 0 auto;
-  padding: 28px 30px 80px;
+  padding: 22px 28px 64px;
   color: var(--wao-text);
 }
 .page-header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 20px;
-}
-.eyebrow,
-.section-title span {
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-body);
-  font-weight: 800;
-  letter-spacing: 1.2px;
+  gap: 16px;
+  margin-bottom: 16px;
 }
 h1 {
-  margin: 5px 0 6px;
-  font-size: 25px;
+  margin: 0;
+  font-size: var(--wao-font-title);
+  line-height: 1.3;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 h1 i {
   color: var(--wao-primary-text);
 }
-.page-header p {
-  margin: 0;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-.privacy-note {
-  padding: 8px 11px;
+.header-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
   border: 1px solid var(--wao-line);
-  border-radius: 9px;
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
-  color: var(--wao-text-weak);
-  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  font-weight: 500;
+  cursor: pointer;
   white-space: nowrap;
+}
+.header-action:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .prompt-card,
 .editor-card,
@@ -629,29 +647,50 @@ h1 i {
 .history-card,
 .state-card {
   border: 1px solid var(--wao-line);
-  border-radius: 15px;
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
-  box-shadow: 0 8px 26px rgba(26, 36, 68, 0.04);
+  box-shadow: none;
 }
 .prompt-card,
 .editor-card,
 .result-card,
 .history-card {
-  padding: 18px;
+  padding: 16px 18px;
+}
+.editor-card,
+.result-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 .section-title {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
+  min-height: 30px;
 }
-.section-title h2 {
-  margin: 3px 0 0;
-  font-size: var(--wao-font-body);
+.pane-title {
+  margin: 0;
+  font-size: var(--wao-font-section);
+  font-weight: 600;
+  color: var(--wao-text);
+  line-height: 1.35;
+  white-space: nowrap;
 }
-.section-title small {
+.pane-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.section-title small,
+.char-count,
+.stream-hint {
   color: var(--wao-text-3);
   font-size: var(--wao-font-help);
+  font-variant-numeric: tabular-nums;
 }
 .save-status {
   color: var(--wao-text-3);
@@ -669,64 +708,94 @@ h1 i {
   width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--wao-line);
-  border-radius: 11px;
+  border-radius: var(--wao-radius-nav);
   outline: 0;
   resize: vertical;
   background: var(--wao-bg-sub);
   color: var(--wao-text);
-  font: 11.5px/1.65 inherit;
+  font-family: inherit;
+  font-size: var(--wao-font-body);
+  line-height: 1.7;
 }
 .prompt-card textarea {
-  min-height: 145px;
-  margin-top: 14px;
-  padding: 13px;
+  min-height: 140px;
+  margin-top: 12px;
+  padding: 13px 14px;
 }
 .editor-card textarea {
-  min-height: 310px;
-  margin-top: 13px;
-  padding: 15px;
+  flex: 1;
+  min-height: 320px;
+  margin-top: 12px;
+  padding: 14px 15px;
 }
 textarea:focus {
   border-color: color-mix(in srgb, var(--wao-primary) 55%, var(--wao-line));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wao-primary) 8%, transparent);
+  box-shadow: none;
 }
 .prompt-actions {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-top: 9px;
+  margin-top: 10px;
 }
 .prompt-actions > span {
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
 }
 button {
   font: inherit;
 }
 .secondary-button,
-.copy-button,
+.pane-action-button,
 .reuse-button,
 .state-card button {
   border: 1px solid var(--wao-line);
-  border-radius: 8px;
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
   cursor: pointer;
 }
+.secondary-button:hover:not(:disabled),
+.pane-action-button:hover:not(:disabled),
+.reuse-button:hover:not(:disabled),
+.state-card button:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
 .secondary-button {
   min-width: 102px;
-  padding: 7px 11px;
+  padding: 7px 12px;
   font-size: var(--wao-font-body);
 }
 .secondary-button:disabled {
   opacity: 0.4;
   cursor: default;
 }
+.pane-action-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: var(--wao-font-help);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.clear-button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--wao-text-3);
+  padding: 4px 8px;
+}
+.clear-button:hover:not(:disabled) {
+  border-color: var(--wao-line);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
 .workbench-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 14px;
-  margin-top: 14px;
 }
 .compact {
   align-items: center;
@@ -736,50 +805,58 @@ button {
   min-height: 42px;
   margin-top: 12px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--wao-radius-nav);
   background: var(--wao-primary);
-  color: white;
+  color: var(--wao-on-primary);
   cursor: pointer;
-  font-weight: 750;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
-.run-button i {
-  margin-right: 7px;
+.run-button:hover:not(:disabled) {
+  background: var(--wao-primary-hover);
 }
 .run-button:disabled {
   opacity: 0.45;
   cursor: default;
 }
-.copy-button {
-  padding: 6px 9px;
-  font-size: var(--wao-font-body);
-}
-.copy-button i {
-  margin-right: 4px;
+.run-shortcut {
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  opacity: 0.82;
 }
 .result-text {
-  min-height: 310px;
+  flex: 1;
+  min-height: 320px;
   max-height: 520px;
   box-sizing: border-box;
-  margin: 13px 0 0;
-  padding: 15px;
+  margin: 12px 0 0;
+  padding: 14px 15px;
   overflow: auto;
-  border-radius: 11px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-nav);
   background: var(--wao-bg-sub);
-  color: var(--wao-text-2);
-  font: 11.5px/1.72 inherit;
+  color: var(--wao-text);
+  font-family: inherit;
+  font-size: var(--wao-font-body);
+  line-height: 1.72;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .result-empty {
-  min-height: 310px;
-  margin-top: 13px;
+  flex: 1;
+  min-height: 320px;
+  margin-top: 12px;
   border: 1px dashed var(--wao-line);
-  border-radius: 11px;
+  border-radius: var(--wao-radius-nav);
   display: grid;
   place-items: center;
   align-content: center;
   gap: 7px;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   text-align: center;
 }
 .result-empty i {
@@ -956,14 +1033,7 @@ button {
 }
 @container app-main (max-width: 760px) {
   .polish-page {
-    padding: 20px 14px 70px;
-  }
-  .page-header {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-  .privacy-note {
-    white-space: normal;
+    padding: 18px 14px 64px;
   }
   .workbench-grid,
   .history-compare {
