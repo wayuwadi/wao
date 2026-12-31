@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import CompanionAvatar from '@/components/companions/CompanionAvatar.vue'
+import WaoButton from '@/components/ui/WaoButton.vue'
 import { selectCompanion } from '@/utils/companionIdentity'
 import { companionMember } from '@/composables/quietCompanions'
 import type { ReleaseHighlight } from '@/types/featureExplorer'
@@ -57,9 +58,10 @@ onBeforeUnmount(() => {
         aria-modal="true"
         aria-labelledby="release-guide-title"
       >
-        <header>
-          <CompanionAvatar :identity="identity" :size="40" /><span>看看怎么用</span
-          ><button
+        <header class="guide-header">
+          <CompanionAvatar :identity="identity" :size="36" />
+          <span class="guide-header-label">更新指引</span>
+          <button
             type="button"
             class="guide-close"
             aria-label="关闭功能演示"
@@ -70,16 +72,18 @@ onBeforeUnmount(() => {
         </header>
         <div class="guide-body">
           <div class="guide-copy">
-            <span>{{ item.eyebrow }}</span>
+            <span class="guide-eyebrow">{{ item.eyebrow }}</span>
             <h2 id="release-guide-title">{{ item.title }}</h2>
-            <p>{{ item.summary }}</p>
-            <ol v-if="item.steps?.length">
+            <p v-if="item.summary" class="guide-summary">{{ item.summary }}</p>
+            <ol v-if="item.steps?.length" class="guide-steps">
               <li v-for="step in item.steps" :key="step">{{ step }}</li>
             </ol>
           </div>
           <ReleaseFeatureDemo v-if="item.demo" :demo="item.demo" :edition-id="editionId" />
         </div>
-        <footer><button type="button" @click="emit('close')">返回更新卡片</button></footer>
+        <footer class="guide-footer">
+          <WaoButton variant="primary" @click="emit('close')">返回更新卡片</WaoButton>
+        </footer>
       </section>
     </div></Teleport
   >
@@ -88,114 +92,127 @@ onBeforeUnmount(() => {
 .guide-mask {
   position: fixed;
   inset: 0;
-  z-index: 1300;
-  padding: 24px;
+  z-index: var(--wao-z-modal, 3000);
+  padding: var(--wao-space-3);
   display: grid;
   place-items: center;
-  background: #11151b99;
-  backdrop-filter: blur(12px);
+  background: var(--wao-mask-bg);
 }
 .guide-window {
   display: flex;
   flex-direction: column;
   width: min(920px, 100%);
   max-height: calc(100dvh - 48px);
-  border: 1px solid #ffffff20;
-  border-radius: 26px;
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-modal);
   overflow: hidden;
-  background:
-    radial-gradient(ellipse at top left, #27243c, transparent 70%),
-    radial-gradient(ellipse at bottom right, #193429, transparent 70%), #101411;
-  color: #fff;
-  box-shadow: 0 30px 90px #0005;
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-dialog);
 }
-header {
+.guide-header {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 18px 22px;
-  border-bottom: 1px solid #ffffff14;
-  font-size: 13px;
+  gap: var(--wao-space-1);
+  padding: var(--wao-space-2) var(--wao-space-3);
+  border-bottom: 1px solid var(--wao-divider);
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
   flex: none;
 }
-button {
-  border: 1px solid #ffffff20;
-  background: #ffffff0e;
-  color: #fff;
-  border-radius: 10px;
-  padding: 10px 14px;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
+.guide-header-label {
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
 }
 .guide-close {
   margin-left: auto;
-  padding: 8px;
-  width: 36px;
-  height: 36px;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-section);
+  cursor: pointer;
+}
+.guide-close:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.guide-close:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
 }
 .guide-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-  gap: 30px;
+  gap: var(--wao-space-4);
   align-items: center;
-  padding: 36px;
+  padding: var(--wao-space-4);
   overflow: auto;
   min-height: 0;
 }
-.guide-copy > span {
-  color: #a3e3c6;
-  font-size: 12px;
+.guide-copy {
+  min-width: 0;
 }
-h2 {
-  font-size: 28px;
-  line-height: 1.4;
-  margin: 14px 0;
+.guide-eyebrow {
+  display: inline-block;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+}
+.guide-copy h2 {
+  font-size: var(--wao-font-title);
+  font-weight: var(--wao-weight-heading);
+  line-height: var(--wao-line-heading);
+  margin: var(--wao-space-1) 0 var(--wao-space-2);
+  color: var(--wao-text);
   overflow-wrap: anywhere;
 }
-p,
-li {
-  color: #c1c7c3;
-  font-size: 13px;
-  line-height: 1.85;
+.guide-summary,
+.guide-steps li {
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-body);
+  line-height: var(--wao-line-body);
 }
-ol {
-  padding-left: 20px;
+.guide-summary {
+  margin: 0 0 var(--wao-space-2);
 }
-footer {
+.guide-steps {
+  margin: 0;
+  padding-left: var(--wao-space-3);
+  display: grid;
+  gap: var(--wao-space-1);
+}
+.guide-footer {
   display: flex;
   justify-content: flex-end;
-  padding: 16px 22px;
-  border-top: 1px solid #ffffff14;
+  gap: var(--wao-space-1);
+  padding: var(--wao-space-2) var(--wao-space-3);
+  border-top: 1px solid var(--wao-divider);
   flex: none;
-}
-button:focus-visible {
-  outline: 2px solid #b4a3ff;
-  outline-offset: 3px;
 }
 @media (max-width: 600px) {
   .guide-mask {
-    padding: 12px;
+    padding: var(--wao-space-1);
   }
   .guide-window {
     max-height: calc(100dvh - 24px);
-    border-radius: 18px;
+    border-radius: var(--wao-radius-card);
   }
   .guide-body {
     grid-template-columns: 1fr;
-    padding: 20px;
-    gap: 20px;
-  }
-  h2 {
-    font-size: 21px;
+    padding: var(--wao-space-2);
+    gap: var(--wao-space-2);
   }
 }
 @media (pointer: coarse) {
-  button {
-    min-height: 44px;
-  }
   .guide-close {
     min-width: 44px;
+    min-height: 44px;
   }
 }
 </style>

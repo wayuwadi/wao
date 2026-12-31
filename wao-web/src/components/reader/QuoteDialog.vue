@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { useDataStore } from '@/stores/data'
@@ -30,6 +30,9 @@ const folders = computed(() =>
 const folder = ref(folders.value[0])
 const busy = ref(false),
   error = ref('')
+const canSubmit = computed(
+  () => !!owner && !!title.value.trim() && (target.value !== '知识库' || !!folder.value),
+)
 const noteId =
   'd' +
   Array.from(crypto.getRandomValues(new Uint8Array(14)), (byte) =>
@@ -40,6 +43,15 @@ watch(
   () => session.readOwner,
   () => emit('close'),
 )
+function onKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (busy.value || !canSubmit.value) return
+    event.preventDefault()
+    void submit()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 async function submit() {
   if (busy.value || !owner || owner !== session.readOwner) return
   busy.value = true
@@ -114,8 +126,8 @@ async function submit() {
     @close="emit('close')"
   >
     <fieldset class="quote-fields" :disabled="busy || !!taskId">
-      <div>{{ name }} · L{{ range.start }}–{{ range.end }}</div>
-      <pre>{{ range.text }}</pre>
+      <div class="quote-meta">{{ name }} · L{{ range.start }}–{{ range.end }}</div>
+      <pre class="quote-excerpt">{{ range.text }}</pre>
       <label
         >保存到<select v-model="target">
           <option v-for="item in targets" :key="item">{{ item }}</option>
@@ -126,23 +138,23 @@ async function submit() {
           <option v-for="f in folders" :key="f.kbId + f.id" :value="f">{{ f.label }}</option>
         </select></label
       >
-      <span v-if="target === '知识库' && !folders.length">请先在知识库创建目录。</span>
+      <span v-if="target === '知识库' && !folders.length" class="quote-hint">请先在知识库创建目录。</span>
       <label>标题<input v-model="title" maxlength="100" /></label>
       <label>补充说明<textarea v-model="comment" rows="2" placeholder="写下想法或下一步…" /></label>
-      <small v-if="source?.local">所选内容和文件名将保存到目标位置。原文件路径只保留在本机。</small>
-      <small v-if="target === '知识库'">该知识库的读者将能看到引用内容。</small>
-      <span v-if="!owner">请先登录工作区。</span>
+      <span v-if="!owner" class="quote-hint">请先登录工作区。</span>
       <span v-if="error" role="alert">{{ error }}</span>
     </fieldset>
     <template #footer>
-      <WaoButton :disabled="busy" @click="emit('close')">取消</WaoButton>
-      <WaoButton
-        variant="primary"
-        :loading="busy"
-        :disabled="!owner || !title.trim() || (target === '知识库' && !folder)"
-        @click="submit"
-        >{{ taskId ? '重试' : '保存到' + target }}</WaoButton
-      >
+      <div class="quote-actions">
+        <WaoButton :disabled="busy" @click="emit('close')">取消</WaoButton>
+        <WaoButton
+          variant="primary"
+          :loading="busy"
+          :disabled="!canSubmit"
+          @click="submit"
+          >{{ taskId ? '重试' : '保存到' + target }}</WaoButton
+        >
+      </div>
     </template>
   </SettingsDialogShell>
 </template>
@@ -150,17 +162,25 @@ async function submit() {
 .quote-fields {
   margin: 0;
   border: 0;
-  padding: var(--wao-space-2);
+  padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-3);
   overflow: auto;
   display: grid;
-  gap: var(--wao-space-1);
+  gap: var(--wao-space-2);
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
   overflow-wrap: anywhere;
 }
+.quote-meta {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
+  font-family: var(--wao-font-mono);
+}
 .quote-fields label {
   display: grid;
   gap: var(--wao-space-1);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
 }
 .quote-fields :is(input, textarea, select, pre) {
   color: var(--wao-text);
@@ -169,16 +189,37 @@ async function submit() {
   width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--wao-line-control);
-  padding: var(--wao-space-1);
+  padding: var(--wao-space-1) var(--wao-space-2);
   border-radius: var(--wao-radius-control);
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-body);
 }
-.quote-fields pre {
+.quote-fields :is(input, textarea, select):focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+.quote-excerpt {
   max-height: 8em;
   margin: 0;
   overflow: auto;
   user-select: text;
+  border-left: 3px solid var(--wao-primary);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-help);
+  line-height: var(--wao-line-body);
+}
+.quote-hint {
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
 }
 .quote-fields [role='alert'] {
   color: var(--wao-danger-strong);
+  font-size: var(--wao-font-help);
+}
+.quote-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--wao-space-1);
 }
 </style>

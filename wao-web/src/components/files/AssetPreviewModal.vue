@@ -57,6 +57,23 @@ const mediaUrl = computed(() => {
   } catch { /* Invalid addresses are shown as a recoverable preview error. */ }
   return ''
 })
+const kindLabel = computed(() => {
+  switch (props.asset.kind) {
+    case 'markdown': return 'Markdown'
+    case 'image': return '图片'
+    case 'html': return '网页'
+    case 'video': return '视频'
+    default: return '文本'
+  }
+})
+const metaSummary = computed(() => {
+  const parts = [kindLabel.value]
+  if (props.asset.mediaType) parts.push(props.asset.mediaType)
+  if (props.asset.originalName && props.asset.originalName !== props.asset.name) {
+    parts.push(props.asset.originalName)
+  }
+  return parts.join(' · ')
+})
 const downloadHref = computed(() => {
   if (props.asset.downloadUrl) return props.asset.downloadUrl
   if (props.asset.id) return `/api/files/${encodeURIComponent(props.asset.id)}/download`
@@ -193,12 +210,15 @@ onBeforeUnmount(() => {
     @close="close"
   >
     <div class="preview-content" :aria-busy="loading">
+      <div class="preview-meta">
+        <span class="preview-meta-text">{{ metaSummary }}</span>
+      </div>
       <details v-if="asset.name.length > 32" :key="asset.name" class="preview-full-name">
         <summary tabindex="0">完整名称</summary>
         <p>{{ asset.name }}</p>
       </details>
       <div v-if="loading" class="preview-state" role="status">
-        <i class="ri-loader-4-line spin" aria-hidden="true"></i>
+        <i class="ri-loader-4-line" aria-hidden="true"></i>
         {{ asset.kind === 'image' ? '正在加载图片…' : asset.kind === 'html' ? '正在打开网页…' : '正在读取文件…' }}
       </div>
       <div v-if="error" class="preview-state error" role="alert">
@@ -266,48 +286,70 @@ onBeforeUnmount(() => {
     <template v-if="asset.kind === 'image' && mediaUrl && !loading && !error" #footer>
       <div class="image-actions">
         <span v-if="copyStatus" role="status">{{ copyStatus }}</span>
-        <WaoButton :loading="copying" @click="copyImage"><i v-if="!copying" class="ri-file-copy-line" aria-hidden="true" />复制图片</WaoButton>
+        <a v-if="downloadHref" class="video-download-link" :href="downloadHref" :download="asset.originalName || asset.name">
+          <i class="ri-download-2-line" aria-hidden="true" />下载原文件
+        </a>
+        <WaoButton variant="primary" :loading="copying" @click="copyImage"><i v-if="!copying" class="ri-file-copy-line" aria-hidden="true" />复制图片</WaoButton>
       </div>
     </template>
     <template v-else-if="asset.kind === 'video' && downloadHref" #footer>
-      <a class="video-download-link" :href="downloadHref" :download="asset.originalName || asset.name">
-        <i class="ri-download-2-line" aria-hidden="true" />下载原文件
-      </a>
+      <div class="image-actions">
+        <a class="video-download-link" :href="downloadHref" :download="asset.originalName || asset.name">
+          <i class="ri-download-2-line" aria-hidden="true" />下载原文件
+        </a>
+      </div>
     </template>
   </SettingsDialogShell>
 </template>
 
 <style scoped>
-.preview-full-name { flex-shrink: 0; padding: 0 var(--wao-space-2); overflow-wrap: anywhere; }
-.preview-full-name summary { min-height: 44px; align-content: center; cursor: pointer; color: var(--wao-text-3); }
+.preview-meta {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  padding: var(--wao-space-1) var(--wao-space-3);
+  border-bottom: 1px solid var(--wao-divider);
+  background: var(--wao-bg-sub);
+}
+.preview-meta-text {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.preview-full-name { flex-shrink: 0; padding: 0 var(--wao-space-3); overflow-wrap: anywhere; }
+.preview-full-name summary { min-height: 40px; align-content: center; cursor: pointer; color: var(--wao-text-2); font-size: var(--wao-font-help); }
 .preview-full-name summary:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
-.preview-full-name p { margin: 0 0 var(--wao-space-2); user-select: text; }
+.preview-full-name p { margin: 0 0 var(--wao-space-2); user-select: text; color: var(--wao-text); font-size: var(--wao-font-help); }
 .preview-content {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: auto;
+  background: var(--wao-bg-card);
 }
 .preview-state {
   flex: 1;
-  padding: var(--wao-space-3);
+  padding: var(--wao-space-4);
   display: grid;
   place-content: center;
   justify-items: center;
   gap: var(--wao-space-1);
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   overflow-wrap: anywhere;
   text-align: center;
 }
 .preview-state.error { color: var(--wao-danger-strong); }
 .image-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--wao-space-1); }
-.image-actions span { font-size: var(--wao-font-help); color: var(--wao-text-3); overflow-wrap: anywhere; }
+.image-actions span { font-size: var(--wao-font-help); color: var(--wao-text-2); overflow-wrap: anywhere; margin-right: auto; }
 .image-preview {
   position: relative;
   flex: 1;
   min-height: 0;
-  padding: var(--wao-space-2) var(--wao-space-2) 72px;
+  padding: var(--wao-space-3) var(--wao-space-3) 72px;
   display: grid;
   place-items: center;
   background: var(--wao-bg-sub);
@@ -318,12 +360,24 @@ onBeforeUnmount(() => {
 .video-download-link {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: var(--wao-space-1);
-  color: var(--wao-primary-text);
+  min-height: var(--wao-control-height);
+  padding: 0 var(--wao-space-2);
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
   text-decoration: none;
   font-size: var(--wao-font-body);
 }
-.spin { animation: spin 0.8s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.video-download-link:hover,
+.video-download-link:focus-visible {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.video-download-link:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
 </style>

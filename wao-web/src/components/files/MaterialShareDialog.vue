@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { createShare } from '@/api/materials'
 import type { Material } from '@/utils/materials'
 import { copyText } from '@/utils/clipboard'
@@ -18,7 +18,8 @@ const title = ref(entries.length === 1 ? entries[0]!.name.slice(0, 120) : ''),
   follow = ref(false)
 const url = ref(''),
   busy = ref(false),
-  error = ref('')
+  error = ref(''),
+  copied = ref(false)
 const valid = computed(
   () =>
     title.value.trim() &&
@@ -29,8 +30,36 @@ const valid = computed(
     entries.length <= 30,
 )
 let disposed = false
+let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null
+function clearCopyTimer() {
+  if (copyFeedbackTimer !== null) {
+    clearTimeout(copyFeedbackTimer)
+    copyFeedbackTimer = null
+  }
+}
+async function copyShareUrl() {
+  if (!url.value) return
+  await copyText(url.value, '已复制资料包链接')
+  if (disposed) return
+  copied.value = true
+  clearCopyTimer()
+  copyFeedbackTimer = setTimeout(() => {
+    copied.value = false
+    copyFeedbackTimer = null
+  }, 2000)
+}
+function onKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !url.value) {
+    if (!valid.value || busy.value) return
+    event.preventDefault()
+    void submit()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKeydown))
 onBeforeUnmount(() => {
   disposed = true
+  clearCopyTimer()
+  window.removeEventListener('keydown', onKeydown)
 })
 async function submit() {
   if (!valid.value || busy.value || url.value) return
@@ -63,24 +92,25 @@ async function submit() {
   >
     <form class="bundle" @submit.prevent="submit">
       <template v-if="url">
-        <strong>{{ title }} · {{ entries.length }} 项</strong>
-        <p>
-          {{ follow ? '跟随原件更新' : '固定本次版本' }} · {{ days }} 天有效。持链接的人均可访问。
-        </p>
-        <input
-          aria-label="分享链接"
-          :value="url"
-          readonly
-          @focus="($event.target as HTMLInputElement).select()"
-        />
-        <WaoButton variant="primary" @click="copyText(url, '已复制资料包链接')">复制链接</WaoButton>
-        <div class="line">
-          <a :href="url" target="_blank" rel="noopener noreferrer">查看接收页 ↗</a
-          ><WaoButton @click="emit('manage')">分享管理</WaoButton>
+        <div class="share-summary">
+          <strong>{{ title }} · {{ entries.length }} 项</strong>
+          <small>{{ follow ? '跟随原件更新' : '固定本次版本' }} · {{ days }} 天有效</small>
+        </div>
+        <div class="share-link-row">
+          <input
+            aria-label="分享链接"
+            :value="url"
+            readonly
+            @focus="($event.target as HTMLInputElement).select()"
+          />
+          <WaoButton variant="primary" @click="copyShareUrl">
+            <i :class="copied ? 'ri-check-line' : 'ri-file-copy-line'" aria-hidden="true" />
+            {{ copied ? '已复制' : '复制链接' }}
+          </WaoButton>
         </div>
       </template>
       <template v-else>
-        <strong>将分享 {{ entries.length }} 项个人资料</strong>
+        <strong>{{ entries.length }} 项个人资料</strong>
         <div v-if="entries.length" class="entries">
           <div v-for="r in entries" :key="r.key" class="line">
             <MaterialIcon :item="r" /><span>{{ r.name }}</span
@@ -89,9 +119,9 @@ async function submit() {
         </div>
         <details v-if="excluded.length" open>
           <summary>已排除 {{ excluded.length }} 项 · 仅个人资料可加入</summary>
-          <p>{{ excluded.map((r) => r.name).join('、') }} 沿用来源权限。</p>
+          <p>{{ excluded.map((r) => r.name).join('、') }}</p>
         </details>
-        <p v-if="entries.length > 30">每个资料包最多 30 项，请减少选择。</p>
+        <p v-if="entries.length > 30" class="share-error" role="alert">每个资料包最多 30 项，请减少选择。</p>
         <template v-if="entries.length && entries.length <= 30">
           <WaoField label="对外标题" v-slot="{ id }"
             ><input
@@ -112,32 +142,44 @@ async function submit() {
               required
               :disabled="busy"
           /></WaoField>
-          <div class="line">
-            <label
+          <div class="version-options">
+            <label class="radio-option"
               ><input type="radio" v-model="follow" :value="false" :disabled="busy" />
               固定本次版本</label
-            ><label
+            ><label class="radio-option"
               ><input type="radio" v-model="follow" :value="true" :disabled="busy" />
               跟随原件更新</label
             >
           </div>
-          <p>
-            {{
-              follow
-                ? '替换和恢复版本后，收件人会看到新内容。'
-                : '以后替换原件，收件人仍看到当前版本。'
-            }}持链接的人均可预览和下载，已下载的副本无法收回。
+          <p v-if="error" class="share-error" role="alert">
+            <span>{{ error }}</span>
+            <WaoButton size="small" @click="emit('manage')">核对分享记录</WaoButton>
           </p>
-          <p v-if="error" role="alert">
-            {{ error }} <WaoButton @click="emit('manage')">核对分享记录</WaoButton>
-          </p>
-          <WaoButton type="submit" variant="primary" :loading="busy" :disabled="!valid"
-            >生成分享链接</WaoButton
-          >
         </template>
-        <WaoButton v-else @click="emit('close')">返回选择</WaoButton>
       </template>
     </form>
+    <template #footer>
+      <div class="share-footer">
+        <template v-if="url">
+          <a class="share-open-link" :href="url" target="_blank" rel="noopener noreferrer">查看接收页 ↗</a>
+          <div class="share-footer-actions">
+            <WaoButton @click="emit('manage')">分享管理</WaoButton>
+            <WaoButton @click="emit('close')">关闭</WaoButton>
+          </div>
+        </template>
+        <template v-else-if="entries.length && entries.length <= 30">
+          <div class="share-footer-actions">
+            <WaoButton :disabled="busy" @click="emit('close')">取消</WaoButton>
+            <WaoButton variant="primary" :loading="busy" :disabled="!valid" @click="submit">生成分享链接</WaoButton>
+          </div>
+        </template>
+        <template v-else>
+          <div class="share-footer-actions">
+            <WaoButton @click="emit('close')">返回选择</WaoButton>
+          </div>
+        </template>
+      </div>
+    </template>
   </SettingsDialogShell>
 </template>
 <style scoped>
@@ -149,7 +191,7 @@ async function submit() {
   overflow: auto;
 }
 .bundle {
-  padding: var(--wao-space-3);
+  padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-3);
   min-height: 0;
   max-height: 76dvh;
   color: var(--wao-text);
@@ -158,11 +200,29 @@ async function submit() {
 .bundle > * {
   flex-shrink: 0;
 }
+.share-summary {
+  display: grid;
+  gap: var(--wao-space-1);
+}
+.share-link-row {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  min-width: 0;
+}
+.share-link-row input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--wao-control-height);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-help);
+}
 .entries,
 details {
   max-height: 18dvh;
   overflow: auto;
   padding: var(--wao-space-2);
+  border: 1px solid var(--wao-divider);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
 }
@@ -173,6 +233,52 @@ details {
   gap: var(--wao-space-1);
   flex-wrap: wrap;
 }
+.version-options {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-3);
+  flex-wrap: wrap;
+}
+.radio-option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  color: var(--wao-text);
+  cursor: pointer;
+}
+.share-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-2);
+  flex-wrap: wrap;
+}
+.share-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--wao-space-1);
+  margin-left: auto;
+}
+.share-open-link {
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-body);
+  text-decoration: none;
+}
+.share-open-link:hover {
+  text-decoration: underline;
+}
+.share-open-link:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+.share-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  color: var(--wao-danger-strong);
+}
 span {
   flex: 1;
   min-width: 0;
@@ -180,8 +286,8 @@ span {
 p,
 small {
   margin: 0;
-  color: var(--wao-text-3);
-  line-height: 1.6;
+  color: var(--wao-text-2);
+  line-height: var(--wao-line-body);
   font-size: var(--wao-font-help);
 }
 strong,
@@ -192,20 +298,21 @@ span {
 details {
   color: var(--wao-warning-strong);
 }
-summary,
-label {
+summary {
   cursor: pointer;
-}
-a {
-  color: var(--wao-primary-text);
 }
 input:not([type='radio']) {
   width: 100%;
   min-width: 0;
-  padding: var(--wao-space-1);
+  box-sizing: border-box;
+  padding: var(--wao-space-1) var(--wao-space-2);
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
-  color: inherit;
+  color: var(--wao-text);
+}
+input:not([type='radio']):focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
 }
 </style>
