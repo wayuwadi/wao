@@ -328,7 +328,7 @@ struct DirectMediaRTCTests {
             transportMode: "livekit"
         ))
 
-        try await Task.sleep(for: .milliseconds(80))
+        try await Task.sleep(for: .milliseconds(120))
         #expect(controller.phase == .disconnected)
         #expect(controller.endNoticeMessage == DirectMediaConstants.peerEndedScreenShareMessage)
         #expect(dismissedCount == 1)
@@ -740,5 +740,311 @@ struct DirectMediaRTCTests {
             transportMode: "livekit"
         ))
         #expect(space.activeDirectCallRecord(for: "dm-1", fallbackTimelineMessages: [staleMessage]) == nil)
+    }
+
+    // MARK: - 8. Blind-Review Regression Suite (P1-1, P1-2, P1-3, P2-1, P2-4, P2-5)
+
+    @Test @MainActor func toggleMuteRollsBackOnMicrophonePermissionErrorAndIgnoresWhileConnecting() async {
+        struct MicDeniedError: LocalizedError {
+            var errorDescription: String? { "mic_denied" }
+        }
+
+        let signaling = MockSignalingAPI()
+        let rtc = MockDirectMediaRTCClient()
+        rtc.microphoneError = MicDeniedError()
+
+        let controller = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            myMemberId: "demo",
+            sessionId: "ios-mic-err",
+            signaling: signaling,
+            rtc: rtc,
+            heartbeatInterval: 0
+        )
+
+        // Ignored before connected (.idle)
+        await controller.toggleMute()
+        #expect(controller.isMuted == true)
+        #expect(controller.micErrorMessage == nil)
+
+        await controller.join()
+        #expect(controller.phase == .connected)
+
+        // Explicit unmute fails -> reverts to muted, surfaces friendly error, never posts audioOn=true
+        await controller.toggleMute()
+        #expect(controller.isMuted == true)
+        #expect(controller.micErrorMessage == DirectMediaConstants.microphonePermissionFailedMessage)
+        #expect(rtc.microphoneStates.isEmpty)
+        let calls = await signaling.presenceCalls
+        #expect(calls.count == 1)
+        #expect(calls[0].request.audioOn == false)
+    }
+
+    @Test @MainActor func joinCancellationAndMidJoinLeaveOrTakeoverCleanUpWithoutLeakingConnection() async throws {
+        actor DelayedTokenSignaling: DirectMediaSignalingAPI {
+            private(set) var presenceCalls: [DirectMediaPresenceRequest] = []
+            private var tokenContinuation: CheckedContinuation<LiveKitTokenResponse, Error>?
+
+            func reportPresence(roomId: String, request: DirectMediaPresenceRequest) async throws -> DirectMediaStateResponse {
+                presenceCalls.append(request)
+                return DirectMediaStateResponse(roomId: roomId, participants: [], transportMode: "livekit")
+            }
+
+            func fetchLiveKitToken(roomId: String) async throws -> LiveKitTokenResponse {
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { cont in
+                        if Task.isCancelled {
+                            cont.resume(throwing: CancellationError())
+                        } else {
+                            self.tokenContinuation = cont
+                        }
+                    }
+                } onCancel: {
+                    Task { await self.cancelTokenWait() }
+                }
+            }
+
+            func cancelTokenWait() {
+                if let cont = tokenContinuation {
+                    tokenContinuation = nil
+                    cont.resume(throwing: CancellationError())
+                }
+            }
+
+            func resumeToken(_ token: LiveKitTokenResponse) {
+                if let cont = tokenContinuation {
+                    tokenContinuation = nil
+                    cont.resume(returning: token)
+                }
+            }
+        }
+
+        // Case A: Outer task cancellation mid-join rolls back offline and disconnects RTC
+        let signalingA = DelayedTokenSignaling()
+        let rtcA = MockDirectMediaRTCClient()
+        let controllerA = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            myMemberId: "demo",
+            sessionId: "ios-cancel-a",
+            signaling: signalingA,
+            rtc: rtcA,
+            heartbeatInterval: 0
+        )
+
+        let joinTaskA = Task { await controllerA.join() }
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(controllerA.phase == .connecting)
+        joinTaskA.cancel()
+        await joinTaskA.value
+
+        let callsA = await signalingA.presenceCalls
+        #expect(callsA.count == 2)
+        #expect(callsA[0].watching == true)
+        #expect(callsA[1] == .offline(sessionId: "ios-cancel-a"))
+        #expect(rtcA.connectedURLs.isEmpty)
+        #expect(rtcA.disconnectCount >= 1)
+
+        // Case B: Mid-join takeover cancels join, never connects LiveKit, never posts offline
+        let signalingB = DelayedTokenSignaling()
+        let rtcB = MockDirectMediaRTCClient()
+        let controllerB = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            myMemberId: "demo",
+            sessionId: "ios-takeover-b",
+            signaling: signalingB,
+            rtc: rtcB,
+            heartbeatInterval: 0,
+            autoDismissDelay: 0
+        )
+        var dismissedB = 0
+        controllerB.onAutoDismiss = { dismissedB += 1 }
+
+        let joinTaskB = Task { await controllerB.join() }
+        try await Task.sleep(for: .milliseconds(40))
+        controllerB.handleTakeover(DirectMediaTakeoverEvent(
+            roomId: "chat",
+            memberId: "demo",
+            oldSessionId: "ios-takeover-b",
+            newSessionId: "mac-new-01"
+        ))
+        await joinTaskB.value
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(rtcB.connectedURLs.isEmpty)
+        #expect(controllerB.endNoticeMessage == DirectMediaConstants.takeoverNoticeMessage)
+        #expect(dismissedB == 1)
+        let callsB = await signalingB.presenceCalls
+        #expect(callsB.count == 1) // Only initial watching presence; zero offline sent on takeover
+
+        // Case C: Mid-join explicit leave() cancels join, sends offline, never connects LiveKit
+        let signalingC = DelayedTokenSignaling()
+        let rtcC = MockDirectMediaRTCClient()
+        let controllerC = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            myMemberId: "demo",
+            sessionId: "ios-leave-c",
+            signaling: signalingC,
+            rtc: rtcC,
+            heartbeatInterval: 0
+        )
+
+        let joinTaskC = Task { await controllerC.join() }
+        try await Task.sleep(for: .milliseconds(40))
+        await controllerC.leave()
+        await joinTaskC.value
+
+        #expect(rtcC.connectedURLs.isEmpty)
+        #expect(controllerC.phase == .disconnected)
+        let callsC = await signalingC.presenceCalls
+        #expect(callsC.contains(.offline(sessionId: "ios-leave-c")))
+    }
+
+    @Test @MainActor func gracePeriodCancelsOnReconnectTrackRecoveryAndDoesNotKickMutedRemoteOrReconnecting() async throws {
+        let signaling = MockSignalingAPI()
+        let rtc = MockDirectMediaRTCClient()
+        let controller = DirectMediaSessionController(
+            roomId: "chat",
+            peerName: "小雨",
+            initialMode: .screen,
+            myMemberId: "demo",
+            sessionId: "ios-grace-guard",
+            signaling: signaling,
+            rtc: rtc,
+            heartbeatInterval: 0,
+            peerLeaveGraceInterval: 0.08,
+            autoDismissDelay: 0
+        )
+        var dismissed = 0
+        controller.onAutoDismiss = { dismissed += 1 }
+
+        await controller.join()
+        #expect(controller.phase == .connected)
+
+        // 1. Remote stays in room (hasRemoteParticipant == true) while muting mic with no video -> MUST NOT kick
+        rtc.simulateRemoteTracks(DirectMediaRemoteTracksSnapshot(
+            hasScreenTrack: false,
+            hasCameraTrack: false,
+            hasAudioTrack: false,
+            hasRemoteParticipant: true,
+            remoteParticipantName: "小雨"
+        ))
+        try await Task.sleep(for: .milliseconds(130))
+        #expect(controller.phase == .connected)
+        #expect(dismissed == 0)
+
+        // 2. Remote disconnects, then reconnects within grace -> grace cancelled, stays connected
+        rtc.simulateRemoteParticipantDisconnected()
+        try await Task.sleep(for: .milliseconds(30))
+        rtc.simulateRemoteParticipantConnected()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(controller.phase == .connected)
+        #expect(dismissed == 0)
+
+        // 3. LiveKit enters .reconnecting during grace -> grace cancelled, MUST NOT kick
+        rtc.simulateRemoteParticipantDisconnected()
+        try await Task.sleep(for: .milliseconds(25))
+        rtc.simulatePhase(.reconnecting)
+        try await Task.sleep(for: .milliseconds(110))
+        #expect(controller.phase == .reconnecting)
+        #expect(dismissed == 0)
+
+        // 4. Server state reporting no peer while .reconnecting MUST NOT kick immediately
+        controller.handleServerState(DirectMediaStateResponse(
+            roomId: "chat",
+            participants: [],
+            transportMode: "livekit"
+        ))
+        try await Task.sleep(for: .milliseconds(110))
+        #expect(controller.phase == .reconnecting)
+        #expect(dismissed == 0)
+
+        // 5. Fallback takeover detection via server state (same memberId, new sessionId) exits without offline
+        controller.handleServerState(DirectMediaStateResponse(
+            roomId: "chat",
+            participants: [
+                DirectMediaParticipantState(
+                    memberId: "demo",
+                    sessionId: "mac-new-session",
+                    cameraOn: false,
+                    screenOn: false,
+                    audioOn: false,
+                    watching: true
+                )
+            ],
+            transportMode: "livekit"
+        ))
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(controller.phase == .disconnected)
+        #expect(controller.endNoticeMessage == DirectMediaConstants.takeoverNoticeMessage)
+        #expect(dismissed == 1)
+        let calls = await signaling.presenceCalls
+        #expect(calls.count == 1) // No offline reported on state-detected takeover
+    }
+
+    @Test @MainActor func workspaceBurstTakeoverFollowedByStatePreservesTakeoverAndRevalidatesMutedInbox() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wao-dm-burst-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let profile = AuthSession(
+            accountId: "acc-burst",
+            member: Member(id: "me", name: "我", initial: "我", color: "#4358d6", role: "成员")
+        )
+        let space = Workspace(profile: profile, api: APIClient(), root: root)
+
+        let baselineTick = space.directMediaEventTick
+
+        // Simulate server burst: takeover immediately followed by state in the same RunLoop turn
+        let takeover = DirectMediaTakeoverEvent(
+            roomId: "dm-burst",
+            memberId: "me",
+            oldSessionId: "ios-old",
+            newSessionId: "mac-new",
+            reason: "another_device_active",
+            seq: 101
+        )
+        let state = DirectMediaStateResponse(
+            roomId: "dm-burst",
+            participants: [
+                DirectMediaParticipantState(memberId: "peer", sessionId: "peer-1", cameraOn: false, screenOn: true, audioOn: false, watching: true)
+            ],
+            transportMode: "livekit",
+            callId: "call-burst-1"
+        )
+        space.applyDirectMediaEvent(.takeover(takeover))
+        space.applyDirectMediaEvent(.state(state))
+
+        let consumed = space.directMediaEvents(for: "dm-burst", after: baselineTick)
+        #expect(consumed.count == 2)
+        if case .takeover(let first) = consumed[0].event {
+            #expect(first.oldSessionId == "ios-old")
+        } else {
+            Issue.record("Expected first burst event to be .takeover")
+        }
+        if case .state(let second) = consumed[1].event {
+            #expect(second.callId == "call-burst-1")
+        } else {
+            Issue.record("Expected second burst event to be .state")
+        }
+
+        // Cold-start SSE arrived before inbox loaded -> alert was raised with fallback peerName
+        #expect(space.activeDirectCallAlert?.roomId == "dm-burst")
+
+        // Inbox loads and reveals dm-burst is muted -> revalidation immediately clears alert
+        space.inbox = Inbox(
+            rooms: [
+                Room(id: "dm-burst", title: "", updatedAt: "2026-12-31T15:00:00", direct: true, pinned: false, muted: true, unread: 0, lastSeq: 1, readSeq: 1, joinedSeq: 1, latestUnreadSeq: nil, preview: nil, manualUnread: nil, avatarVersion: nil)
+            ],
+            people: []
+        )
+        space.revalidateActiveDirectCallAlertAgainstInbox()
+        #expect(space.activeDirectCallAlert == nil)
     }
 }

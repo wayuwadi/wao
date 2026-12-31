@@ -78,15 +78,13 @@ struct DirectMediaStageView: View {
     @EnvironmentObject private var space: Workspace
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var controller: DirectMediaSessionController
-    #if canImport(LiveKit)
-    private let liveKitClient: LiveKitDirectMediaClient?
-    #endif
 
     @State private var pinchBaseScale: CGFloat = 1.0
     @State private var dragBaseOffset: CGSize = .zero
     @State private var isLeaving = false
     @State private var chromeVisible = true
     @State private var chromeAutoHideToken = 0
+    @State private var lastAppliedDirectMediaTick = 0
 
     private static let stageBackground = Color(red: 17/255, green: 20/255, blue: 29/255) // #11141D
     private static let capsuleSurface = Color(red: 24/255, green: 28/255, blue: 38/255).opacity(0.92)
@@ -114,52 +112,43 @@ struct DirectMediaStageView: View {
             #endif
         }()
 
-        #if canImport(LiveKit)
-        if useSimulatedRTC {
-            self.liveKitClient = nil
-            let mock = MockDirectMediaRTCClient(
+        // Instantiate the RTC client lazily inside @StateObject's autoclosure so parent view
+        // re-renders never construct or swap in a disconnected LiveKitDirectMediaClient.
+        _controller = StateObject(wrappedValue: {
+            #if canImport(LiveKit)
+            let rtcClient: DirectMediaRTCClient
+            if useSimulatedRTC {
+                rtcClient = MockDirectMediaRTCClient(
+                    initialRemoteTracks: DirectMediaRemoteTracksSnapshot(
+                        hasScreenTrack: true,
+                        hasCameraTrack: true,
+                        hasAudioTrack: true,
+                        hasRemoteParticipant: true,
+                        remoteParticipantName: "\(peerName) · MacBook Pro"
+                    )
+                )
+            } else {
+                rtcClient = LiveKitDirectMediaClient()
+            }
+            #else
+            let rtcClient: DirectMediaRTCClient = MockDirectMediaRTCClient(
                 initialRemoteTracks: DirectMediaRemoteTracksSnapshot(
                     hasScreenTrack: true,
                     hasCameraTrack: true,
                     hasAudioTrack: true,
+                    hasRemoteParticipant: true,
                     remoteParticipantName: "\(peerName) · MacBook Pro"
                 )
             )
-            _controller = StateObject(wrappedValue: DirectMediaSessionController(
+            #endif
+            return DirectMediaSessionController(
                 roomId: roomId,
                 peerName: peerName,
                 initialMode: initialMode,
                 myMemberId: myMemberId,
-                rtc: mock
-            ))
-        } else {
-            let client = LiveKitDirectMediaClient()
-            self.liveKitClient = client
-            _controller = StateObject(wrappedValue: DirectMediaSessionController(
-                roomId: roomId,
-                peerName: peerName,
-                initialMode: initialMode,
-                myMemberId: myMemberId,
-                rtc: client
-            ))
-        }
-        #else
-        let mock = MockDirectMediaRTCClient(
-            initialRemoteTracks: DirectMediaRemoteTracksSnapshot(
-                hasScreenTrack: true,
-                hasCameraTrack: true,
-                hasAudioTrack: true,
-                remoteParticipantName: "\(peerName) · MacBook Pro"
+                rtc: rtcClient
             )
-        )
-        _controller = StateObject(wrappedValue: DirectMediaSessionController(
-            roomId: roomId,
-            peerName: peerName,
-            initialMode: initialMode,
-            myMemberId: myMemberId,
-            rtc: mock
-        ))
-        #endif
+        }())
     }
 
     private var isAutoHideSuppressedForDemo: Bool {
@@ -239,6 +228,7 @@ struct DirectMediaStageView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("directMediaStage")
         .onAppear {
+            lastAppliedDirectMediaTick = space.directMediaEventTick
             updateIdleTimer(active: scenePhase == .active)
             controller.onAutoDismiss = {
                 guard !isLeaving else { return }
@@ -251,14 +241,15 @@ struct DirectMediaStageView: View {
             updateIdleTimer(active: newPhase == .active && !isLeaving)
         }
         .onChange(of: space.directMediaEventTick) {
-            guard let event = space.lastDirectMediaEvent else { return }
-            switch event {
-            case .state(let state) where state.roomId == roomId:
-                controller.handleServerState(state)
-            case .takeover(let takeover) where takeover.roomId == roomId:
-                controller.handleTakeover(takeover)
-            default:
-                break
+            let events = space.directMediaEvents(for: roomId, after: lastAppliedDirectMediaTick)
+            lastAppliedDirectMediaTick = space.directMediaEventTick
+            for entry in events {
+                switch entry.event {
+                case .state(let state):
+                    controller.handleServerState(state)
+                case .takeover(let takeover):
+                    controller.handleTakeover(takeover)
+                }
             }
         }
         .task(id: "\(chromeAutoHideToken)-\(chromeVisible)-\(shouldKeepChromeVisible)") {
@@ -405,6 +396,18 @@ struct DirectMediaStageView: View {
                                 }
                                 bumpChromeTimer()
                             }
+                            .exclusively(
+                                before: TapGesture(count: 1)
+                                    .onEnded {
+                                        guard !shouldKeepChromeVisible else { return }
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            chromeVisible.toggle()
+                                        }
+                                        if chromeVisible {
+                                            chromeAutoHideToken += 1
+                                        }
+                                    }
+                            )
                     )
                     .gesture(
                         MagnificationGesture()
@@ -417,6 +420,7 @@ struct DirectMediaStageView: View {
                             }
                             .onEnded { _ in
                                 pinchBaseScale = controller.transform.scale
+                                dragBaseOffset = controller.transform.offset
                                 bumpChromeTimer()
                             }
                             .simultaneously(
@@ -433,15 +437,6 @@ struct DirectMediaStageView: View {
                                     }
                             )
                     )
-                    .onTapGesture(count: 1) {
-                        guard !shouldKeepChromeVisible else { return }
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            chromeVisible.toggle()
-                        }
-                        if chromeVisible {
-                            chromeAutoHideToken += 1
-                        }
-                    }
                     .accessibilityIdentifier("directMediaPrimaryCanvas")
             } else {
                 waitingPlaceholder
@@ -507,6 +502,7 @@ struct DirectMediaStageView: View {
         let width: CGFloat = controller.transform.isLandscape90 ? 124 : 102
         let height: CGFloat = controller.transform.isLandscape90 ? 80 : 138
         return Button {
+            bumpChromeTimer()
             withAnimation(.easeInOut(duration: 0.2)) {
                 controller.swapPrimaryAndPip()
                 pinchBaseScale = 1.0
@@ -642,7 +638,7 @@ struct DirectMediaStageView: View {
             peerName: peerName,
             overlayState: isPip ? nil : controller.overlayState,
             overlayNowMs: controller.overlayClockMs,
-            liveKitClient: liveKitClient
+            liveKitClient: controller.liveKitClient
         )
         #else
         DirectMediaVideoSurface(

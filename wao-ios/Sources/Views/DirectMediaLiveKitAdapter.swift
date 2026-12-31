@@ -11,13 +11,12 @@ import LiveKit
 
 @MainActor
 final class DirectMediaAudioSessionManager {
-    private var speakerPreferred = true
+    private(set) var speakerPreferred = true
     private var routeObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     var onRouteChanged: ((DirectMediaAudioRoute) -> Void)?
 
-    func activate(speakerPreferred: Bool) {
-        self.speakerPreferred = speakerPreferred
+    func activate() {
         installObservers()
         applySpeakerPreference(speakerPreferred)
         onRouteChanged?(detectCurrentRoute())
@@ -26,7 +25,9 @@ final class DirectMediaAudioSessionManager {
     func setSpeakerPreferred(_ preferred: Bool) {
         self.speakerPreferred = preferred
         applySpeakerPreference(preferred)
+        #if !canImport(LiveKit)
         onRouteChanged?(detectCurrentRoute())
+        #endif
     }
 
     func deactivate() {
@@ -125,12 +126,30 @@ final class DirectMediaAudioSessionManager {
 // MARK: - Production LiveKit RTC Client Adapter
 
 #if canImport(LiveKit)
+enum LiveKitDirectMediaError: LocalizedError {
+    case notConnected
+
+    var errorDescription: String? {
+        switch self {
+        case .notConnected:
+            return "尚未连接到媒体房间"
+        }
+    }
+}
+
+extension DirectMediaSessionController {
+    var liveKitClient: LiveKitDirectMediaClient? {
+        rtcClient as? LiveKitDirectMediaClient
+    }
+}
+
 @MainActor
 final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
     var onPhaseChange: ((DirectMediaConnectionPhase) -> Void)?
     var onRemoteTracksChange: ((DirectMediaRemoteTracksSnapshot) -> Void)?
     var onAudioRouteChange: ((DirectMediaAudioRoute) -> Void)?
     var onDataPacket: ((Data, String?) -> Void)?
+    var onRemoteParticipantConnected: (() -> Void)?
     var onRemoteParticipantDisconnected: (() -> Void)?
 
     @Published private(set) var screenVideoTrack: LiveKit.VideoTrack?
@@ -147,7 +166,7 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
     }
 
     func connect(url: String, token: String) async throws {
-        audioManager.activate(speakerPreferred: true)
+        audioManager.activate()
 
         let proxy = RoomDelegateProxy { [weak self] event in
             Task { @MainActor in
@@ -182,7 +201,7 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
     }
 
     func setMicrophoneEnabled(_ enabled: Bool) async throws {
-        guard let room else { return }
+        guard let room else { throw LiveKitDirectMediaError.notConnected }
         try await room.localParticipant.setMicrophone(enabled: enabled)
     }
 
@@ -196,6 +215,7 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
         case reconnected
         case disconnected(String?)
         case tracksUpdated
+        case remoteParticipantConnected
         case remoteParticipantDisconnected
         case dataReceived(Data, String)
     }
@@ -224,6 +244,7 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
         }
 
         func room(_ room: LiveKit.Room, participantDidConnect participant: LiveKit.RemoteParticipant) {
+            emit(.remoteParticipantConnected)
             emit(.tracksUpdated)
         }
 
@@ -273,6 +294,8 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
             }
         case .tracksUpdated:
             reconcileRemoteTracks()
+        case .remoteParticipantConnected:
+            onRemoteParticipantConnected?()
         case .remoteParticipantDisconnected:
             if let room, room.remoteParticipants.isEmpty {
                 onRemoteParticipantDisconnected?()
@@ -315,6 +338,7 @@ final class LiveKitDirectMediaClient: DirectMediaRTCClient, ObservableObject {
             hasScreenTrack: foundScreen != nil,
             hasCameraTrack: foundCamera != nil,
             hasAudioTrack: hasAudio,
+            hasRemoteParticipant: !room.remoteParticipants.isEmpty,
             remoteParticipantName: remoteName
         ))
     }
@@ -356,14 +380,23 @@ private struct LiveKitObservedVideoSurface: View {
                     }
                 }
         } else {
-            if feed == .screen {
-                SimulatedScreenShareCanvas(
-                    peerName: peerName,
-                    overlayState: isPip ? nil : overlayState,
-                    overlayNowMs: overlayNowMs
-                )
-            } else {
-                SimulatedCameraFeedCanvas(peerName: peerName, isPip: isPip)
+            // Real-device transition state while LiveKit video track is subscribing or switching:
+            // render a calm dark loading surface and never fall back to demo canvases.
+            ZStack {
+                Color(red: 17/255, green: 20/255, blue: 29/255)
+                if isPip {
+                    ProgressView()
+                        .tint(.white.opacity(0.8))
+                        .scaleEffect(0.85)
+                } else {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .tint(.white)
+                        Text(feed == .screen ? "画面加载中..." : "正在加载摄像头画面...")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Color.white.opacity(0.74))
+                    }
+                }
             }
         }
     }

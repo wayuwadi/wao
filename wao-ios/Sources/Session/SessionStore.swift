@@ -289,6 +289,7 @@ final class Workspace: ObservableObject {
     @Published private(set) var directMediaStates: [String: DirectMediaStateResponse] = [:]
     @Published private(set) var directMediaEventTick = 0
     @Published private(set) var lastDirectMediaEvent: DirectMediaSSEEvent?
+    private var directMediaEventHistory: [(tick: Int, event: DirectMediaSSEEvent)] = []
     @Published private(set) var activeDirectCallAlert: DirectMediaGlobalAlert?
     @Published var activeDirectMediaRoomId: String? = nil
     private var visibleChatRoomId: String? = nil
@@ -1655,13 +1656,26 @@ final class Workspace: ObservableObject {
         applyDirectMediaState(fetched.withRoomIdFallback(roomId))
     }
 
+    func directMediaEvents(for roomId: String, after tick: Int) -> [(tick: Int, event: DirectMediaSSEEvent)] {
+        directMediaEventHistory.filter { $0.tick > tick && $0.event.roomId == roomId }
+    }
+
+    private func recordDirectMediaEvent(_ event: DirectMediaSSEEvent) {
+        let nextTick = directMediaEventTick + 1
+        directMediaEventHistory.append((tick: nextTick, event: event))
+        if directMediaEventHistory.count > 64 {
+            directMediaEventHistory.removeFirst(directMediaEventHistory.count - 64)
+        }
+        lastDirectMediaEvent = event
+        directMediaEventTick = nextTick
+    }
+
     func applyDirectMediaEvent(_ event: DirectMediaSSEEvent) {
         switch event {
         case .state(let state):
             applyDirectMediaState(state)
         case .takeover(let takeover):
-            lastDirectMediaEvent = .takeover(takeover)
-            directMediaEventTick += 1
+            recordDirectMediaEvent(.takeover(takeover))
         }
     }
 
@@ -1670,9 +1684,20 @@ final class Workspace: ObservableObject {
         guard !roomId.isEmpty else { return }
         let normalized = state.withRoomIdFallback(roomId)
         directMediaStates[roomId] = normalized
-        lastDirectMediaEvent = .state(normalized)
-        directMediaEventTick += 1
+        recordDirectMediaEvent(.state(normalized))
         reconcileDirectCallAlert(for: normalized)
+    }
+
+    func revalidateActiveDirectCallAlertAgainstInbox() {
+        guard let currentAlert = activeDirectCallAlert else { return }
+        if let state = directMediaStates[currentAlert.roomId] {
+            reconcileDirectCallAlert(for: state)
+            return
+        }
+        if let room = inbox.rooms.first(where: { $0.id == currentAlert.roomId }),
+           (!room.direct || room.muted || room.isSelfChat == true) {
+            activeDirectCallAlert = nil
+        }
     }
 
     func dismissActiveDirectCallAlert() {
@@ -2605,6 +2630,7 @@ final class Workspace: ObservableObject {
                 if let tag { inboxEtag = tag }
                 if inboxError != nil { inboxError = nil }
                 if !loadedInbox { loadedInbox = true }
+                revalidateActiveDirectCallAlertAgainstInbox()
                 return false
             case .modified(let rawResult, let tag):
                 let previousRooms = Dictionary(uniqueKeysWithValues: inbox.rooms.map { ($0.id, $0) })
@@ -2614,6 +2640,7 @@ final class Workspace: ObservableObject {
                 let peopleChanged = inbox.people != result.people
                 if peopleChanged { indexPeople(result.people) }
                 if changed { inbox = result }
+                revalidateActiveDirectCallAlertAgainstInbox()
                 if let snapshot = result.typingByRoom {
                     syncTypingSnapshot(snapshot)
                 } else {
