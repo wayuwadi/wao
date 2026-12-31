@@ -296,17 +296,7 @@ onBeforeUnmount(() => {
 
 .dm-signal.is-reconnecting .dm-signal-bars,
 .dm-signal.is-connecting .dm-signal-bars {
-  animation: dmSignalWait 1.2s ease-in-out infinite;
-}
-
-@keyframes dmSignalWait {
-  0%,
-  100% {
-    opacity: 0.45;
-  }
-  50% {
-    opacity: 1;
-  }
+  opacity: 0.72;
 }
 
 .dm-signal-card {
@@ -397,12 +387,5 @@ onBeforeUnmount(() => {
 .dm-signal:focus-visible .dm-signal-card,
 .dm-signal.is-open .dm-signal-card {
   display: flex;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .dm-signal.is-reconnecting .dm-signal-bars,
-  .dm-signal.is-connecting .dm-signal-bars {
-    animation: none;
-  }
 }
 </style>

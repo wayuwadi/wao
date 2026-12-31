@@ -342,8 +342,7 @@ function openVoiceRecordings() {
   inset: -3px;
   border: 1.5px solid currentColor;
   border-radius: 50%;
-  opacity: 0;
-  animation: dcBubblePulse 1.8s ease-out infinite;
+  opacity: 0.36;
 }
 
 .dc-label {
@@ -461,21 +460,7 @@ function openVoiceRecordings() {
   }
 }
 
-@keyframes dcBubblePulse {
-  0% {
-    opacity: 0.7;
-    transform: scale(0.7);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.65);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .dc-live-dot::after {
-    animation: none;
-  }
   .dc-ended-actions,
   .dc-ended-actions > button.dc-micro-btn[type='button'] {
     transition: none;

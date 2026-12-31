@@ -181,7 +181,6 @@
 }
 
 .dm-live-dot.is-error::after {
-  animation: none;
   opacity: 0;
 }
 
@@ -197,19 +196,7 @@
   inset: -3px;
   border: 1.5px solid currentColor;
   border-radius: 50%;
-  opacity: 0;
-  animation: dmLivePulse 1.8s ease-out infinite;
-}
-
-@keyframes dmLivePulse {
-  0% {
-    opacity: 0.7;
-    transform: scale(0.7);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.6);
-  }
+  opacity: 0.36;
 }
 
 .dm-sr-only {
@@ -280,9 +267,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dm-live-dot::after {
-    animation: none;
-  }
   .dm-ui button.dm-ctl[type='button'],
   .dm-ui .dm-reaction-row > button.dm-reaction[type='button'] {
     transition: none;
