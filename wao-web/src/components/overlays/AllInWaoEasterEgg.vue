@@ -546,7 +546,6 @@ onBeforeUnmount(() => {
   border-radius: var(--wao-radius-pill);
   background: var(--wao-easter-surface);
   color: var(--wao-easter-text-2);
-  backdrop-filter: blur(16px);
   cursor: pointer;
   transition:
     background-color 0.2s ease,
@@ -616,7 +615,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--wao-easter-border-strong);
   background: var(--wao-easter-emblem-bg);
   box-shadow: var(--wao-easter-glow);
-  backdrop-filter: blur(20px);
 }
 
 .emblem-svg {
@@ -654,7 +652,6 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-caption);
   letter-spacing: 0.16em;
   font-weight: var(--wao-weight-heading);
-  backdrop-filter: blur(14px);
   animation: waoEasterRise 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.08s both;
 }
 
@@ -710,7 +707,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--wao-easter-border);
   background: var(--wao-easter-surface);
   box-shadow: var(--wao-easter-card-shadow);
-  backdrop-filter: blur(18px);
   text-align: left;
   transition:
     transform 0.22s ease,
@@ -782,7 +778,6 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-body);
   font-weight: var(--wao-weight-heading);
   cursor: pointer;
-  backdrop-filter: blur(16px);
   transition:
     background 0.2s ease,
     transform 0.2s ease,

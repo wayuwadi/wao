@@ -935,7 +935,6 @@ onBeforeUnmount(() => {
   border-radius: var(--wao-dm-pip-radius);
   background: var(--wao-dm-pip-bg);
   box-shadow: var(--wao-dm-pip-shadow);
-  backdrop-filter: blur(18px);
   color: var(--wao-dm-pip-text);
   font-size: var(--wao-font-caption);
   transition:
@@ -1332,7 +1331,7 @@ onBeforeUnmount(() => {
   background: var(--wao-dm-amber-hover);
 }
 
-/* 居中悬浮磨砂纯图标 5 键胶囊底栏 dock（顶部预留呼吸间距，保证 Tooltip 与视频底角零重叠） */
+/* 居中悬浮实底纯图标 5 键胶囊底栏 dock（顶部预留呼吸间距，保证 Tooltip 与视频底角零重叠） */
 .dm-pip-dock-wrap {
   display: flex;
   justify-content: center;
@@ -1346,9 +1345,8 @@ onBeforeUnmount(() => {
   padding: 5px 8px;
   border: 1px solid var(--wao-dm-dock-line);
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-dm-dock-bg);
+  background: var(--wao-dm-pip-bg);
   box-shadow: var(--wao-dm-dock-shadow);
-  backdrop-filter: blur(14px);
 }
 
 .dm-ui .dm-pip-dock > button.dm-dock-btn[type='button'] {

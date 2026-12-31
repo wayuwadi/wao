@@ -454,9 +454,8 @@ function openDrawing() { if (props.editor.isEditable) editing.value = true }
   padding: 3px;
   border: 1px solid var(--wao-drawing-card-capsule-border);
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-drawing-card-capsule-bg);
+  background: var(--wao-bg-card);
   box-shadow: var(--wao-shadow-pop);
-  backdrop-filter: blur(8px);
   opacity: 0;
   transform: translateY(-2px);
   transition: opacity 0.14s ease, transform 0.14s ease;

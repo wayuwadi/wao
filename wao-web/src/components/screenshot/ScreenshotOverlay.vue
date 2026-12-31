@@ -2937,7 +2937,6 @@ onBeforeUnmount(() => {
 }
 .wao-shot-size-badge.is-inside {
   background: var(--wao-shot-pin-bg);
-  backdrop-filter: blur(10px);
 }
 .wao-shot-badge-hint {
   display: inline-flex;
