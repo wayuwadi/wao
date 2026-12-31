@@ -10,7 +10,13 @@ import { stripLookupMarkdown } from '@/utils/lookupMarkdown'
 import { isSameLookupWord } from '@/utils/lookupTokens'
 import LookupCard from '@/components/lookup/LookupCard.vue'
 import LookupIpa from '@/components/lookup/LookupIpa.vue'
+import LookupFlashcardReview from '@/components/lookup/LookupFlashcardReview.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
+import {
+  buildReviewQueue,
+  fetchReviewWordPool,
+  readVocabReviewStore,
+} from '@/utils/vocabReview'
 import WaoCard from '@/components/ui/WaoCard.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -36,7 +42,19 @@ const rows = ref<Word[]>([]),
   saveError = ref('')
 const removing = ref<Word>()
 const loaded = ref(false)
+const reviewOpen = ref(false)
+const reviewPool = ref<Word[]>([])
+const reviewPoolLoading = ref(false)
+const reviewVersion = ref(0)
 const owner = computed(() => session.readOwner)
+const dueReviewCount = computed(() => {
+  void reviewVersion.value
+  if (!owner.value) return 0
+  const pool = reviewPool.value.length ? reviewPool.value : rows.value
+  if (!pool.length) return 0
+  return buildReviewQueue(pool, readVocabReviewStore(owner.value), { mode: 'due' }).dueCount
+})
+const reviewWords = computed(() => (reviewPool.value.length ? reviewPool.value : rows.value))
 const options = ref(readLookupOptions(owner.value))
 const collectHint = computed(() => {
   const { words, phrases } = options.value
@@ -149,6 +167,9 @@ async function refresh() {
       removing.value = undefined
     wordbookCache(owner.value).write(key, words)
     rows.value = words
+    if (!search.value.trim() && state.value === 'all' && page.value === 0) {
+      reviewPool.value = words
+    }
     loaded.value = true
   } catch (e) {
     if (generation === current) error.value = e instanceof Error ? e.message : '单词本暂不可用'
@@ -170,6 +191,12 @@ async function change(word: Word, remove = false) {
         if (remove || state.value !== 'all') return []
         return [{ ...w, mastered: !w.mastered, revision: w.revision + 1 }]
       })
+      reviewPool.value = reviewPool.value.flatMap((w) => {
+        if (w.id !== word.id || w.revision !== word.revision) return [w]
+        if (remove) return []
+        return [{ ...w, mastered: !w.mastered, revision: w.revision + 1 }]
+      })
+      reviewVersion.value++
     }
   } catch (e) {
     if (owner.value === account)
@@ -182,6 +209,50 @@ async function change(word: Word, remove = false) {
     }
   }
 }
+async function loadReviewPool() {
+  if (!owner.value || reviewPoolLoading.value) return
+  const account = owner.value
+  reviewPoolLoading.value = true
+  try {
+    const words = await fetchReviewWordPool()
+    if (owner.value === account) {
+      reviewPool.value = words
+      reviewVersion.value++
+    }
+  } catch {
+    /* 失败时保留已有词池，不阻断页面 */
+  } finally {
+    if (owner.value === account) reviewPoolLoading.value = false
+  }
+}
+function toggleFlashcardReview() {
+  if (reviewOpen.value) {
+    reviewOpen.value = false
+    return
+  }
+  inlineLookup.value = undefined
+  reviewOpen.value = true
+  if (!reviewPool.value.length && owner.value && (filtered.value || !loaded.value)) {
+    void loadReviewPool()
+  }
+}
+function closeFlashcardReview() {
+  reviewOpen.value = false
+}
+function onFlashcardWordMastered(synced: Word) {
+  if (!owner.value) return
+  invalidateWordbook(owner.value)
+  reviewPool.value = reviewPool.value.map((w) => (w.id === synced.id ? synced : w))
+  rows.value = rows.value.flatMap((w) => {
+    if (w.id !== synced.id) return [w]
+    if (state.value === 'learning') return []
+    return [synced]
+  })
+  reviewVersion.value++
+}
+function onFlashcardStoreUpdated() {
+  reviewVersion.value++
+}
 watch(
   owner,
   () => {
@@ -191,6 +262,9 @@ watch(
     highlightedTerm.value = ''
     inlineLookup.value = undefined
     removing.value = undefined
+    reviewOpen.value = false
+    reviewPool.value = []
+    reviewVersion.value++
     wordbookCache(owner.value).clear()
     state.value = 'all'
     sort.value = 'recent'
@@ -304,6 +378,23 @@ onBeforeUnmount(() => {
         <span class="hint"
           ><i class="ri-bookmark-3-line" aria-hidden="true" />AI 翻译 · {{ collectHint }}</span
         >
+        <button
+          type="button"
+          class="flashcard-trigger"
+          :class="{ 'is-active': reviewOpen }"
+          :aria-pressed="reviewOpen"
+          aria-label="开启闪卡复习"
+          @click="toggleFlashcardReview"
+        >
+          <i class="ri-stack-line" aria-hidden="true" />
+          <span>闪卡复习</span>
+          <span
+            v-if="dueReviewCount > 0"
+            class="flashcard-badge"
+            :aria-label="`待复习 ${dueReviewCount} 词`"
+            >{{ dueReviewCount }}</span
+          >
+        </button>
         <WaoButton
           variant="ghost"
           aria-label="查词与翻译设置"
@@ -312,6 +403,17 @@ onBeforeUnmount(() => {
           <i class="ri-settings-3-line" aria-hidden="true" />设置
         </WaoButton>
       </header>
+      <LookupFlashcardReview
+        v-if="reviewOpen"
+        :owner="owner"
+        :words="reviewWords"
+        :loading="reviewPoolLoading || (!loaded && loading)"
+        @close="closeFlashcardReview"
+        @word-mastered="onFlashcardWordMastered"
+        @store-updated="onFlashcardStoreUpdated"
+        @reload-pool="loadReviewPool"
+      />
+      <template v-else>
       <form class="query" @submit.prevent="query">
         <div class="input-row">
           <textarea
@@ -538,6 +640,7 @@ onBeforeUnmount(() => {
           </footer>
         </WaoCard>
       </section>
+      </template>
     </div>
   </main>
 </template>
@@ -603,6 +706,53 @@ h2,
 }
 .hint {
   margin-left: auto;
+}
+.flashcard-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 12px;
+  border-radius: var(--wao-radius-pill);
+  border: 1px solid var(--wao-primary-line);
+  background: var(--wao-primary-tint);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+.flashcard-trigger:hover,
+.flashcard-trigger:focus-visible {
+  background: var(--wao-primary-soft);
+  border-color: var(--wao-primary);
+  outline: none;
+}
+.flashcard-trigger.is-active {
+  background: var(--wao-primary);
+  border-color: var(--wao-primary);
+  color: var(--wao-on-primary);
+}
+.flashcard-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-caption);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.flashcard-trigger.is-active .flashcard-badge {
+  background: var(--wao-bg-card);
+  color: var(--wao-primary-text);
 }
 .hint,
 .privacy,
