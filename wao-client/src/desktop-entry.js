@@ -346,15 +346,18 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
   })
 } else if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('lookup-')) {
   void (async () => {
-    const [, , { default: LookupWindow }] = await Promise.all([
+    const [, , { default: LookupWindow }, { default: LookupWindowHost }] = await Promise.all([
       import('../../wao-web/src/styles/tokens.css'),
       import('../../wao-web/node_modules/remixicon/fonts/remixicon.css'),
       import('../../wao-web/src/components/lookup/LookupWindow.vue'),
+      import('./mac/LookupWindowHost.vue'),
     ])
     installLookupThemeSync()
     const win = getCurrentWindow()
-    const lookup = createApp(LookupWindow, createLookupWindowProps({ win, call: invoke }))
-      .mount(document.getElementById('app'))
+    const lookup = createApp(LookupWindowHost, {
+      ...createLookupWindowProps({ win, call: invoke }),
+      lookupComponent: LookupWindow,
+    }).mount(document.getElementById('app'))
     protectUiWindow(win.label, async () => {
       const draft = lookup.upgradeDraft()
       if (draft) await invoke('lookup_save_draft', { draft })

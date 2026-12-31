@@ -51,21 +51,106 @@ fn close_window(app: &tauri::AppHandle) {
     }
 }
 
+const MAX_CLIPBOARD_WORD_LEN: usize = 48;
+const MAX_CLIPBOARD_WORD_COUNT: usize = 3;
+const MIN_CLIPBOARD_LETTER_COUNT: usize = 2;
+
+pub(super) fn extract_clipboard_english_word(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_CLIPBOARD_WORD_LEN || !trimmed.is_ascii() {
+        return None;
+    }
+    if trimmed.bytes().any(|b| b == b'\n' || b == b'\r') {
+        return None;
+    }
+    let mut word_count = 0usize;
+    let mut letter_count = 0usize;
+    for word in trimmed.split(' ') {
+        if word.is_empty() {
+            return None;
+        }
+        word_count += 1;
+        if word_count > MAX_CLIPBOARD_WORD_COUNT {
+            return None;
+        }
+        let bytes = word.as_bytes();
+        if !bytes[0].is_ascii_alphabetic() || !bytes[bytes.len() - 1].is_ascii_alphabetic() {
+            return None;
+        }
+        let mut prev_punct = false;
+        for &b in bytes {
+            if b.is_ascii_alphabetic() {
+                letter_count += 1;
+                prev_punct = false;
+            } else if b == b'-' || b == b'\'' {
+                if prev_punct {
+                    return None;
+                }
+                prev_punct = true;
+            } else {
+                return None;
+            }
+        }
+    }
+    if word_count == 0 || letter_count < MIN_CLIPBOARD_LETTER_COUNT {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn build_selection_payload(
+    selection: Option<String>,
+    read_clipboard: impl FnOnce() -> Option<String>,
+) -> Value {
+    let Some(text) = selection else {
+        return json!({ "permission": false, "text": "" });
+    };
+    if !text.trim().is_empty() {
+        return json!({ "permission": true, "text": text });
+    }
+    if let Some(word) = read_clipboard().and_then(|raw| extract_clipboard_english_word(&raw)) {
+        return json!({
+            "permission": true,
+            "text": word,
+            "clipboardPrefill": true,
+        });
+    }
+    json!({ "permission": true, "text": "" })
+}
+
+#[cfg(target_os = "macos")]
+fn read_clipboard_text() -> Option<String> {
+    extern "C" {
+        fn wao_lookup_clipboard_text() -> *mut libc::c_char;
+    }
+    unsafe {
+        let ptr = wao_lookup_clipboard_text();
+        if ptr.is_null() {
+            return None;
+        }
+        let text = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+        libc::free(ptr.cast());
+        Some(text)
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn selection() -> Value {
     extern "C" {
         fn wao_lookup_selection() -> *mut libc::c_char;
     }
     // The native side returns a strdup buffer, or NULL if AX permission is missing.
-    unsafe {
+    let selected = unsafe {
         let ptr = wao_lookup_selection();
         if ptr.is_null() {
-            return json!({"permission":false,"text":""});
+            None
+        } else {
+            let text = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            libc::free(ptr.cast());
+            Some(text)
         }
-        let text = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
-        libc::free(ptr.cast());
-        json!({"permission":true,"text":text})
-    }
+    };
+    build_selection_payload(selected, read_clipboard_text)
 }
 
 #[cfg(target_os = "macos")]
@@ -212,6 +297,9 @@ pub(super) fn lookup_input(
             if let Ok(Some(draft)) = read(&vault.db, UPGRADE_DRAFT) {
                 if !draft.is_empty() {
                     input["draft"] = json!(draft);
+                    if let Some(obj) = input.as_object_mut() {
+                        obj.remove("clipboardPrefill");
+                    }
                     set(&vault.db, UPGRADE_DRAFT, "").map_err(|_| "无法恢复查词输入")?;
                 }
             }
@@ -625,5 +713,150 @@ mod tests {
             serde_json::from_str(include_str!("../capabilities/lookup.json")).unwrap();
         assert_eq!(lookup_cap["identifier"], json!("lookup"));
         assert_eq!(lookup_cap["webviews"], json!(["lookup-*"]));
+    }
+
+    #[test]
+    fn extract_clipboard_english_word_accepts_words_hyphens_apostrophes_and_short_phrases() {
+        let exact_48 = "a".repeat(48);
+        for (raw, expected) in [
+            ("ephemeral", "ephemeral"),
+            ("  Serendipity  ", "Serendipity"),
+            ("\t  ephemeral \n", "ephemeral"),
+            ("state-of-the-art", "state-of-the-art"),
+            ("well-known", "well-known"),
+            ("don't", "don't"),
+            ("o'clock", "o'clock"),
+            ("rock'n'roll", "rock'n'roll"),
+            ("take off", "take off"),
+            ("break the ice", "break the ice"),
+            ("a cup", "a cup"),
+            ("I'm ready", "I'm ready"),
+            ("a-b", "a-b"),
+            (exact_48.as_str(), exact_48.as_str()),
+        ] {
+            assert_eq!(
+                extract_clipboard_english_word(raw),
+                Some(expected.to_owned()),
+                "expected valid English clipboard word for {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn extract_clipboard_english_word_rejects_invalid_and_sensitive_inputs() {
+        let over_48 = "a".repeat(49);
+        for raw in [
+            // Empty / whitespace
+            "",
+            "   ",
+            "\n\t",
+            // Single character / fewer than 2 letters
+            "a",
+            "I",
+            "-",
+            "'",
+            // Too long or too many words
+            over_48.as_str(),
+            "break the ice now",
+            "one two three four",
+            // Multiline / non-space separators
+            "hello\nworld",
+            "hello\r\nworld",
+            "hello\rworld",
+            "take\toff",
+            "take  off",
+            // Chinese / non-ASCII
+            "你好",
+            "hello 世界",
+            "café",
+            "naïve",
+            "don’t",
+            "full\u{3000}width",
+            // URLs
+            "http://example.com",
+            "https://wao.app/lookup",
+            "www.example.com",
+            "ftp://files.example.com",
+            "custom://open",
+            // Emails
+            "user@example.com",
+            "hello@wao",
+            // File paths
+            "/Users/wage/file",
+            "C:\\Windows\\System32",
+            "./relative/path",
+            "a/b",
+            "a\\b",
+            // Numbers, code, secrets, tokens
+            "abc123",
+            "12345",
+            "v2",
+            "foo_bar",
+            "API_KEY=secret",
+            "key:value",
+            "return;",
+            "fn()",
+            "{json}",
+            "[array]",
+            "sk-proj-abc123",
+            "ghp_abcdef123456",
+            "Bearer token123",
+            // Malformed hyphens / apostrophes
+            "-word",
+            "word-",
+            "'word",
+            "word'",
+            "a--b",
+            "a''b",
+            "a-'b",
+            "a'-b",
+            "take -off",
+            "take off-",
+        ] {
+            assert_eq!(
+                extract_clipboard_english_word(raw),
+                None,
+                "expected clipboard text to be rejected: {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_selection_payload_prefers_selection_and_falls_back_to_clipboard_only_when_empty() {
+        let mut clipboard_called = false;
+        let selected = build_selection_payload(Some("already selected".to_owned()), || {
+            clipboard_called = true;
+            Some("ephemeral".to_owned())
+        });
+        assert!(!clipboard_called, "valid selection must not read clipboard");
+        assert_eq!(selected, json!({ "permission": true, "text": "already selected" }));
+
+        let mut clipboard_called = false;
+        let no_perm = build_selection_payload(None, || {
+            clipboard_called = true;
+            Some("ephemeral".to_owned())
+        });
+        assert!(!clipboard_called, "missing AX permission must not read clipboard");
+        assert_eq!(no_perm, json!({ "permission": false, "text": "" }));
+
+        let hit = build_selection_payload(Some("   ".to_owned()), || {
+            Some("  break the ice  ".to_owned())
+        });
+        assert_eq!(
+            hit,
+            json!({
+                "permission": true,
+                "text": "break the ice",
+                "clipboardPrefill": true,
+            })
+        );
+
+        let rejected = build_selection_payload(Some(String::new()), || {
+            Some("https://example.com".to_owned())
+        });
+        assert_eq!(rejected, json!({ "permission": true, "text": "" }));
+
+        let empty_clip = build_selection_payload(Some(String::new()), || None);
+        assert_eq!(empty_clip, json!({ "permission": true, "text": "" }));
     }
 }
