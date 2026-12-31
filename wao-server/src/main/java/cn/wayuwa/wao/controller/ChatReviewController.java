@@ -10,9 +10,12 @@ import cn.wayuwa.wao.dto.ChatReviewListDto;
 import cn.wayuwa.wao.dto.ChatReviewRunDetailDto;
 import cn.wayuwa.wao.service.ChatReviewService;
 import cn.wayuwa.wao.service.ChatReviewAutomationService;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -20,7 +23,10 @@ import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -37,11 +43,14 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/chat-reviews")
 public class ChatReviewController {
 
+    private static final ObjectMapper FALLBACK_JSON = new ObjectMapper().findAndRegisterModules();
     private static final int MAX_SPEAKER_ID_CHARS = 128;
 
     private final ChatReviewService service;
     private final ChatReviewAutomationService automation;
     private final CurrentMember currentMember;
+    @Autowired(required = false)
+    private ObjectMapper json;
 
     @Autowired
     public ChatReviewController(ChatReviewService service, ChatReviewAutomationService automation,
@@ -58,8 +67,8 @@ public class ChatReviewController {
 
     /** 读取自动复盘策略和下次触发时间。 */
     @GetMapping("/automation")
-    public ApiResponse<ChatReviewAutoConfigDto> automation() {
-        return ApiResponse.ok(automation.config());
+    public ResponseEntity<ApiResponse<ChatReviewAutoConfigDto>> automation(HttpServletRequest http) {
+        return conditionalRead(http, "chat-reviews:automation:" + actorScope(http), automation.config());
     }
 
     /** 严格保存自动复盘的完整策略。 */
@@ -87,8 +96,8 @@ public class ChatReviewController {
 
     /** 读取唯一群聊与两位固定发言人配置。 */
     @GetMapping("/config")
-    public ApiResponse<ChatReviewConfigDto> config() {
-        return ApiResponse.ok(service.config());
+    public ResponseEntity<ApiResponse<ChatReviewConfigDto>> config(HttpServletRequest http) {
+        return conditionalRead(http, "chat-reviews:config:" + actorScope(http), service.config());
     }
 
     /** 严格保存两个发言人 id；群聊始终来自现有唯一同步配置。 */
@@ -145,14 +154,15 @@ public class ChatReviewController {
 
     /** 返回当前活动运行和双方共享的最近终态历史。 */
     @GetMapping
-    public ApiResponse<ChatReviewListDto> list() {
-        return ApiResponse.ok(service.list());
+    public ResponseEntity<ApiResponse<ChatReviewListDto>> list(HttpServletRequest http) {
+        return conditionalRead(http, "chat-reviews:list:" + actorScope(http), service.list());
     }
 
     /** 返回持久化阶段、进度、报告和不含正文的来源。 */
     @GetMapping("/{id}")
-    public ApiResponse<ChatReviewRunDetailDto> detail(@PathVariable String id) {
-        return ApiResponse.ok(service.detail(id));
+    public ResponseEntity<ApiResponse<ChatReviewRunDetailDto>> detail(@PathVariable String id,
+            HttpServletRequest http) {
+        return conditionalRead(http, "chat-reviews:detail:" + actorScope(http) + ":" + id, service.detail(id));
     }
 
     /** 从失败运行的原始参数新建一次全范围重试，旧记录保留。 */
@@ -216,5 +226,47 @@ public class ChatReviewController {
         if (value == null) return null;
         if (!value.isTextual()) throw new BadRequestException(field + " 必须是字符串");
         return value.asText();
+    }
+
+    private String actorScope(HttpServletRequest request) {
+        if (currentMember == null || request == null) {
+            return "anonymous";
+        }
+        String accountId = currentMember.accountId(request);
+        String memberId = currentMember.id(request);
+        if (StringUtils.hasText(accountId) || StringUtils.hasText(memberId)) {
+            return (accountId == null ? "" : accountId) + ":" + (memberId == null ? "" : memberId);
+        }
+        return "anonymous";
+    }
+
+    private <T> ResponseEntity<ApiResponse<T>> conditionalRead(HttpServletRequest request, String scopeKey, T payload) {
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String etag = etagFor(scopeKey, payload);
+        String ifNoneMatch = request == null ? null : request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .cacheControl(cacheControl)
+                .eTag(etag)
+                .body(ApiResponse.ok(payload));
+    }
+
+    private String etagFor(String scopeKey, Object payload) {
+        ObjectMapper mapper = json != null ? json : FALLBACK_JSON;
+        try {
+            byte[] serialized = mapper.writeValueAsBytes(payload);
+            byte[] prefix = (scopeKey + ":").getBytes(StandardCharsets.UTF_8);
+            byte[] combined = new byte[prefix.length + serialized.length];
+            System.arraycopy(prefix, 0, combined, 0, prefix.length);
+            System.arraycopy(serialized, 0, combined, prefix.length, serialized.length);
+            return HttpMediaHeaders.strongEtagFromBytes(combined);
+        } catch (JsonProcessingException ex) {
+            return HttpMediaHeaders.strongEtagFromText(scopeKey + ":" + payload);
+        }
     }
 }
