@@ -20,12 +20,23 @@ import cn.wayuwa.wao.dto.CreateProjectRequest;
 import cn.wayuwa.wao.dto.PatchProjectRequest;
 import cn.wayuwa.wao.dto.ProjectDto;
 import cn.wayuwa.wao.mapper.ProjectMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class ProjectServiceTest {
+
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, ProjectEntity.class);
+    }
 
     private PatchProjectRequest membership(List<String> next, List<String> expected) {
         return new PatchProjectRequest(null, null, null, null, null, null, null, null, next, expected);
@@ -281,11 +292,79 @@ class ProjectServiceTest {
         ProjectEntity shared = project("pa", "wg", "[\"wg\",\"wd\"]");
         ProjectEntity wgOnly = project("pb", "wg", "[\"wg\"]");
         ProjectEntity wdOnly = project("pc", "wd", "[\"wd\"]");
-        when(mapper.selectList(null)).thenReturn(List.of(shared, wgOnly, wdOnly));
+        when(mapper.selectList(any())).thenReturn(List.of(shared, wgOnly, wdOnly));
         when(activities.forProjects(anyCollection())).thenReturn(Map.of());
 
         assertThat(service.list("wd").stream().map(ProjectDto::id)).containsExactly("pa", "pc");
         assertThat(service.list("wg").stream().map(ProjectDto::id)).containsExactly("pa", "pb");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<ProjectEntity>> query = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(mapper, org.mockito.Mockito.times(2)).selectList(query.capture());
+        assertThat(query.getValue()).isNotNull();
+        assertThat(query.getValue().getSqlSelect())
+                .isEqualTo("id,name,area,status,health,progress,owner_id,start_date,due_date,visibility,updated_label,goal,detail_json,notify_enabled");
+    }
+
+    @Test
+    void listLightweightAndListEtagUseExplicitProjectionAndPreserveVisibilityAndDto() {
+        ProjectEntity full = project("pa", "wg", "[\"wg\",\"wd\"]");
+        full.setArea("career");
+        full.setStatus("进行中");
+        full.setHealth("良好");
+        full.setProgress(75);
+        full.setStartDate("2026-07-01");
+        full.setDueDate("2026-12-31");
+        full.setVisibility("组织内 2 人 · 可查看");
+        full.setUpdatedLabel("刚刚");
+        full.setGoal("核心目标");
+        full.setNotifyEnabled(false);
+        full.setDetailJson("{\"members\":[\"wg\",\"wd\"],\"icon\":\"ri-rocket-line\",\"taskGroups\":[{\"id\":\"g1\",\"name\":\"一期\"}]}");
+        ProjectEntity privateWd = project("pb", "wd", "[\"wd\"]");
+        privateWd.setVisibility("仅自己可见");
+        privateWd.setGoal("私密目标");
+
+        when(mapper.selectList(any())).thenReturn(List.of(full, privateWd));
+        when(activities.stampForProjects(anyCollection())).thenReturn("stamp-1");
+
+        List<ProjectDto> light = service.listLightweight("wg");
+        assertThat(light).hasSize(1);
+        ProjectDto dto = light.get(0);
+        assertThat(dto.id()).isEqualTo("pa");
+        assertThat(dto.name()).isEqualTo("项目 pa");
+        assertThat(dto.area()).isEqualTo("career");
+        assertThat(dto.status()).isEqualTo("进行中");
+        assertThat(dto.health()).isEqualTo("良好");
+        assertThat(dto.progress()).isEqualTo(75);
+        assertThat(dto.owner()).isEqualTo("wg");
+        assertThat(dto.members()).containsExactly("wg", "wd");
+        assertThat(dto.start()).isEqualTo("2026-07-01");
+        assertThat(dto.due()).isEqualTo("2026-12-31");
+        assertThat(dto.visibility()).isEqualTo("组织内 2 人 · 可查看");
+        assertThat(dto.updated()).isEqualTo("刚刚");
+        assertThat(dto.goal()).isEqualTo("核心目标");
+        assertThat(dto.icon()).isEqualTo("ri-rocket-line");
+        assertThat(dto.notifyEnabled()).isFalse();
+        assertThat(dto.taskGroups()).extracting(cn.wayuwa.wao.dto.TaskGroupDto::id).containsExactly("g1");
+        verify(activities, never()).forProjects(anyCollection());
+
+        String etagBefore = service.listEtag("wg");
+        privateWd.setGoal("私密目标已改");
+        String etagAfterInvisibleChange = service.listEtag("wg");
+        assertThat(etagAfterInvisibleChange).isEqualTo(etagBefore);
+
+        full.setVisibility("项目成员 2 人 · 可查看");
+        String etagAfterVisibleChange = service.listEtag("wg");
+        assertThat(etagAfterVisibleChange).isNotEqualTo(etagBefore);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<ProjectEntity>> query = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(mapper, org.mockito.Mockito.times(4)).selectList(query.capture());
+        assertThat(query.getAllValues()).allSatisfy(w -> {
+            assertThat(w).isNotNull();
+            assertThat(w.getSqlSelect())
+                    .isEqualTo("id,name,area,status,health,progress,owner_id,start_date,due_date,visibility,updated_label,goal,detail_json,notify_enabled");
+        });
     }
 
     @Test

@@ -7,16 +7,20 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import cn.wayuwa.wao.domain.ProjectEntity;
 import cn.wayuwa.wao.domain.MemberEntity;
@@ -26,12 +30,25 @@ import cn.wayuwa.wao.mapper.MemberMapper;
 import cn.wayuwa.wao.mapper.MemberPreferenceMapper;
 import cn.wayuwa.wao.mapper.ProjectMapper;
 import cn.wayuwa.wao.mapper.TaskMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class DailyGuidanceServiceTest {
+
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, MemberEntity.class);
+        TableInfoHelper.initTableInfo(assistant, TaskEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProjectEntity.class);
+    }
 
     private final MemberPreferenceMapper preferenceMapper = mock(MemberPreferenceMapper.class);
     private final MemberMapper memberMapper = mock(MemberMapper.class);
@@ -65,7 +82,7 @@ class DailyGuidanceServiceTest {
         when(assistant.status()).thenReturn(new AssistantStatusDto(true, "已连接本地节点"));
         when(taskMapper.selectList(any())).thenReturn(List.of(
                 task(), completedTask("复盘一次架构返工", 2), completedTask("过期的旧任务", 40)));
-        when(projectMapper.selectBatchIds(any())).thenReturn(List.of(project()));
+        when(projectMapper.selectList(any())).thenReturn(List.of(project()));
         when(assistant.dailyGuidanceAnswer(contains("L1 写代码"), eq("wg"), contains("明天我就要去上班了")))
                 .thenReturn("## 今天看到的成长信号\n\n复盘一次架构返工。\n\n"
                         + "## 换个角度\n\n从实现走向判断。\n\n"
@@ -113,7 +130,7 @@ class DailyGuidanceServiceTest {
         }).when(preferenceMapper).upsert(eq("wg"), eq(DailyGuidanceService.PREFERENCE_KEY), any());
         when(assistant.status()).thenReturn(new AssistantStatusDto(true, "已连接本地节点"));
         when(taskMapper.selectList(any())).thenReturn(List.of(task()));
-        when(projectMapper.selectBatchIds(any())).thenReturn(List.of(project()));
+        when(projectMapper.selectList(any())).thenReturn(List.of(project()));
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         when(assistant.dailyGuidanceAnswer(any(), eq("wg"), any())).thenAnswer(ignored -> {
@@ -135,7 +152,7 @@ class DailyGuidanceServiceTest {
     @Test
     void warmupPreparesOnlyMissingMembersAndContinuesAfterOneFailure() {
         LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
-        when(memberMapper.selectList(null)).thenReturn(List.of(member("cached"), member("failed"), member("ready")));
+        when(memberMapper.selectList(any())).thenReturn(List.of(member("cached"), member("failed"), member("ready")));
         when(preferenceMapper.find("cached", DailyGuidanceService.PREFERENCE_KEY)).thenReturn(
                 "{\"date\":\"" + today + "\",\"content\":\"已有建议\","
                         + "\"generatedAt\":\"2026-08-13T08:00:00\",\"focus\":[]}");
@@ -158,7 +175,7 @@ class DailyGuidanceServiceTest {
 
     @Test
     void warmupDefersAllMissingMembersWhileCodexIsOffline() {
-        when(memberMapper.selectList(null)).thenReturn(List.of(member("wg"), member("wd")));
+        when(memberMapper.selectList(any())).thenReturn(List.of(member("wg"), member("wd")));
         when(assistant.status()).thenReturn(new AssistantStatusDto(false, "未检测到在线的本地 Codex"));
 
         var result = service.prepareMissingForAllMembers();
@@ -167,6 +184,93 @@ class DailyGuidanceServiceTest {
         assertThat(result.failed()).isEqualTo(2);
         assertThat(result.lastError()).contains("未检测到在线");
         verify(assistant, never()).dailyGuidanceAnswer(any(), any(), any());
+    }
+
+    @Test
+    void warmupUsesMinimalMemberIdProjection() {
+        when(memberMapper.selectList(any())).thenReturn(List.of());
+
+        var result = service.prepareMissingForAllMembers();
+
+        assertThat(result.members()).isZero();
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<MemberEntity>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(memberMapper).selectList(captor.capture());
+        assertThat(captor.getValue()).isNotNull();
+        assertThat(captor.getValue().getSqlSelect()).isEqualTo("id");
+    }
+
+    @Test
+    void generateUsesMinimalTaskAndProjectProjectionsWithoutDetailJson() {
+        when(preferenceMapper.find("wg", DailyGuidanceService.PREFERENCE_KEY)).thenReturn(null);
+        when(assistant.status()).thenReturn(new AssistantStatusDto(true, "已连接本地节点"));
+        when(taskMapper.selectList(any())).thenReturn(List.of(task(), completedTask("最近完成任务", 1)));
+        when(projectMapper.selectList(any())).thenReturn(List.of(project()));
+        when(assistant.dailyGuidanceAnswer(any(), eq("wg"), any())).thenReturn("## 今日启发");
+
+        service.generate("wg", false);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<TaskEntity>> taskCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(taskMapper, times(2)).selectList(taskCaptor.capture());
+        List<LambdaQueryWrapper<TaskEntity>> taskQueries = taskCaptor.getAllValues();
+        assertThat(taskQueries.get(0).getSqlSelect())
+                .isEqualTo("title,status,due_date,project_id,description")
+                .doesNotContain("detail_json");
+        assertThat(taskQueries.get(1).getSqlSelect())
+                .isEqualTo("title,status,completed_at,project_id,description")
+                .doesNotContain("detail_json");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<ProjectEntity>> projectCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(projectMapper).selectList(projectCaptor.capture());
+        assertThat(projectCaptor.getValue().getSqlSelect())
+                .isEqualTo("id,name")
+                .doesNotContain("detail_json");
+        verify(projectMapper, never()).selectBatchIds(any());
+    }
+
+    @Test
+    void loadProjectsByIdsReturnsEmptyEarlyAndChunksOver500() {
+        assertThat(service.loadProjectsByIds(null)).isEmpty();
+        assertThat(service.loadProjectsByIds(List.of())).isEmpty();
+        assertThat(service.loadProjectsByIds(List.of("", "   "))).isEmpty();
+        verifyNoInteractions(projectMapper);
+
+        List<String> ids = new ArrayList<>();
+        IntStream.range(0, 1050).forEach(i -> ids.add("p-" + i));
+        ids.add("p-0");
+        ids.add(" ");
+        when(projectMapper.selectList(any())).thenAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            LambdaQueryWrapper<ProjectEntity> wrapper = invocation.getArgument(0);
+            assertThat(wrapper.getSqlSelect()).isEqualTo("id,name");
+            assertThat(wrapper.getSqlSegment()).contains("id IN");
+            List<ProjectEntity> batch = new ArrayList<>();
+            for (Object val : wrapper.getParamNameValuePairs().values()) {
+                ProjectEntity p = new ProjectEntity();
+                p.setId(String.valueOf(val));
+                p.setName("项目-" + val);
+                batch.add(p);
+            }
+            return batch;
+        });
+
+        Map<String, ProjectEntity> loaded = service.loadProjectsByIds(ids);
+
+        assertThat(loaded).hasSize(1050);
+        assertThat(loaded.get("p-0").getName()).isEqualTo("项目-p-0");
+        assertThat(loaded.get("p-1049").getName()).isEqualTo("项目-p-1049");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<ProjectEntity>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(projectMapper, times(3)).selectList(captor.capture());
+        List<Integer> chunkSizes = captor.getAllValues().stream()
+                .map(w -> w.getParamNameValuePairs().size())
+                .toList();
+        assertThat(chunkSizes).containsExactly(500, 500, 50);
+        verify(projectMapper, never()).selectBatchIds(any());
     }
 
     private MemberEntity member(String id) {
