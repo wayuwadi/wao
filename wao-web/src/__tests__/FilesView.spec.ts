@@ -53,6 +53,18 @@ function hostedPage(revision = 0): HostedPage {
   return { id: 'revision-page', title: '原始网页', slug: 'original', fileName: 'original.html', hasIcon: false, updatedAt: '11月6日', url: '/api/pages/original', revision }
 }
 
+async function chooseRowAction(wrapper: ReturnType<typeof mount>, targetName: string, actionLabel: string) {
+  await wrapper.get(`[aria-label="更多操作 ${targetName}"]`).trigger('click')
+  await flushPromises()
+  const item = [
+    ...wrapper.findAll('[role="menuitem"]'),
+    ...Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(el => new DOMWrapper(el)),
+  ].find(node => node.text().trim() === actionLabel)
+  if (!item) throw new Error(`Menu action not found: ${actionLabel}`)
+  await item.trigger('click')
+  await flushPromises()
+}
+
 describe('FilesView', () => {
   it.each(['files', 'img', 'pages'] as const)('切换账号恢复%s搜索时保留该账号页码，只有用户搜索才重置', async tab => {
     const pinia = createPinia(), session = useSessionStore(pinia)
@@ -135,13 +147,13 @@ describe('FilesView', () => {
     const save = vi.spyOn(data, 'saveHostedPage').mockResolvedValue({ ...original, revision: 1 })
     await flushPromises()
     await wrapper.findAll('.seg-btn')[2]!.trigger('click')
-    await wrapper.get('[aria-label="修改网页 原始网页"]').trigger('click')
+    await chooseRowAction(wrapper, '原始网页', '修改网页')
     data.hostedPages[0]!.revision = 8
     await wrapper.get('.page-dialog input').setValue('我的网页')
     await wrapper.get('.page-dialog').trigger('submit')
     await flushPromises()
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: original.id, expectedRevision: 0, title: '我的网页' }))
-    await wrapper.get('[title="重新上传 HTML"]').trigger('click')
+    await chooseRowAction(wrapper, '原始网页', '重新上传 HTML')
     expect(wrapper.findComponent({ name: 'AssetReplaceModal' }).props('target')).toEqual(expect.objectContaining({ kind: 'html', id: original.id, revision: 8 }))
     wrapper.unmount()
   })
@@ -155,7 +167,7 @@ describe('FilesView', () => {
     const save = vi.spyOn(data, 'saveHostedPage').mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict).mockResolvedValueOnce({ ...original, revision: 7 })
     vi.mocked(data.refreshHostedPages).mockResolvedValueOnce(false)
     await wrapper.findAll('.seg-btn')[2]!.trigger('click')
-    await wrapper.get('[aria-label="修改网页 原始网页"]').trigger('click')
+    await chooseRowAction(wrapper, '原始网页', '修改网页')
     const inputs = wrapper.findAll('.page-dialog input:not([type="file"])')
     await inputs[0]!.setValue('我的草稿标题')
     await inputs[1]!.setValue('my-draft-link')
@@ -197,7 +209,7 @@ describe('FilesView', () => {
     const save = vi.spyOn(data, 'saveHostedPage').mockRejectedValueOnce(Object.assign(new Error('网页已更新'), { status: 409 })).mockResolvedValueOnce({ ...original, revision: 5 })
     vi.mocked(data.refreshHostedPages).mockImplementationOnce(async () => { data.hostedPages = [{ ...original, title: '最新标题', slug: 'latest', revision: 4 }]; return true })
     await wrapper.findAll('.seg-btn')[2]!.trigger('click')
-    await wrapper.get('[aria-label="修改网页 原始网页"]').trigger('click')
+    await chooseRowAction(wrapper, '原始网页', '修改网页')
     const html = new File(['html'], 'draft.html', { type: 'text/html' })
     await wrapper.get('.html-picker').trigger('drop', { dataTransfer: { files: [html] } })
     await wrapper.get('.page-dialog').trigger('submit')
@@ -222,7 +234,7 @@ describe('FilesView', () => {
     let resolveRead!: (value: boolean) => void
     vi.mocked(data.refreshHostedPages).mockImplementationOnce(() => new Promise(resolve => { resolveRead = resolve }))
     await wrapper.findAll('.seg-btn')[2]!.trigger('click')
-    await wrapper.get('[aria-label="修改网页 原始网页"]').trigger('click')
+    await chooseRowAction(wrapper, '原始网页', '修改网页')
     await wrapper.get('.page-dialog input').setValue('旧账号草稿')
     await wrapper.get('.page-dialog').trigger('submit')
     await flushPromises()
@@ -231,7 +243,7 @@ describe('FilesView', () => {
     await flushPromises()
     data.hostedPages = [{ ...hostedPage(20), title: '新账号网页' }]
     await wrapper.findAll('.seg-btn')[2]!.trigger('click')
-    await wrapper.get('[aria-label="修改网页 新账号网页"]').trigger('click')
+    await chooseRowAction(wrapper, '新账号网页', '修改网页')
     resolveRead(true)
     await flushPromises()
     expect(wrapper.find('.page-conflict').exists()).toBe(false)
@@ -340,7 +352,7 @@ async function chooseOption(wrapper: ReturnType<typeof mount>, ariaLabel: string
     await wrapper.findAll('.seg-btn')[1]!.trigger('click')
     await flushPromises()
     expect(wrapper.get('.img-open img').attributes('src')).toBe('/api/images/im-1/preview')
-    await wrapper.get('.img-actions button').trigger('click')
+    await chooseRowAction(wrapper, '封面.png', '复制图片')
     expect(copyImageWithToast).toHaveBeenCalledWith('/api/images/im-1/raw')
     expect(wrapper.get('.img-open').element.tagName).toBe('BUTTON')
     expect(wrapper.get('.img-open').attributes('aria-label')).toBe('预览图片 封面.png')
@@ -916,7 +928,7 @@ async function chooseOption(wrapper: ReturnType<typeof mount>, ariaLabel: string
       },
     })
     await flushPromises()
-    await wrapper.get('button[title="重新上传文件"]').trigger('click')
+    await chooseRowAction(wrapper, '保留名称', '重新上传')
     const modal = wrapper.findComponent({ name: 'AssetReplaceModal' })
     expect(modal.props('target')).toEqual(
       expect.objectContaining({ kind: 'file', id: 'f1', name: '保留名称' }),
@@ -924,7 +936,7 @@ async function chooseOption(wrapper: ReturnType<typeof mount>, ariaLabel: string
     modal.vm.$emit('close')
     await flushPromises()
     await wrapper.findAll('.seg-btn')[2]!.trigger('click')
-    await wrapper.get('button[title="重新上传 HTML"]').trigger('click')
+    await chooseRowAction(wrapper, '原页面', '重新上传 HTML')
     expect(wrapper.findComponent({ name: 'AssetReplaceModal' }).props('target')).toEqual({
       kind: 'html',
       id: 'h1',

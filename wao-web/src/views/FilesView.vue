@@ -37,10 +37,12 @@ import WaoSelect from '@/components/ui/WaoSelect.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoField from '@/components/ui/WaoField.vue'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import FileSettingsModal from '@/components/overlays/FileSettingsModal.vue'
 import { fetchFileSettings, type FileSettings } from '@/api/system'
-import type { FileItem, HostedPage } from '@/types'
+import type { FileItem, HostedPage, ImageItem } from '@/types'
+import type { ContextAction } from '@/types/contextAction'
 import AssetPreviewModal, { type AssetPreview } from '@/components/files/AssetPreviewModal.vue'
 import FileDisplayNameEditor from '@/components/files/FileDisplayNameEditor.vue'
 import AssetReplaceModal, { type ReplacementTarget } from '@/components/files/AssetReplaceModal.vue'
@@ -873,6 +875,239 @@ function openImage(url: string) {
 function isMarkdown(name: string) {
   return /\.(?:md|markdown)$/i.test(name)
 }
+const actionMenu = ref<InstanceType<typeof ContextActionMenu> | null>(null)
+const isolationHelpOpen = ref(false)
+const isolationHelpWrap = ref<HTMLElement | null>(null)
+
+function closeIsolationHelp() {
+  if (!isolationHelpOpen.value) return
+  isolationHelpOpen.value = false
+}
+
+function onIsolationOutsidePointerDown(event: PointerEvent) {
+  if (event.target instanceof Node && isolationHelpWrap.value?.contains(event.target)) return
+  closeIsolationHelp()
+}
+
+function onIsolationKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') closeIsolationHelp()
+}
+
+watch(isolationHelpOpen, (open) => {
+  if (open) {
+    window.addEventListener('pointerdown', onIsolationOutsidePointerDown, true)
+    window.addEventListener('keydown', onIsolationKeydown)
+  } else {
+    window.removeEventListener('pointerdown', onIsolationOutsidePointerDown, true)
+    window.removeEventListener('keydown', onIsolationKeydown)
+  }
+})
+
+function isInteractiveRowTarget(target: EventTarget | null) {
+  if (!(target instanceof Element)) return false
+  return Boolean(
+    target.closest(
+      'button, a, input, textarea, select, [contenteditable="true"], .file-actions, .rename-row',
+    ),
+  )
+}
+
+function canPreviewFile(file: FileItem) {
+  return Boolean(
+    file.id && (isReadableText(file.name) || isPlayableVideo(file.name, file.contentType || '')),
+  )
+}
+
+function openFilePreview(file: FileItem) {
+  if (!canPreviewFile(file) || !file.id) return
+  preview.value = isPlayableVideo(file.name, file.contentType || '')
+    ? {
+        kind: 'video',
+        originalName: file.name,
+        id: file.id,
+        name: fileDisplayName(file),
+        url: `/api/files/${encodeURIComponent(file.id)}/stream`,
+        downloadUrl: absoluteUrl(file.link),
+        mediaType: file.contentType || undefined,
+      }
+    : {
+        kind: isMarkdown(file.name) ? 'markdown' : 'text',
+        originalName: file.name,
+        id: file.id,
+        name: fileDisplayName(file),
+      }
+}
+
+function onFileRowClick(event: MouseEvent, file: FileItem) {
+  if (isInteractiveRowTarget(event.target)) return
+  openFilePreview(file)
+}
+
+function triggerDirectDownload(url: string) {
+  const link = document.createElement('a')
+  link.href = url
+  link.rel = 'noopener'
+  link.style.display = 'none'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+}
+
+function fileMenuActions(file: FileItem): ContextAction[] {
+  const actions: ContextAction[] = []
+  if (canPreviewFile(file)) {
+    actions.push({
+      id: 'preview',
+      label: '站内预览',
+      icon: 'ri-eye-line',
+      run: () => openFilePreview(file),
+    })
+  }
+  actions.push({
+    id: 'download',
+    label: '直接下载',
+    icon: 'ri-download-2-line',
+    run: () => triggerDirectDownload(absoluteUrl(file.link)),
+  })
+  if (file.id) {
+    actions.push({
+      id: 'replace',
+      label: '重新上传',
+      icon: 'ri-upload-2-line',
+      run: () => {
+        replacement.value = {
+          kind: 'file',
+          id: file.id!,
+          name: fileDisplayName(file),
+          url: fileShareUrl(file.id!),
+        }
+      },
+    })
+  }
+  actions.push({
+    id: 'delete',
+    label: '删除文件',
+    icon: 'ri-delete-bin-line',
+    danger: true,
+    separatorBefore: true,
+    run: () => removeFile(file.id, fileDisplayName(file)),
+  })
+  return actions
+}
+
+function openFileMenu(event: MouseEvent | KeyboardEvent, file: FileItem, anchor?: HTMLElement) {
+  closeIsolationHelp()
+  void actionMenu.value?.openAt(event, fileDisplayName(file), fileMenuActions(file), anchor)
+}
+
+function imageMenuActions(image: ImageItem): ContextAction[] {
+  const actions: ContextAction[] = [
+    {
+      id: 'preview',
+      label: '查看原图',
+      icon: 'ri-eye-line',
+      run: () => openImage(image.url),
+    },
+    {
+      id: 'copy-image',
+      label: '复制图片',
+      icon: 'ri-file-copy-line',
+      run: () => copyImageWithToast(image.url),
+    },
+  ]
+  const thumbKey = image.previewUrl || image.url
+  if (failedThumbnails.value.has(thumbKey)) {
+    actions.push({
+      id: 'retry-thumbnail',
+      label: '重试缩略图',
+      icon: 'ri-refresh-line',
+      run: () => retryThumbnail(thumbKey),
+    })
+  }
+  if (image.id) {
+    actions.push({
+      id: 'delete',
+      label: '删除图片',
+      icon: 'ri-delete-bin-line',
+      danger: true,
+      separatorBefore: true,
+      run: () => removeImage(image.id, image.name),
+    })
+  }
+  return actions
+}
+
+function openImageMenu(event: MouseEvent | KeyboardEvent, image: ImageItem, anchor?: HTMLElement) {
+  closeIsolationHelp()
+  void actionMenu.value?.openAt(event, image.name, imageMenuActions(image), anchor)
+}
+
+function openHostedPagePreview(page: HostedPage) {
+  if (page.published === false) return
+  preview.value = {
+    kind: 'html',
+    name: page.title,
+    url: page.url,
+    sourceType: page.sourceType,
+  }
+}
+
+function onHostedPageRowClick(event: MouseEvent, page: HostedPage) {
+  if (isInteractiveRowTarget(event.target)) return
+  openHostedPagePreview(page)
+}
+
+function hostedPageMenuActions(page: HostedPage): ContextAction[] {
+  const actions: ContextAction[] = []
+  if (page.published !== false) {
+    actions.push({
+      id: 'preview',
+      label: '站内预览',
+      icon: 'ri-eye-line',
+      run: () => openHostedPagePreview(page),
+    })
+  }
+  actions.push(
+    {
+      id: 'replace',
+      label: '重新上传 HTML',
+      icon: 'ri-upload-2-line',
+      run: () => replacePage(page),
+    },
+    {
+      id: 'edit',
+      label: '修改网页',
+      icon: 'ri-edit-line',
+      run: () => openPageDialog(page),
+    },
+  )
+  if (page.published !== undefined && page.revision !== undefined) {
+    actions.push({
+      id: 'toggle-publish',
+      label: page.published ? '下线' : '重新发布',
+      icon: page.published ? 'ri-eye-off-line' : 'ri-upload-cloud-2-line',
+      run: () => togglePublication(page),
+    })
+  }
+  actions.push({
+    id: 'delete',
+    label: '删除网页',
+    icon: 'ri-delete-bin-line',
+    danger: true,
+    separatorBefore: true,
+    run: () => removePage(page),
+  })
+  return actions
+}
+
+function openHostedPageMenu(
+  event: MouseEvent | KeyboardEvent,
+  page: HostedPage,
+  anchor?: HTMLElement,
+) {
+  closeIsolationHelp()
+  void actionMenu.value?.openAt(event, page.title, hostedPageMenuActions(page), anchor)
+}
 function projectName(projectId?: string | null) {
   return projectId ? projectNames.value.get(projectId) || projectId : ''
 }
@@ -930,9 +1165,15 @@ watch(
   },
   { immediate: true, flush: 'post' },
 )
+watch(tab, () => {
+  actionMenu.value?.close()
+  closeIsolationHelp()
+})
 watch(
   () => `${session.account?.accountId}:${session.userId}`,
   () => {
+    actionMenu.value?.close()
+    closeIsolationHelp()
     catalog.value = props.startSection !== 'all'
     pageGeneration++
     pageDialog.value = false
@@ -959,6 +1200,9 @@ watch(
 )
 watch(() => route?.query.material, key => { if (key) catalog.value = false })
 onBeforeUnmount(() => {
+  actionMenu.value?.close()
+  window.removeEventListener('pointerdown', onIsolationOutsidePointerDown, true)
+  window.removeEventListener('keydown', onIsolationKeydown)
   pageGeneration++
   settingsGeneration++
   pendingPageLeave?.(false)
@@ -1235,8 +1479,13 @@ onBeforeUnmount(() => {
             :key="f.id || i"
             class="file-row"
             :data-file-id="f.id"
-            :class="{ 'search-target': route?.query.file === f.id }"
+            :class="{
+              'search-target': route?.query.file === f.id,
+              'is-previewable': canPreviewFile(f),
+            }"
             tabindex="-1"
+            @click="onFileRowClick($event, f)"
+            @contextmenu.prevent="openFileMenu($event, f)"
           >
             <div class="file-icon"><i aria-hidden="true" :class="f.icon"></i></div>
             <div class="file-main">
@@ -1246,61 +1495,22 @@ onBeforeUnmount(() => {
             <span class="file-size">{{ f.size }}</span>
             <div class="file-actions">
               <button
-                v-if="f.id && (isReadableText(f.name) || isPlayableVideo(f.name, f.contentType || ''))"
-                class="copy-btn"
-                title="站内预览文件"
-                @click="
-                  preview = isPlayableVideo(f.name, f.contentType || '')
-                    ? {
-                        kind: 'video',
-                        originalName: f.name,
-                        id: f.id,
-                        name: fileDisplayName(f),
-                        url: `/api/files/${encodeURIComponent(f.id)}/stream`,
-                        downloadUrl: absoluteUrl(f.link),
-                        mediaType: f.contentType || undefined,
-                      }
-                    : { kind: isMarkdown(f.name) ? 'markdown' : 'text', originalName: f.name, id: f.id, name: fileDisplayName(f) }
-                "
-              >
-                <i aria-hidden="true" class="ri-eye-line"></i>预览
-              </button>
-              <button
+                type="button"
                 class="copy-btn"
                 title="复制分享链接（对方需人工点击并通过校验）"
-                @click="copyText(f.id ? fileShareUrl(f.id) : absoluteUrl(f.link), '已复制分享链接')"
+                @click.stop="copyText(f.id ? fileShareUrl(f.id) : absoluteUrl(f.link), '已复制分享链接')"
               >
                 <i aria-hidden="true" class="ri-links-line"></i>复制链接
               </button>
               <button
-                v-if="f.id"
-                class="copy-btn"
-                title="重新上传文件"
-                @click="
-                  replacement = {
-                    kind: 'file',
-                    id: f.id,
-                    name: fileDisplayName(f),
-                    url: fileShareUrl(f.id),
-                  }
-                "
+                type="button"
+                class="dl-btn more-btn"
+                title="更多操作"
+                :aria-label="`更多操作 ${fileDisplayName(f)}`"
+                aria-haspopup="menu"
+                @click.stop="openFileMenu($event, f, $event.currentTarget as HTMLElement)"
               >
-                <i aria-hidden="true" class="ri-upload-2-line"></i>重新上传
-              </button>
-              <a
-                class="dl-btn"
-                title="直接下载"
-                :aria-label="`下载 ${fileDisplayName(f)}`"
-                :href="absoluteUrl(f.link)"
-                ><i aria-hidden="true" class="ri-download-2-line"></i
-              ></a>
-              <button
-                class="dl-btn danger"
-                title="删除"
-                :aria-label="`删除文件 ${fileDisplayName(f)}`"
-                @click="removeFile(f.id, fileDisplayName(f))"
-              >
-                <i aria-hidden="true" class="ri-delete-bin-line"></i>
+                <i aria-hidden="true" class="ri-more-2-fill"></i>
               </button>
             </div>
           </div>
@@ -1369,9 +1579,15 @@ onBeforeUnmount(() => {
           <template #actions><WaoButton @click="clearFilters">清除筛选</WaoButton></template>
         </WaoEmptyState>
         <div v-if="filteredImages.length" class="img-grid">
-          <div v-for="(im, i) in visibleImages" :key="im.id ?? i" class="img-card">
+          <div
+            v-for="(im, i) in visibleImages"
+            :key="im.id ?? i"
+            class="img-card"
+            @contextmenu.prevent="openImageMenu($event, im)"
+          >
             <div class="img-thumb">
               <button
+                type="button"
                 class="img-open"
                 :aria-label="`预览图片 ${im.name}`"
                 @click="openImage(im.url)"
@@ -1389,15 +1605,6 @@ onBeforeUnmount(() => {
                   >缩略图未加载<br />点击查看原图</span
                 >
               </button>
-              <button
-                v-if="im.id"
-                class="img-del"
-                title="从图床删除"
-                :aria-label="`删除图片 ${im.name}`"
-                @click.stop="removeImage(im.id, im.name)"
-              >
-                <i aria-hidden="true" class="ri-delete-bin-line"></i>
-              </button>
             </div>
             <div class="img-info">
               <div class="img-name" :title="im.name">{{ im.name }}</div>
@@ -1405,17 +1612,30 @@ onBeforeUnmount(() => {
               <div v-if="im.projectId" class="img-meta">项目 · {{ projectName(im.projectId) }}</div>
               <button
                 v-if="failedThumbnails.has(im.previewUrl || im.url)"
+                type="button"
                 class="img-copy"
                 @click="retryThumbnail(im.previewUrl || im.url)"
               >
                 重试缩略图
               </button>
               <div class="img-actions">
-                <button type="button" class="img-copy" @click="copyImageWithToast(im.url)">
-                  <i aria-hidden="true" class="ri-file-copy-line"></i>复制图片
-                </button>
-                <button type="button" class="img-copy" aria-label="复制图片链接" @click="copyImageLink(im.url)">
+                <button
+                  type="button"
+                  class="img-copy"
+                  aria-label="复制图片链接"
+                  @click="copyImageLink(im.url)"
+                >
                   <i aria-hidden="true" class="ri-links-line"></i>复制链接
+                </button>
+                <button
+                  type="button"
+                  class="dl-btn more-btn"
+                  title="更多操作"
+                  :aria-label="`更多操作 ${im.name}`"
+                  aria-haspopup="menu"
+                  @click.stop="openImageMenu($event, im, $event.currentTarget as HTMLElement)"
+                >
+                  <i aria-hidden="true" class="ri-more-2-fill"></i>
                 </button>
               </div>
             </div>
@@ -1433,9 +1653,27 @@ onBeforeUnmount(() => {
     </template>
 
     <template v-else>
-      <div class="note">
-        上传单文件 HTML，自定义公网链接后缀、浏览器标题和 icon。页面脚本在隔离环境中运行，无法读取
-        WAO 登录态。
+      <div class="note page-note">
+        <span>上传单文件 HTML，自定义公网链接后缀、浏览器标题和 icon。</span>
+        <span ref="isolationHelpWrap" class="isolation-help-wrap">
+          <button
+            type="button"
+            class="isolation-help-trigger"
+            aria-label="运行环境与安全说明"
+            :aria-expanded="isolationHelpOpen"
+            title="页面脚本在隔离环境中运行，无法读取 WAO 登录态。"
+            @click="isolationHelpOpen = !isolationHelpOpen"
+          >
+            <i aria-hidden="true" class="ri-question-line"></i>
+          </button>
+          <div
+            v-if="isolationHelpOpen"
+            class="isolation-help-popover"
+            role="tooltip"
+          >
+            页面脚本在隔离环境中运行，无法读取 WAO 登录态。
+          </div>
+        </span>
       </div>
       <div class="page-source-bar" role="group" aria-label="网页托管类型">
         <span>类型</span>
@@ -1493,7 +1731,14 @@ onBeforeUnmount(() => {
         <template #actions><WaoButton @click="clearFilters">清除筛选</WaoButton></template>
       </WaoEmptyState>
       <div v-if="filteredHostedPages.length" class="file-list">
-        <div v-for="page in visibleHostedPages" :key="page.id" class="file-row">
+        <div
+          v-for="page in visibleHostedPages"
+          :key="page.id"
+          class="file-row"
+          :class="{ 'is-previewable': page.published !== false }"
+          @click="onHostedPageRowClick($event, page)"
+          @contextmenu.prevent="openHostedPageMenu($event, page)"
+        >
           <div class="file-icon"><i aria-hidden="true" class="ri-html5-line"></i></div>
           <div class="file-main">
             <div class="file-name page-name">
@@ -1512,48 +1757,31 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="file-actions">
-            <button v-if="page.published!==undefined && page.revision!==undefined" class="copy-btn" @click="togglePublication(page)">{{ page.published ? '下线' : '重新发布' }}</button>
-            <button v-if="page.published!==false" class="copy-btn" @click="copyText(absoluteUrl(page.url), '已复制公网链接')">
+            <button
+              v-if="page.published !== false"
+              type="button"
+              class="copy-btn"
+              @click.stop="copyText(absoluteUrl(page.url), '已复制公网链接')"
+            >
               <i aria-hidden="true" class="ri-links-line"></i>复制链接
             </button>
             <button
-              class="dl-btn"
-              v-if="page.published!==false"
-              title="站内预览"
-              :aria-label="`预览网页 ${page.title}`"
-              @click="
-                preview = {
-                  kind: 'html',
-                  name: page.title,
-                  url: page.url,
-                  sourceType: page.sourceType,
-                }
-              "
-            >
-              <i aria-hidden="true" class="ri-eye-line"></i>
-            </button>
-            <button
+              v-else-if="page.revision !== undefined"
+              type="button"
               class="copy-btn"
-              title="重新上传 HTML"
-              @click="replacePage(page)"
+              @click.stop="togglePublication(page)"
             >
-              <i aria-hidden="true" class="ri-upload-2-line"></i>重新上传
+              <i aria-hidden="true" class="ri-upload-cloud-2-line"></i>重新发布
             </button>
             <button
-              class="dl-btn"
-              title="修改"
-              :aria-label="`修改网页 ${page.title}`"
-              @click="openPageDialog(page)"
+              type="button"
+              class="dl-btn more-btn"
+              title="更多操作"
+              :aria-label="`更多操作 ${page.title}`"
+              aria-haspopup="menu"
+              @click.stop="openHostedPageMenu($event, page, $event.currentTarget as HTMLElement)"
             >
-              <i aria-hidden="true" class="ri-edit-line"></i>
-            </button>
-            <button
-              class="dl-btn danger"
-              title="删除"
-              :aria-label="`删除网页 ${page.title}`"
-              @click="removePage(page)"
-            >
-              <i aria-hidden="true" class="ri-delete-bin-line"></i>
+              <i aria-hidden="true" class="ri-more-2-fill"></i>
             </button>
           </div>
         </div>
@@ -1749,6 +1977,7 @@ onBeforeUnmount(() => {
       @saved="preview = null"
     />
     <AssetPreviewModal v-if="preview" :asset="preview" @close="preview = null" />
+    <ContextActionMenu ref="actionMenu" />
   </div>
 </template>
 
@@ -1940,6 +2169,53 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-help);
   line-height: var(--wao-line-body);
 }
+.page-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.isolation-help-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.isolation-help-trigger {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--wao-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+}
+.isolation-help-trigger:hover,
+.isolation-help-trigger[aria-expanded='true'] {
+  color: var(--wao-text);
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-control);
+}
+.isolation-help-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: var(--wao-z-popover, 1200);
+  width: max-content;
+  max-width: min(360px, calc(100vw - 32px));
+  padding: 8px 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: var(--wao-line-body);
+  box-shadow: var(--wao-shadow-pop-2);
+}
 .file-drop,
 .img-drop {
   min-height: 120px;
@@ -1957,6 +2233,12 @@ onBeforeUnmount(() => {
   gap: 12px;
   padding: 12px var(--wao-space-2);
   border-bottom: 1px solid var(--wao-divider);
+}
+.file-row.is-previewable {
+  cursor: pointer;
+}
+.file-row.is-previewable:hover:not(.search-target) {
+  background: var(--wao-bg-hover);
 }
 .file-row:last-child {
   border-bottom: 0;
@@ -2090,31 +2372,6 @@ onBeforeUnmount(() => {
 }
 .thumbnail-fallback i {
   font-size: var(--wao-font-title);
-}
-.img-del {
-  position: absolute;
-  right: 6px;
-  top: 6px;
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
-  font: inherit;
-  cursor: pointer;
-  opacity: 0;
-}
-.img-card:hover .img-del,
-.img-card:focus-within .img-del {
-  opacity: 1;
-}
-.img-del:hover {
-  color: var(--wao-danger-strong);
-  background: var(--wao-danger-bg);
 }
 .img-info {
   padding: 10px 12px;
@@ -2434,7 +2691,6 @@ select:focus-visible,
   .copy-btn,
   .dl-btn,
   .img-copy,
-  .img-del,
   .seg-btn,
   .page-source-bar button,
   .resource-select select,
@@ -2445,12 +2701,8 @@ select:focus-visible,
   .btn-primary {
     min-height: 44px;
   }
-  .dl-btn,
-  .img-del {
+  .dl-btn {
     min-width: 44px;
-  }
-  .img-del {
-    opacity: 1;
   }
 }
 @container resource-library (max-width: 900px) {
