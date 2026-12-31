@@ -7,8 +7,15 @@ import { useWaoTimeGlobal } from '@/composables/waoTimeGlobal'
 import { clockTime } from '@/utils/time'
 import type { OrcaNeedsYouSnapshot } from '@/utils/desktopHost'
 import {
+  clearRegiaSnapshotCache,
   hasAnyDesktopOrcaBridge,
+  hasDesktopRegiaBridge,
+  hydrateRegiaSnapshotCache,
+  isRegiaSnapshotStale,
+  refreshRegiaSnapshot,
+  REGIA_PREWARM_STALE_MS,
   resolveRegiaBadgeTone,
+  resolveRegiaSourceMode,
   useRegiaPanoramaSignal,
   type RegiaBadgeTone,
   type RegiaSummaryDto,
@@ -41,9 +48,76 @@ const hasDesktopBridge = ref(hasAnyDesktopOrcaBridge())
 const hasRemoteRelay = ref(false)
 const panoramaSignal = useRegiaPanoramaSignal()
 let relayProbeVersion = 0
+let homeDisposed = false
+let homeWindowBlurred = false
+let prewarmIdleId: number | null = null
+let prewarmTimerId: ReturnType<typeof setTimeout> | null = null
 
 const regiaAvailable = computed(() => hasDesktopBridge.value || hasRemoteRelay.value)
 const regiaRootLabel = computed(() => session.currentUser?.name?.trim() || '我（决策节点）')
+
+function isHomePageActive(): boolean {
+  return !homeDisposed && !homeWindowBlurred && (typeof document === 'undefined' || !document.hidden)
+}
+
+function cancelRegiaPrewarm() {
+  if (prewarmIdleId !== null && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+    window.cancelIdleCallback(prewarmIdleId)
+  }
+  prewarmIdleId = null
+  if (prewarmTimerId !== null) {
+    clearTimeout(prewarmTimerId)
+    prewarmTimerId = null
+  }
+}
+
+function runRegiaPrewarmIfNeeded() {
+  if (!isHomePageActive() || regiaOpen.value) return
+  if (!hasDesktopRegiaBridge()) return
+  if (!isRegiaSnapshotStale(REGIA_PREWARM_STALE_MS, 'desktop')) return
+  void refreshRegiaSnapshot({ force: false, mode: 'desktop' })
+}
+
+function scheduleRegiaPrewarm() {
+  if (!isHomePageActive() || regiaOpen.value) return
+  if (!hasDesktopRegiaBridge()) return
+  if (!isRegiaSnapshotStale(REGIA_PREWARM_STALE_MS, 'desktop')) return
+  if (prewarmIdleId !== null || prewarmTimerId !== null) return
+  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+    prewarmIdleId = window.requestIdleCallback(
+      () => {
+        prewarmIdleId = null
+        runRegiaPrewarmIfNeeded()
+      },
+      { timeout: 2_500 },
+    )
+    return
+  }
+  prewarmTimerId = setTimeout(() => {
+    prewarmTimerId = null
+    runRegiaPrewarmIfNeeded()
+  }, 600)
+}
+
+function onHomeVisibilityChange() {
+  if (typeof document !== 'undefined' && document.hidden) {
+    cancelRegiaPrewarm()
+  } else if (isHomePageActive()) {
+    scheduleRegiaPrewarm()
+  }
+}
+
+function onHomeWindowBlur() {
+  homeWindowBlurred = true
+  cancelRegiaPrewarm()
+}
+
+function onHomeWindowFocus() {
+  homeWindowBlurred = false
+  if (isHomePageActive()) {
+    scheduleRegiaPrewarm()
+  }
+}
 
 function toggleRegiaDeck() {
   regiaOpen.value = !regiaOpen.value
@@ -68,6 +142,7 @@ function onPassiveOrcaUpdate(event: Event) {
     },
     Boolean(detail.running),
   )
+  scheduleRegiaPrewarm()
 }
 
 async function probeRemoteRelayOnce() {
@@ -89,8 +164,11 @@ async function probeRemoteRelayOnce() {
 
 watch(
   () => session.readOwner,
-  () => {
+  (nextOwner, prevOwner) => {
     relayProbeVersion++
+    if (prevOwner && nextOwner !== prevOwner) {
+      clearRegiaSnapshotCache()
+    }
     regiaOpen.value = false
     regiaBadgeTone.value = 'idle'
     hasRemoteRelay.value = false
@@ -228,27 +306,40 @@ watch([previewControlLabel, () => weather.loaded, () => weather.prefs.location],
   void nextTick(syncAsideFade)
 })
 onMounted(() => {
+  homeDisposed = false
+  homeWindowBlurred = false
   hasDesktopBridge.value = hasAnyDesktopOrcaBridge()
+  hydrateRegiaSnapshotCache(resolveRegiaSourceMode())
   window.addEventListener('resize', syncAsideFade)
   window.addEventListener('wao-orca-needs-you-updated', onPassiveOrcaUpdate)
   window.addEventListener('wao-orca-updated', onPassiveOrcaUpdate)
+  window.addEventListener('blur', onHomeWindowBlur)
+  window.addEventListener('focus', onHomeWindowFocus)
+  document.addEventListener('visibilitychange', onHomeVisibilityChange)
   if (typeof ResizeObserver !== 'undefined' && dayAside.value) {
     asideResizeObserver = new ResizeObserver(syncAsideFade)
     asideResizeObserver.observe(dayAside.value)
   }
   void nextTick(syncAsideFade)
+  scheduleRegiaPrewarm()
 })
 onDeactivated(() => {
+  cancelRegiaPrewarm()
   regiaOpen.value = false
 })
 onBeforeUnmount(() => {
+  homeDisposed = true
   relayProbeVersion++
+  cancelRegiaPrewarm()
   regiaOpen.value = false
   asideResizeObserver?.disconnect()
   asideResizeObserver = null
   window.removeEventListener('resize', syncAsideFade)
   window.removeEventListener('wao-orca-needs-you-updated', onPassiveOrcaUpdate)
   window.removeEventListener('wao-orca-updated', onPassiveOrcaUpdate)
+  window.removeEventListener('blur', onHomeWindowBlur)
+  window.removeEventListener('focus', onHomeWindowFocus)
+  document.removeEventListener('visibilitychange', onHomeVisibilityChange)
 })
 </script>
 
@@ -318,7 +409,7 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <div class="home-rest-copy">
+      <div v-if="!regiaOpen" class="home-rest-copy">
         <p class="home-brand-signature" :class="{ 'wao-time-signature': waoTimeActive }">
           <WaoLogo wordmark />
           <span>· {{ waoTimeActive ? '娃与娃Time' : '一呼一吸' }}</span>
@@ -350,7 +441,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="home-companion-space">
+      <div v-if="!regiaOpen" class="home-companion-space">
         <HomeTwinStage
           :dark-visual="waoTimeActive || effective === 'dark'"
           :wao-time="waoTimeActive"
@@ -401,19 +492,12 @@ onBeforeUnmount(() => {
 .home-rest-welcome.is-regia-open {
   height: auto;
   min-height: 100%;
-  grid-template-rows: auto auto minmax(180px, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  align-content: start;
   gap: var(--wao-space-2);
   overflow-x: clip;
   overflow-y: visible;
-  padding-bottom: var(--wao-space-2);
-}
-.home-rest-welcome.is-regia-open .home-rest-copy {
-  align-self: start;
-  padding-top: var(--wao-space-1);
-  padding-bottom: var(--wao-space-2);
-}
-.home-rest-welcome.is-regia-open .home-companion-space {
-  min-height: 180px;
+  padding-bottom: var(--wao-space-3);
 }
 .home-regia-slot {
   grid-column: 1 / -1;
@@ -625,6 +709,10 @@ onBeforeUnmount(() => {
     grid-template-rows: auto auto minmax(260px, 1fr);
     padding: var(--wao-space-2) var(--wao-space-2) 0;
     gap: var(--wao-space-2);
+  }
+  .home-rest-welcome.is-regia-open {
+    grid-template-rows: auto minmax(0, 1fr);
+    padding-bottom: var(--wao-space-2);
   }
   .home-rest-copy {
     padding-bottom: 0;

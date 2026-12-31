@@ -1,6 +1,7 @@
-import { markRaw, ref } from 'vue'
+import { markRaw, ref, shallowRef } from 'vue'
 import {
   aggregateOrcaBots,
+  fetchOrcaNodes,
   ORCA_NODE_STATE_LABELS,
   type OrcaNodesResponse,
 } from '@/api/orcaRelay'
@@ -28,6 +29,9 @@ export type {
 }
 
 export const REGIA_POLL_INTERVAL_MS = 8_000
+export const REGIA_PREWARM_STALE_MS = 30_000
+export const REGIA_CACHE_STORAGE_KEY = 'wao:regia-deck:snapshot:v2'
+export const REGIA_CACHE_MAX_BYTES = 48_000
 export const REGIA_MAX_BOTS = 20
 export const REGIA_MAX_WORKERS_PER_BOT = 6
 export const REGIA_MAX_WORKERS_TOTAL = 40
@@ -199,6 +203,11 @@ function toSafeString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+export function isRegiaPrOpen(state?: string | null): boolean {
+  const normalized = toSafeString(state).toUpperCase()
+  return normalized === '' || normalized === 'OPEN'
+}
+
 export function formatRegiaHostShort(hostName?: string | null, environment?: string | null): string {
   const cleanHost = toSafeString(hostName)
   if (cleanHost) return truncateRegiaText(cleanHost, 24) || '本机'
@@ -357,6 +366,21 @@ export function normalizeRegiaSnapshot(
   const cappedBots = normalizedBots.slice(0, REGIA_MAX_BOTS)
   const allowedBotIds = new Set(cappedBots.map((bot) => bot.id))
 
+  // 预先收集非 OPEN（MERGED / CLOSED 等）PR，防止从 Worker 内联字段回填已合并 PR
+  const excludedPrUrls = new Set<string>()
+  const excludedPrNumbers = new Set<number>()
+  if (Array.isArray(source.openPrs)) {
+    for (const entry of source.openPrs) {
+      if (!entry || typeof entry !== 'object') continue
+      if (isRegiaPrOpen(entry.state)) continue
+      const safeUrl = sanitizeRegiaPrUrl(entry.url)
+      if (safeUrl) excludedPrUrls.add(safeUrl)
+      if (typeof entry.number === 'number' && Number.isFinite(entry.number) && entry.number > 0) {
+        excludedPrNumbers.add(Math.floor(entry.number))
+      }
+    }
+  }
+
   const workerCountByBot = new Map<string, number>()
   const seenWorkerIds = new Set<string>()
   const cappedWorkers: RegiaWorkerDto[] = []
@@ -391,10 +415,13 @@ export function normalizeRegiaSnapshot(
           ? Math.floor(entry.prNumber)
           : undefined
       const safePrUrl = sanitizeRegiaPrUrl(entry.prUrl)
+      const isExcludedPr =
+        (safePrUrl !== undefined && excludedPrUrls.has(safePrUrl)) ||
+        (rawPrNumber !== undefined && excludedPrNumbers.has(rawPrNumber))
 
       let prNumber: number | undefined
       let prUrl: string | undefined
-      if ((rawPrNumber !== undefined || safePrUrl) && workerPrCount < REGIA_MAX_PRS) {
+      if (!isExcludedPr && (rawPrNumber !== undefined || safePrUrl) && workerPrCount < REGIA_MAX_PRS) {
         prNumber = rawPrNumber
         prUrl = safePrUrl
         workerPrCount++
@@ -430,13 +457,15 @@ export function normalizeRegiaSnapshot(
     }
   }
 
-  // 顶层 openPrs 归一化（若 v1 快照未提供顶层 openPrs，则由 Worker 内联 PR 自动合成，100% 向后兼容）
+  // 顶层 openPrs 归一化：严格过滤仅保留 OPEN 状态（排除 MERGED / CLOSED），v1 无 openPrs 时由 Worker 自动合成
   const seenPrKeys = new Set<string>()
   const cappedOpenPrs: RegiaOpenPrDto[] = []
-  if (Array.isArray(source.openPrs)) {
-    for (const entry of source.openPrs) {
+  const hasExplicitOpenPrs = Array.isArray(source.openPrs)
+  if (hasExplicitOpenPrs) {
+    for (const entry of source.openPrs!) {
       if (cappedOpenPrs.length >= REGIA_MAX_PRS) break
       if (!entry || typeof entry !== 'object') continue
+      if (!isRegiaPrOpen(entry.state)) continue
       const safeUrl = sanitizeRegiaPrUrl(entry.url)
       const num =
         typeof entry.number === 'number' && Number.isFinite(entry.number) && entry.number > 0
@@ -451,7 +480,6 @@ export function normalizeRegiaSnapshot(
       const branch = truncateRegiaText(entry.branch, 80)
       const botId = toSafeString(entry.botId) || undefined
       const workerId = toSafeString(entry.workerId) || undefined
-      const state = toSafeString(entry.state) || 'OPEN'
       cappedOpenPrs.push({
         number: num,
         title,
@@ -460,13 +488,14 @@ export function normalizeRegiaSnapshot(
         ...(branch ? { branch } : {}),
         ...(botId ? { botId } : {}),
         ...(workerId ? { workerId } : {}),
-        state,
+        state: 'OPEN',
       })
     }
   }
   for (const worker of cappedWorkers) {
     if (cappedOpenPrs.length >= REGIA_MAX_PRS) break
     if (!worker.prUrl || !worker.prNumber) continue
+    if (excludedPrUrls.has(worker.prUrl) || excludedPrNumbers.has(worker.prNumber)) continue
     const duplicate = cappedOpenPrs.some(
       (pr) => pr.url === worker.prUrl || (pr.number === worker.prNumber && (!pr.branch || pr.branch === worker.branch)),
     )
@@ -533,10 +562,13 @@ export function normalizeRegiaSnapshot(
           rawSummary && typeof rawSummary.activeWorkers === 'number'
             ? Math.min(REGIA_MAX_WORKERS_TOTAL, toSafeCount(rawSummary.activeWorkers))
             : cappedWorkers.filter((worker) => worker.state === 'running').length,
-        openPrs:
-          rawSummary && typeof rawSummary.openPrs === 'number'
-            ? Math.min(REGIA_MAX_PRS, toSafeCount(rawSummary.openPrs))
-            : Math.max(cappedOpenPrs.length, workerPrCount),
+        openPrs: hasExplicitOpenPrs
+          ? cappedOpenPrs.length
+          : cappedOpenPrs.length > 0
+            ? cappedOpenPrs.length
+            : rawSummary && typeof rawSummary.openPrs === 'number'
+              ? Math.min(REGIA_MAX_PRS, toSafeCount(rawSummary.openPrs))
+              : workerPrCount,
       }
     : {
         needsYou: 0,
@@ -716,4 +748,246 @@ export function regiaItemStatusLabel(status: RegiaItemStatus): string {
     default:
       return '等待中'
   }
+}
+
+interface PersistedRegiaCacheEnvelope {
+  version: 2
+  mode: RegiaSourceMode
+  savedAt: number
+  relayOnlineCount: number
+  snapshot: RegiaSnapshotDto
+}
+
+const regiaCachedSnapshot = shallowRef<RegiaSnapshotDto | null>(null)
+const regiaCachedMode = ref<RegiaSourceMode | null>(null)
+const regiaCachedRelayOnlineCount = ref(0)
+const regiaRefreshing = ref(false)
+
+let regiaInFlight: Promise<RegiaSnapshotDto | null> | null = null
+let regiaInFlightMode: RegiaSourceMode | null = null
+let regiaInFlightForced = false
+let regiaFetchGen = 0
+
+function utf8ByteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).length
+  }
+  return text.length * 2
+}
+
+function writeRegiaStorageCache(
+  mode: RegiaSourceMode,
+  snap: RegiaSnapshotDto,
+  relayOnlineCount: number,
+) {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  if (!snap.running && snap.bots.length === 0) return
+
+  const buildEnvelope = (candidate: RegiaSnapshotDto): PersistedRegiaCacheEnvelope => ({
+    version: 2,
+    mode,
+    savedAt: Date.now(),
+    relayOnlineCount,
+    snapshot: candidate,
+  })
+
+  try {
+    let serialized = JSON.stringify(buildEnvelope(snap))
+    if (utf8ByteLength(serialized) > REGIA_CACHE_MAX_BYTES) {
+      const compact: RegiaSnapshotDto = {
+        ...snap,
+        items: snap.items.slice(0, 10),
+        workers: snap.workers.map(({ recentSummary: _summary, ...rest }) => rest),
+      }
+      serialized = JSON.stringify(buildEnvelope(compact))
+    }
+    if (utf8ByteLength(serialized) > REGIA_CACHE_MAX_BYTES) {
+      const minimal: RegiaSnapshotDto = {
+        ...snap,
+        items: [],
+        bots: snap.bots.map(({ currentTask: _task, ...rest }) => rest),
+        workers: snap.workers.map(({ recentSummary: _summary, ...rest }) => rest),
+      }
+      serialized = JSON.stringify(buildEnvelope(minimal))
+    }
+    if (utf8ByteLength(serialized) > REGIA_CACHE_MAX_BYTES) return
+    window.localStorage.setItem(REGIA_CACHE_STORAGE_KEY, serialized)
+  } catch {
+    // 忽略隐私模式、配额溢出或禁用 storage 异常
+  }
+}
+
+function readRegiaStorageCache(
+  expectedMode: RegiaSourceMode,
+): { snapshot: RegiaSnapshotDto; relayOnlineCount: number } | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null
+  try {
+    const raw = window.localStorage.getItem(REGIA_CACHE_STORAGE_KEY)
+    if (!raw || raw.length > REGIA_CACHE_MAX_BYTES * 2) return null
+    const parsed = JSON.parse(raw) as Partial<PersistedRegiaCacheEnvelope> | null
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.version !== 2 ||
+      parsed.mode !== expectedMode ||
+      !parsed.snapshot ||
+      typeof parsed.snapshot !== 'object'
+    ) {
+      return null
+    }
+    const baseTs =
+      typeof parsed.snapshot.fetchedAt === 'number' && Number.isFinite(parsed.snapshot.fetchedAt)
+        ? parsed.snapshot.fetchedAt
+        : typeof parsed.savedAt === 'number' && Number.isFinite(parsed.savedAt)
+          ? parsed.savedAt
+          : Date.now()
+    const normalized = normalizeRegiaSnapshot(parsed.snapshot, baseTs)
+    if (!normalized.running && normalized.bots.length === 0) return null
+    return {
+      snapshot: normalized,
+      relayOnlineCount: toSafeCount(parsed.relayOnlineCount),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function resolveRegiaSourceMode(): RegiaSourceMode {
+  return hasDesktopRegiaBridge() ? 'desktop' : 'browser-relay'
+}
+
+/**
+ * 同步命中模块级 shallowRef 或有界 localStorage 缓存，实现 0ms 秒开。
+ */
+export function hydrateRegiaSnapshotCache(
+  mode: RegiaSourceMode = resolveRegiaSourceMode(),
+): RegiaSnapshotDto | null {
+  if (regiaCachedSnapshot.value && regiaCachedMode.value === mode) {
+    return regiaCachedSnapshot.value
+  }
+  const persisted = readRegiaStorageCache(mode)
+  if (!persisted) return null
+  regiaCachedSnapshot.value = persisted.snapshot
+  regiaCachedMode.value = mode
+  regiaCachedRelayOnlineCount.value = persisted.relayOnlineCount
+  return persisted.snapshot
+}
+
+export function isRegiaSnapshotStale(
+  maxAgeMs = REGIA_PREWARM_STALE_MS,
+  mode: RegiaSourceMode = resolveRegiaSourceMode(),
+  nowMs = Date.now(),
+): boolean {
+  const snap = hydrateRegiaSnapshotCache(mode)
+  if (!snap) return true
+  if (!Number.isFinite(snap.fetchedAt) || snap.fetchedAt <= 0) return true
+  return nowMs - snap.fetchedAt > maxAgeMs
+}
+
+export function useRegiaSnapshotCache() {
+  return {
+    cachedSnapshot: regiaCachedSnapshot,
+    cachedMode: regiaCachedMode,
+    cachedRelayOnlineCount: regiaCachedRelayOnlineCount,
+    refreshing: regiaRefreshing,
+  }
+}
+
+/**
+ * 单飞静默 SWR 刷新：
+ * - 绝不清空已展示快照；
+ * - 同模式并发请求自动复用单飞 Promise；
+ * - 成功后原地平滑替换 shallowRef 并回写有界 localStorage。
+ */
+export function refreshRegiaSnapshot(options?: {
+  force?: boolean
+  mode?: RegiaSourceMode
+}): Promise<RegiaSnapshotDto | null> {
+  const force = Boolean(options?.force)
+  const mode = options?.mode ?? resolveRegiaSourceMode()
+
+  if (regiaInFlight && regiaInFlightMode === mode && (!force || regiaInFlightForced)) {
+    return regiaInFlight
+  }
+
+  const gen = ++regiaFetchGen
+  regiaRefreshing.value = true
+  regiaInFlightMode = mode
+  regiaInFlightForced = force
+
+  const run = (async (): Promise<RegiaSnapshotDto | null> => {
+    try {
+      const bridge = typeof window !== 'undefined' ? window.waoOrcaBridge : undefined
+      let next: RegiaSnapshotDto
+      let relayOnline = 0
+
+      if (mode === 'desktop' && typeof bridge?.getRegiaSnapshot === 'function') {
+        const raw = await bridge.getRegiaSnapshot({ force })
+        if (gen !== regiaFetchGen) return regiaCachedSnapshot.value
+        next = normalizeRegiaSnapshot(raw, Date.now())
+      } else {
+        const nodesResp = await fetchOrcaNodes()
+        if (gen !== regiaFetchGen) return regiaCachedSnapshot.value
+        const nodes = Array.isArray(nodesResp?.nodes) ? nodesResp.nodes : []
+        relayOnline = nodes.filter(
+          (node) => node.onlineState === 'online' && node.orcaRunning,
+        ).length
+        next = adaptOrcaNodesToRegiaSnapshot(nodesResp, Date.now())
+      }
+
+      regiaCachedSnapshot.value = next
+      regiaCachedMode.value = mode
+      regiaCachedRelayOnlineCount.value = relayOnline
+      writeRegiaStorageCache(mode, next, relayOnline)
+      return next
+    } catch (cause) {
+      if (gen !== regiaFetchGen) return regiaCachedSnapshot.value
+      const existing =
+        regiaCachedMode.value === mode ? regiaCachedSnapshot.value : hydrateRegiaSnapshotCache(mode)
+      if (existing) {
+        return existing
+      }
+      const fallback = createRegiaOfflineSnapshot(
+        cause instanceof Error ? cause.message : '读取 Orca 实时状态失败',
+        hasDesktopRegiaBridge(),
+        Date.now(),
+      )
+      regiaCachedSnapshot.value = fallback
+      regiaCachedMode.value = mode
+      regiaCachedRelayOnlineCount.value = 0
+      return fallback
+    } finally {
+      if (gen === regiaFetchGen) {
+        regiaRefreshing.value = false
+        regiaInFlight = null
+        regiaInFlightMode = null
+        regiaInFlightForced = false
+      }
+    }
+  })()
+
+  regiaInFlight = run
+  return run
+}
+
+export function clearRegiaSnapshotCache(options?: { clearStorage?: boolean }) {
+  regiaFetchGen++
+  regiaInFlight = null
+  regiaInFlightMode = null
+  regiaInFlightForced = false
+  regiaRefreshing.value = false
+  regiaCachedSnapshot.value = null
+  regiaCachedMode.value = null
+  regiaCachedRelayOnlineCount.value = 0
+  if (options?.clearStorage && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(REGIA_CACHE_STORAGE_KEY)
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function __resetRegiaCacheForTest() {
+  clearRegiaSnapshotCache({ clearStorage: true })
 }

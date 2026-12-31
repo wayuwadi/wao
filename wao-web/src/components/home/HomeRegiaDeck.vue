@@ -1,23 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { fetchOrcaNodes } from '@/api/orcaRelay'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useOrcaHub } from '@/composables/useOrcaHub'
 import { toast } from '@/composables/toast'
 import {
-  adaptOrcaNodesToRegiaSnapshot,
-  createRegiaOfflineSnapshot,
   formatRegiaElapsed,
   formatRegiaHostShort,
   formatRegiaModelShort,
   formatRegiaRelativeTime,
   formatRegiaSyncAge,
   groupRegiaBotsByHost,
-  hasDesktopRegiaBridge,
-  normalizeRegiaSnapshot,
+  hydrateRegiaSnapshotCache,
+  isRegiaPrOpen,
   openSafeRegiaPrUrl,
+  refreshRegiaSnapshot,
   REGIA_POLL_INTERVAL_MS,
   regiaBotStateLabel,
   regiaItemStatusLabel,
+  resolveRegiaSourceMode,
+  useRegiaSnapshotCache,
   type RegiaBotDto,
   type RegiaItemDto,
   type RegiaOpenPrDto,
@@ -58,22 +58,33 @@ const emit = defineEmits<{
 }>()
 
 const orcaHub = useOrcaHub()
+const {
+  cachedSnapshot,
+  cachedMode,
+  cachedRelayOnlineCount,
+  refreshing,
+} = useRegiaSnapshotCache()
 
 const activeTab = ref<'topology' | 'queue'>('topology')
 const queueFilter = ref<RegiaQueueFilter>('all')
 const selectedBotId = ref<string | null>(null)
-const sourceMode = ref<RegiaSourceMode>(hasDesktopRegiaBridge() ? 'desktop' : 'browser-relay')
-const relayOnlineCount = ref(0)
-const snapshot = shallowRef<RegiaSnapshotDto | null>(null)
+const sourceMode = ref<RegiaSourceMode>(resolveRegiaSourceMode())
+// 同步命中模块级 shallowRef 或有界 localStorage 缓存，实现 0ms 秒开
+hydrateRegiaSnapshotCache(sourceMode.value)
+const snapshot = computed<RegiaSnapshotDto | null>(() =>
+  cachedMode.value === sourceMode.value ? cachedSnapshot.value : null,
+)
+const relayOnlineCount = computed(() =>
+  cachedMode.value === sourceMode.value ? cachedRelayOnlineCount.value : 0,
+)
 const hovered = shallowRef<RegiaHoverState | null>(null)
-const loading = ref(false)
+const loading = computed(() => refreshing.value)
 const nowMs = ref(Date.now())
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let hoverShowTimer: ReturnType<typeof setTimeout> | null = null
 let hoverHideTimer: ReturnType<typeof setTimeout> | null = null
-let requestGen = 0
 let disposed = false
 let windowBlurred = false
 
@@ -87,7 +98,21 @@ const emptySummary: RegiaSummaryDto = {
 const summary = computed<RegiaSummaryDto>(() => snapshot.value?.summary ?? emptySummary)
 const hostGroups = computed(() => (snapshot.value ? groupRegiaBotsByHost(snapshot.value) : []))
 const onlineHostCount = computed(() => hostGroups.value.filter((g) => g.online).length)
-const openPrs = computed<RegiaOpenPrDto[]>(() => snapshot.value?.openPrs ?? [])
+const openPrs = computed<RegiaOpenPrDto[]>(() =>
+  (snapshot.value?.openPrs ?? []).filter((pr) => isRegiaPrOpen(pr.state)),
+)
+
+watch(
+  snapshot,
+  (next) => {
+    if (!next || disposed) return
+    if (selectedBotId.value && !next.bots.some((b) => b.id === selectedBotId.value)) {
+      selectedBotId.value = null
+    }
+    emit('summary-change', next.summary, next.running)
+  },
+  { immediate: true },
+)
 
 const botNameById = computed(() => {
   const map = new Map<string, string>()
@@ -318,52 +343,15 @@ function prOwnerLabel(pr: RegiaOpenPrDto): string {
 
 async function fetchSnapshot(force: boolean) {
   if (disposed) return
-  const gen = ++requestGen
-  loading.value = true
-  try {
-    const bridge = typeof window !== 'undefined' ? window.waoOrcaBridge : undefined
-    let next: RegiaSnapshotDto
-    if (typeof bridge?.getRegiaSnapshot === 'function') {
-      sourceMode.value = 'desktop'
-      relayOnlineCount.value = 0
-      const raw = force
-        ? await bridge.getRegiaSnapshot({ force: true })
-        : await bridge.getRegiaSnapshot({ force: false })
-      if (disposed || gen !== requestGen) return
-      next = normalizeRegiaSnapshot(raw, Date.now())
-    } else {
-      sourceMode.value = 'browser-relay'
-      activeTab.value = 'topology'
-      const nodesResp = await fetchOrcaNodes()
-      if (disposed || gen !== requestGen) return
-      const nodes = Array.isArray(nodesResp?.nodes) ? nodesResp.nodes : []
-      relayOnlineCount.value = nodes.filter(
-        (node) => node.onlineState === 'online' && node.orcaRunning,
-      ).length
-      next = adaptOrcaNodesToRegiaSnapshot(nodesResp, Date.now())
-    }
-
-    snapshot.value = next
+  const nextMode = resolveRegiaSourceMode()
+  sourceMode.value = nextMode
+  if (nextMode === 'browser-relay') {
+    activeTab.value = 'topology'
+  }
+  const next = await refreshRegiaSnapshot({ force, mode: nextMode })
+  if (disposed) return
+  if (next) {
     nowMs.value = Date.now()
-    if (selectedBotId.value && !next.bots.some((b) => b.id === selectedBotId.value)) {
-      selectedBotId.value = null
-    }
-    emit('summary-change', next.summary, next.running)
-  } catch (cause) {
-    if (disposed || gen !== requestGen) return
-    const fallback = createRegiaOfflineSnapshot(
-      cause instanceof Error ? cause.message : '读取 Orca 实时状态失败',
-      hasDesktopRegiaBridge(),
-      Date.now(),
-    )
-    if (!snapshot.value) {
-      snapshot.value = fallback
-    }
-    emit('summary-change', snapshot.value.summary, snapshot.value.running)
-  } finally {
-    if (!disposed && gen === requestGen) {
-      loading.value = false
-    }
   }
 }
 
@@ -449,7 +437,6 @@ function onScrollClearHover() {
 
 function cleanupResources() {
   disposed = true
-  requestGen++
   stopPollTimer()
   stopClockTimer()
   clearHoverCard()
@@ -458,10 +445,7 @@ function cleanupResources() {
   window.removeEventListener('focus', onWindowFocus)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('scroll', onScrollClearHover, true)
-  snapshot.value = null
-  relayOnlineCount.value = 0
   selectedBotId.value = null
-  loading.value = false
 }
 
 onMounted(() => {
@@ -550,7 +534,7 @@ onBeforeUnmount(() => {
           </span>
           <span class="score-sep" aria-hidden="true">·</span>
           <span class="score-item">
-            未合并 PR <strong>{{ openPrs.length || summary.openPrs }}</strong>
+            未合并 PR <strong>{{ openPrs.length }}</strong>
           </span>
         </template>
         <span
@@ -730,7 +714,7 @@ onBeforeUnmount(() => {
                       {{ worker.branch || worker.label }}
                     </span>
                     <span
-                      v-if="formatRegiaElapsed(worker.elapsedSec, worker.startedAt, nowMs)"
+                      v-if="worker.state === 'running' && formatRegiaElapsed(worker.elapsedSec, worker.startedAt, nowMs)"
                       class="regia-worker-elapsed wao-tabular"
                     >
                       {{ formatRegiaElapsed(worker.elapsedSec, worker.startedAt, nowMs) }}
@@ -899,7 +883,10 @@ onBeforeUnmount(() => {
             <dt>当前阶段</dt>
             <dd>{{ hovered.worker.state === 'running' ? '运行中' : '待命' }}</dd>
           </div>
-          <div v-if="formatRegiaElapsed(hovered.worker.elapsedSec, hovered.worker.startedAt, nowMs)" class="hover-row">
+          <div
+            v-if="hovered.worker.state === 'running' && formatRegiaElapsed(hovered.worker.elapsedSec, hovered.worker.startedAt, nowMs)"
+            class="hover-row"
+          >
             <dt>已运行时长</dt>
             <dd class="wao-tabular">
               {{ formatRegiaElapsed(hovered.worker.elapsedSec, hovered.worker.startedAt, nowMs) }}

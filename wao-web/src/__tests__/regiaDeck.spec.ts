@@ -1,24 +1,33 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isProxy } from 'vue'
 import {
+  __resetRegiaCacheForTest,
   adaptOrcaNodesToRegiaSnapshot,
   formatRegiaElapsed,
   formatRegiaHostShort,
   formatRegiaModelShort,
   groupRegiaBotsByHost,
+  hydrateRegiaSnapshotCache,
+  isRegiaPrOpen,
+  isRegiaSnapshotStale,
   normalizeRegiaSnapshot,
   openRegiaWorkerTarget,
+  refreshRegiaSnapshot,
+  REGIA_CACHE_STORAGE_KEY,
   REGIA_MAX_BOTS,
   REGIA_MAX_ITEMS,
   REGIA_MAX_PRS,
   REGIA_MAX_WORKERS_PER_BOT,
   REGIA_MAX_WORKERS_TOTAL,
+  REGIA_PREWARM_STALE_MS,
   sanitizeRegiaPrUrl,
 } from '@/utils/regiaDeck'
 
 describe('regiaDeck v1/v2 契约兼容、硬封顶、主机分组与安全链接门禁', () => {
   afterEach(() => {
     delete window.waoOrcaBridge
+    __resetRegiaCacheForTest()
+    vi.restoreAllMocks()
   })
 
   it('100% 兼容 regia-deck-v1 快照并自动由 Worker 合成顶层 openPrs，返回非 Proxy 原始对象', () => {
@@ -204,5 +213,97 @@ describe('regiaDeck v1/v2 契约兼容、硬封顶、主机分组与安全链接
     } as never)
     expect(snap.running).toBe(true)
     expect(snap.bots[0]!.hostName).toBe('Home-Win32G')
+  })
+
+  it('严格过滤 MERGED / CLOSED 状态 PR（含 Worker 内联字段回填防护与 summary.openPrs 校准）', () => {
+    expect(isRegiaPrOpen('OPEN')).toBe(true)
+    expect(isRegiaPrOpen('open')).toBe(true)
+    expect(isRegiaPrOpen('MERGED')).toBe(false)
+    expect(isRegiaPrOpen('merged')).toBe(false)
+    expect(isRegiaPrOpen('CLOSED')).toBe(false)
+
+    const snap = normalizeRegiaSnapshot({
+      fetchedAt: Date.now(),
+      running: true,
+      summary: { needsYou: 0, workingBots: 1, activeWorkers: 1, openPrs: 3 },
+      bots: [{ id: 'b1', name: 'Bot1', state: 'working', needsYouCount: 0, workerCount: 2 }],
+      workers: [
+        {
+          id: 'w1',
+          botId: 'b1',
+          label: 'open-w',
+          state: 'running',
+          prNumber: 501,
+          prUrl: 'https://github.com/wayuwadi/wao/pull/501',
+        },
+        {
+          id: 'w2',
+          botId: 'b1',
+          label: 'merged-w',
+          state: 'idle',
+          prNumber: 500,
+          prUrl: 'https://github.com/wayuwadi/wao/pull/500',
+        },
+      ],
+      items: [],
+      openPrs: [
+        { number: 501, title: 'Open PR', url: 'https://github.com/wayuwadi/wao/pull/501', state: 'OPEN' },
+        { number: 500, title: 'Merged PR', url: 'https://github.com/wayuwadi/wao/pull/500', state: 'MERGED' },
+        { number: 499, title: 'Closed PR', url: 'https://github.com/wayuwadi/wao/pull/499', state: 'CLOSED' },
+      ],
+    })
+
+    expect(snap.openPrs).toHaveLength(1)
+    expect(snap.openPrs![0]!.number).toBe(501)
+    expect(snap.summary.openPrs).toBe(1)
+    expect(snap.workers.find((w) => w.id === 'w2')?.prNumber).toBeUndefined()
+    expect(snap.workers.find((w) => w.id === 'w2')?.prUrl).toBeUndefined()
+  })
+
+  it('有界 localStorage 缓存安全容错 JSON 损坏/配额溢出，且单飞 SWR 刷新去重并遵循 30s 新鲜度判定', async () => {
+    // 损坏 JSON 安全兜底
+    window.localStorage.setItem(REGIA_CACHE_STORAGE_KEY, '{broken-json')
+    expect(hydrateRegiaSnapshotCache('desktop')).toBeNull()
+
+    // 配额溢出不抛错
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+    })
+
+    let resolveFetch!: (val: unknown) => void
+    const getRegiaSnapshot = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve
+        }),
+    )
+    window.waoOrcaBridge = {
+      listBots: vi.fn(),
+      send: vi.fn(),
+      openBot: vi.fn(),
+      getRegiaSnapshot,
+    }
+
+    const p1 = refreshRegiaSnapshot({ force: false, mode: 'desktop' })
+    const p2 = refreshRegiaSnapshot({ force: false, mode: 'desktop' })
+    expect(p1).toBe(p2)
+    expect(getRegiaSnapshot).toHaveBeenCalledTimes(1)
+
+    const now = Date.now()
+    resolveFetch({
+      fetchedAt: now,
+      running: true,
+      summary: { needsYou: 0, workingBots: 1, activeWorkers: 0, openPrs: 0 },
+      bots: [{ id: 'b1', name: 'Bot1', state: 'working', needsYouCount: 0, workerCount: 0 }],
+      workers: [],
+      items: [],
+      openPrs: [],
+    })
+    const res = await p1
+    expect(res?.running).toBe(true)
+    expect(isRegiaSnapshotStale(REGIA_PREWARM_STALE_MS, 'desktop', now + 10_000)).toBe(false)
+    expect(isRegiaSnapshotStale(REGIA_PREWARM_STALE_MS, 'desktop', now + 31_000)).toBe(true)
+
+    setItemSpy.mockRestore()
   })
 })
