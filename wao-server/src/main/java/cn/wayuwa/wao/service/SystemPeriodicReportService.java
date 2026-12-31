@@ -40,6 +40,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class SystemPeriodicReportService {
     static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    static final int MISSING_TASK_BATCH_SIZE = 500;
     private static final DateTimeFormatter DAY_KEY = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final DateTimeFormatter MONTH_KEY = DateTimeFormatter.ofPattern("yyyy-MM");
     private static final TypeReference<List<SystemReportTaskDto>> TASK_LIST = new TypeReference<>() { };
@@ -141,12 +142,15 @@ public class SystemPeriodicReportService {
         boolean includeCompleted = config.aggregationOptions().contains("TASK_COMPLETED");
         boolean includeRuns = config.aggregationOptions().contains("AI_RUN");
 
-        List<ProjectEntity> projectRows = projects.selectList(null);
+        List<ProjectEntity> projectRows = projects.selectList(new LambdaQueryWrapper<ProjectEntity>()
+                .select(ProjectEntity::getId, ProjectEntity::getName));
         Map<String, String> projectNames = new HashMap<>();
         projectRows.forEach(project -> projectNames.put(project.getId(), project.getName()));
 
         List<TaskEntity> periodTasks = includeCreated || includeCompleted
                 ? tasks.selectList(new LambdaQueryWrapper<TaskEntity>()
+                        .select(TaskEntity::getId, TaskEntity::getTitle, TaskEntity::getProjectId,
+                                TaskEntity::getStatus, TaskEntity::getCreatedAt, TaskEntity::getCompletedAt)
                         .and(query -> {
                             if (includeCreated) {
                                 query.ge(TaskEntity::getCreatedAt, from).lt(TaskEntity::getCreatedAt, to);
@@ -160,6 +164,10 @@ public class SystemPeriodicReportService {
                 : List.of();
         List<AiTaskRunEntity> periodRuns = includeRuns
                 ? runs.selectList(new LambdaQueryWrapper<AiTaskRunEntity>()
+                        .select(AiTaskRunEntity::getId, AiTaskRunEntity::getTaskId, AiTaskRunEntity::getProjectId,
+                                AiTaskRunEntity::getEngine, AiTaskRunEntity::getStatus,
+                                AiTaskRunEntity::getResultSummary, AiTaskRunEntity::getTotalTokens,
+                                AiTaskRunEntity::getCreatedAt, AiTaskRunEntity::getFinishedAt)
                         .ge(AiTaskRunEntity::getCreatedAt, from).lt(AiTaskRunEntity::getCreatedAt, to)
                         .orderByDesc(AiTaskRunEntity::getCreatedAt))
                 : List.of();
@@ -169,7 +177,14 @@ public class SystemPeriodicReportService {
         List<String> missingTaskIds = periodRuns.stream().map(AiTaskRunEntity::getTaskId)
                 .filter(id -> id != null && !taskById.containsKey(id)).distinct().toList();
         if (!missingTaskIds.isEmpty()) {
-            tasks.selectBatchIds(missingTaskIds).forEach(task -> taskById.put(task.getId(), task));
+            for (int offset = 0; offset < missingTaskIds.size(); offset += MISSING_TASK_BATCH_SIZE) {
+                List<String> batch = missingTaskIds.subList(
+                        offset, Math.min(offset + MISSING_TASK_BATCH_SIZE, missingTaskIds.size()));
+                tasks.selectList(new LambdaQueryWrapper<TaskEntity>()
+                                .select(TaskEntity::getId, TaskEntity::getTitle)
+                                .in(TaskEntity::getId, batch))
+                        .forEach(task -> taskById.put(task.getId(), task));
+            }
         }
 
         List<SystemReportTaskDto> taskSources = periodTasks.stream().map(task -> {
