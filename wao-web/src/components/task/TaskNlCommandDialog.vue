@@ -1,9 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
-import WaoCard from '@/components/ui/WaoCard.vue'
-import WaoField from '@/components/ui/WaoField.vue'
 import { fetchAiCapabilities, type AiCapability } from '@/api/assistant'
 import {
   newTaskNlRequestId,
@@ -118,6 +116,7 @@ interface EditableUpdateState {
 
 const stage = ref<Stage>('input')
 const instruction = ref('')
+const instructionEl = ref<HTMLTextAreaElement>()
 const capabilities = ref<AiCapability[]>([])
 const capabilitiesLoading = ref(false)
 const capabilitiesError = ref('')
@@ -160,24 +159,15 @@ const dialogTitle = computed(() => {
   return props.mode === 'CREATE' ? 'AI 指令新建任务' : 'AI 指令更新任务'
 })
 
-const dialogDescription = computed(() => {
-  if (stage.value === 'preview') {
-    return '后台解析期间原任务已被修改；请核对以下勾选变更，确认后再写入任务'
-  }
-  return props.mode === 'CREATE'
-    ? '描述你想做的事、时间或步骤，保存后将在后台自动解析并创建任务'
-    : '可拆分子任务、设置提醒、调整排期或记录进展，保存后后台自动应用'
-})
-
 const contextBanner = computed(() => {
   if (props.mode === 'CREATE') {
     const dest = props.defaultProjectName || '收集箱'
-    return `默认落入「${dest}」（若指令里提到具体清单会自动匹配；保存后不阻断当前操作）`
+    return `默认清单 · ${dest}`
   }
   const num = targetSub.value?.number ?? targetTask.value?.number
   const prefix = num != null ? `#${num} ` : ''
   const title = targetSub.value?.text || targetTask.value?.title || '未命名任务'
-  return `当前目标${resolvedSubId.value ? '子任务' : '任务'}：${prefix}${title}`
+  return `${resolvedSubId.value ? '目标子任务' : '目标任务'} · ${prefix}${title}`
 })
 
 const examples = computed(() =>
@@ -339,8 +329,46 @@ watch(
 
 watch(instruction, saveDraft)
 
+function focusPrimaryInput() {
+  if (stage.value !== 'input') return
+  void nextTick(() => {
+    instructionEl.value?.focus()
+  })
+}
+
+function handleWindowKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || composition.guard(event)) return
+  if (event.key === 'Escape') {
+    if (applying.value || submitting.value || dismissing.value) return
+    event.preventDefault()
+    handleClose()
+    return
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    if (stage.value === 'input') {
+      if (!instruction.value.trim() || !hasAvailableCapability.value || submitting.value) return
+      event.preventDefault()
+      submitCommand()
+    } else if (stage.value === 'preview' && props.mode === 'UPDATE') {
+      if (applying.value || dismissing.value || !!updateConflictError.value || selectedUpdateChangeCount.value === 0) return
+      event.preventDefault()
+      void applyUpdate()
+    }
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleWindowKeydown)
+  focusPrimaryInput()
+})
+
+watch(stage, (next) => {
+  if (next === 'input') focusPrimaryInput()
+})
+
 onBeforeUnmount(() => {
   generation++
+  window.removeEventListener('keydown', handleWindowKeydown)
 })
 
 function handleTextareaKeydown(event: KeyboardEvent) {
@@ -697,39 +725,37 @@ function handleClose() {
 <template>
   <SettingsDialogShell
     :title="dialogTitle"
-    :description="dialogDescription"
+    appearance="compact"
     icon="ri-sparkling-2-line"
-    width="700px"
-    height="min(720px, calc(100dvh - 48px))"
+    width="640px"
+    height="auto"
     :close-disabled="applying || submitting || dismissing"
     @close="handleClose"
   >
     <div class="task-nl-dialog">
-      <div class="context-bar">
-        <i class="ri-compass-3-line" aria-hidden="true" />
-        <span>{{ contextBanner }}</span>
+      <div class="meta-bar">
+        <span class="context-pill">
+          <i class="ri-compass-3-line" aria-hidden="true" />
+          <span class="context-text">{{ contextBanner }}</span>
+        </span>
+        <label v-if="stage === 'input'" class="capability-picker">
+          <span>AI 能力</span>
+          <select
+            v-model="selectedCapabilityId"
+            aria-label="选择 AI 能力"
+            :disabled="submitting || capabilitiesLoading || !capabilities.length"
+          >
+            <option v-if="!capabilities.length" value="">
+              {{ capabilitiesLoading ? '读取中…' : '暂无可用能力' }}
+            </option>
+            <option v-for="cap in capabilities" :key="cap.id" :value="cap.id">
+              {{ cap.label }}{{ cap.available ? '' : '（不可用）' }}
+            </option>
+          </select>
+        </label>
       </div>
 
       <template v-if="stage === 'input'">
-        <div class="input-header">
-          <span class="input-label">自然语言指令</span>
-          <label class="capability-picker">
-            <span>AI 能力</span>
-            <select
-              v-model="selectedCapabilityId"
-              aria-label="选择 AI 能力"
-              :disabled="submitting || capabilitiesLoading || !capabilities.length"
-            >
-              <option v-if="!capabilities.length" value="">
-                {{ capabilitiesLoading ? '正在读取…' : '暂无可用能力' }}
-              </option>
-              <option v-for="cap in capabilities" :key="cap.id" :value="cap.id">
-                {{ cap.label }}{{ cap.available ? '' : '（不可用）' }}
-              </option>
-            </select>
-          </label>
-        </div>
-
         <p v-if="capabilitiesError" class="banner banner-danger" role="alert">
           <i class="ri-error-warning-line" aria-hidden="true" />
           <span>{{ capabilitiesError }}</span>
@@ -738,44 +764,41 @@ function handleClose() {
 
         <p v-else-if="!capabilitiesLoading && !hasAvailableCapability" class="banner banner-warning" role="status">
           <i class="ri-alert-line" aria-hidden="true" />
-          <span>{{ selectedCapability?.message || '当前未检测到可用的本机 Codex 或已获准的服务端 AI API，请在设置中配置后使用。' }}</span>
+          <span>{{ selectedCapability?.message || '未检测到可用 AI 能力，请在设置中配置后使用。' }}</span>
         </p>
 
-        <WaoField
-          label="描述要做的事，或直接粘贴清单"
-          :hint="'Ctrl/⌘ + Enter 保存到本机，后台自动应用。可为每项设置一个本机闹钟（北京时间）。'"
-        >
-          <template #default="{ id, describedBy }">
-            <textarea
-              :id="id"
-              v-model="instruction"
-              :aria-describedby="describedBy"
-              rows="5"
-              maxlength="4000"
-              :readonly="submitting"
-              :placeholder="mode === 'CREATE'
-                ? '例如：明天下午3点前完成登录态排查并给测试反馈，优先级 P1，拆成复现问题和补充回归用例两个子任务…'
-                : '例如：分析任务描述，拆成开发、联调、验收三个子任务。周五截止，周四上午 9 点提醒我验收。'"
-              @compositionstart="composition.start"
-              @compositionend="composition.end"
-              @keydown="handleTextareaKeydown"
-            />
-          </template>
-        </WaoField>
+        <textarea
+          ref="instructionEl"
+          v-model="instruction"
+          class="instruction-input"
+          aria-label="自然语言指令"
+          autofocus
+          rows="5"
+          maxlength="4000"
+          :readonly="submitting"
+          :placeholder="mode === 'CREATE'
+            ? '例：明天下午3点对齐需求，周五截止，P1，拆成整理文档和评审确认'
+            : '例：拆成开发、联调、验收三个子任务，周四上午9点提醒我'"
+          @compositionstart="composition.start"
+          @compositionend="composition.end"
+          @keydown="handleTextareaKeydown"
+        />
 
-        <div class="examples-row">
-          <span class="examples-title">{{ instruction.trim() ? '追加指令' : '试试这样说' }}</span>
-          <button
-            v-for="sample in examples"
-            :key="sample"
-            type="button"
-            class="example-chip"
-            :disabled="submitting"
-            @click="fillExample(sample)"
-          >
-            {{ sample }}
-          </button>
-        </div>
+        <details class="examples-fold">
+          <summary>{{ instruction.trim() ? '追加常用示例' : '查看示例指令' }}</summary>
+          <div class="examples-list">
+            <button
+              v-for="sample in examples"
+              :key="sample"
+              type="button"
+              class="example-chip"
+              :disabled="submitting"
+              @click="fillExample(sample)"
+            >
+              {{ sample }}
+            </button>
+          </div>
+        </details>
 
         <p v-if="submitError" class="banner banner-danger" role="alert">
           <i class="ri-error-warning-line" aria-hidden="true" />
@@ -791,11 +814,11 @@ function handleClose() {
 
         <p v-else-if="isConflictReview" class="banner banner-warning" role="status">
           <i class="ri-alert-line" aria-hidden="true" />
-          <span>AI 后台解析期间该任务已被修改；为避免覆盖最新内容，请核对以下变更后确认应用，或选择忽略此建议。</span>
+          <span>后台解析期间该任务已被修改，请核对勾选变更后应用，或忽略此建议。</span>
         </p>
 
         <div class="summary-box">
-          <strong>AI 理解摘要：</strong>{{ updateState.summary }}
+          <strong>AI 摘要：</strong>{{ updateState.summary }}
         </div>
 
         <div v-if="updateState.warnings.length" class="banner banner-warning" role="status">
@@ -825,15 +848,15 @@ function handleClose() {
           role="status"
         >
           <i class="ri-information-line" aria-hidden="true" />
-          <span>未从描述中识别出与当前任务不同的变更项，请返回补充或调整指令。</span>
+          <span>未识别出新的变更项，请调整指令后重试。</span>
         </p>
 
         <div class="proposal-list">
-          <label v-if="updateState.alarmAt" class="sub-change-row">
+          <label v-if="updateState.alarmAt" class="sub-change-row alarm-row">
             <input v-model="updateState.setAlarm" type="checkbox" :disabled="applying" />
-            本机闹钟 · {{ updateState.alarmAt.replace('T', ' ') }}（北京时间）
+            <span>本机闹钟 · {{ updateState.alarmAt.replace('T', ' ') }}（北京时间）</span>
           </label>
-          <WaoCard v-if="updateState.fieldChanges.length" class="update-section">
+          <section v-if="updateState.fieldChanges.length" class="update-section">
             <h3 class="section-title">字段修改（{{ updateState.fieldChanges.length }} 项）</h3>
             <label
               v-for="change in updateState.fieldChanges"
@@ -852,9 +875,9 @@ function handleClose() {
                 {{ displayFieldValue(change.field, change.afterValue, change.clear) }}
               </span>
             </label>
-          </WaoCard>
+          </section>
 
-          <WaoCard v-if="updateState.progressNote.present" class="update-section">
+          <section v-if="updateState.progressNote.present" class="update-section">
             <div class="section-head">
               <label class="check-label">
                 <input
@@ -874,7 +897,7 @@ function handleClose() {
                   value="COMMENT"
                   :disabled="applying || updateState.appliedSteps.comment || updateState.appliedSteps.taskFields"
                 />
-                <span>发送为任务评论（同步刷新跟进记录）</span>
+                <span>发送为评论</span>
               </label>
               <label>
                 <input
@@ -883,7 +906,7 @@ function handleClose() {
                   value="DESC_APPEND"
                   :disabled="applying || updateState.appliedSteps.comment || updateState.appliedSteps.taskFields"
                 />
-                <span>改为追加到描述末尾</span>
+                <span>追加到描述末尾</span>
               </label>
             </div>
             <textarea
@@ -893,9 +916,9 @@ function handleClose() {
               aria-label="进展记录正文"
               :disabled="applying || !updateState.progressNote.checked || updateState.appliedSteps.comment"
             />
-          </WaoCard>
+          </section>
 
-          <WaoCard v-if="updateState.descriptionChange.mode !== 'NONE'" class="update-section">
+          <section v-if="updateState.descriptionChange.mode !== 'NONE'" class="update-section">
             <div class="section-head">
               <label class="check-label">
                 <input
@@ -915,9 +938,9 @@ function handleClose() {
               aria-label="描述变更内容"
               :disabled="applying || !updateState.descriptionChange.checked || updateState.appliedSteps.taskFields"
             />
-          </WaoCard>
+          </section>
 
-          <WaoCard
+          <section
             v-if="updateState.subtaskUpdates.length || updateState.subtaskAdds.length"
             class="update-section"
           >
@@ -954,7 +977,7 @@ function handleClose() {
                 type="checkbox"
                 :disabled="applying || updateState.appliedSteps.taskFields"
               />
-              <span class="change-badge badge-add">新增</span>
+              <span class="change-badge">新增</span>
               <span class="change-text">
                 {{ subAdd.title }}
                 <template v-if="subAdd.pr !== 'P2'"> · {{ subAdd.pr }}</template>
@@ -962,9 +985,9 @@ function handleClose() {
                 <template v-if="subAdd.due"> · 截止 {{ subAdd.due }}</template>
               </span>
             </label>
-          </WaoCard>
+          </section>
 
-          <WaoCard
+          <section
             v-if="updateState.tagsToAdd.length || updateState.tagsToRemove.length"
             class="update-section"
           >
@@ -973,7 +996,7 @@ function handleClose() {
               <label
                 v-for="tag in updateState.tagsToAdd"
                 :key="`add-${tag.name}`"
-                class="tag-chip tag-add"
+                class="tag-chip"
               >
                 <input
                   v-model="tag.checked"
@@ -995,54 +1018,56 @@ function handleClose() {
                 <span>- #{{ tag.name }}</span>
               </label>
             </div>
-          </WaoCard>
+          </section>
         </div>
       </template>
     </div>
 
     <template #footer>
-      <template v-if="stage === 'input'">
-        <span class="footer-status">
-          {{ instruction.trim() ? '本机草稿已保护' : '等待输入' }}
-        </span>
-        <WaoButton variant="secondary" :disabled="submitting" @click="handleClose">取消</WaoButton>
-        <WaoButton
-          variant="primary"
-          :loading="submitting"
-          :disabled="!instruction.trim() || !hasAvailableCapability || submitting"
-          @click="submitCommand"
-        >
-          {{ submitting ? '提交中…' : '保存，后台处理' }}
-        </WaoButton>
-      </template>
+      <div class="footer-bar">
+        <template v-if="stage === 'input'">
+          <span class="footer-status">
+            {{ instruction.trim() ? '草稿已保护 · ⌘/Ctrl + Enter 提交' : '⌘/Ctrl + Enter 提交' }}
+          </span>
+          <WaoButton variant="secondary" :disabled="submitting" @click="handleClose">取消</WaoButton>
+          <WaoButton
+            variant="primary"
+            :loading="submitting"
+            :disabled="!instruction.trim() || !hasAvailableCapability || submitting"
+            @click="submitCommand"
+          >
+            {{ submitting ? '提交中…' : '保存，后台处理' }}
+          </WaoButton>
+        </template>
 
-      <template v-else-if="stage === 'preview' && mode === 'UPDATE'">
-        <WaoButton
-          v-if="isConflictReview"
-          variant="ghost"
-          :loading="dismissing"
-          :disabled="applying || dismissing || hasAnyAppliedUpdateStep"
-          @click="dismissConflict"
-        >
-          忽略此建议
-        </WaoButton>
-        <span class="footer-status" />
-        <WaoButton variant="secondary" :disabled="applying || dismissing" @click="handleClose">取消</WaoButton>
-        <WaoButton
-          variant="primary"
-          :loading="applying"
-          :disabled="applying || dismissing || !!updateConflictError || selectedUpdateChangeCount === 0"
-          @click="applyUpdate"
-        >
-          {{
-            applying
-              ? '应用中…'
-              : hasAnyAppliedUpdateStep
-                ? '重试未完成步骤'
-                : `确认应用（${selectedUpdateChangeCount} 项变更）`
-          }}
-        </WaoButton>
-      </template>
+        <template v-else-if="stage === 'preview' && mode === 'UPDATE'">
+          <WaoButton
+            v-if="isConflictReview"
+            variant="ghost"
+            :loading="dismissing"
+            :disabled="applying || dismissing || hasAnyAppliedUpdateStep"
+            @click="dismissConflict"
+          >
+            忽略此建议
+          </WaoButton>
+          <span class="footer-status" />
+          <WaoButton variant="secondary" :disabled="applying || dismissing" @click="handleClose">取消</WaoButton>
+          <WaoButton
+            variant="primary"
+            :loading="applying"
+            :disabled="applying || dismissing || !!updateConflictError || selectedUpdateChangeCount === 0"
+            @click="applyUpdate"
+          >
+            {{
+              applying
+                ? '应用中…'
+                : hasAnyAppliedUpdateStep
+                  ? '重试未完成步骤'
+                  : `确认应用（${selectedUpdateChangeCount} 项变更）`
+            }}
+          </WaoButton>
+        </template>
+      </div>
     </template>
   </SettingsDialogShell>
 </template>
@@ -1052,17 +1077,19 @@ function handleClose() {
   display: flex;
   flex-direction: column;
   gap: var(--wao-space-2);
-  padding: var(--wao-space-2);
+  padding: var(--wao-space-2) var(--wao-space-3);
   color: var(--wao-text);
   font-family: var(--wao-font);
   font-size: var(--wao-font-body);
   line-height: 1.6;
 }
 
-.context-bar {
+.meta-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--wao-space-1);
+  justify-content: space-between;
+  gap: var(--wao-space-2);
   padding: var(--wao-space-1) var(--wao-space-2);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
@@ -1070,35 +1097,32 @@ function handleClose() {
   font-size: var(--wao-font-help);
 }
 
-.input-header {
-  display: flex;
-  flex-wrap: wrap;
+.context-pill {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--wao-space-1);
+  gap: 6px;
+  min-width: 0;
+  color: var(--wao-text-2);
 }
 
-.input-label {
-  font-weight: var(--wao-weight-heading);
+.context-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .capability-picker {
   display: inline-flex;
   align-items: center;
   gap: var(--wao-space-1);
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-help);
 }
 
 .capability-picker select,
-.create-grid input,
-.create-grid select,
-.sub-title-input,
-.add-sub-row input,
-.desc-details textarea,
+.instruction-input,
 .update-section textarea {
   box-sizing: border-box;
-  padding: var(--wao-space-1);
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
@@ -1108,34 +1132,56 @@ function handleClose() {
   line-height: 1.5;
 }
 
+.capability-picker select {
+  min-height: 30px;
+  padding: 2px var(--wao-space-1);
+  font-size: var(--wao-font-help);
+}
+
+.instruction-input {
+  width: 100%;
+  min-height: 120px;
+  padding: var(--wao-space-2);
+  resize: vertical;
+}
+
 .capability-picker select:focus-visible,
-.create-grid input:focus-visible,
-.create-grid select:focus-visible,
-.sub-title-input:focus-visible,
-.add-sub-row input:focus-visible,
-.desc-details textarea:focus-visible,
+.instruction-input:focus-visible,
 .update-section textarea:focus-visible,
 .example-chip:focus-visible,
-.icon-mini:focus-visible {
+.examples-fold summary:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 2px;
 }
 
-.examples-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--wao-space-1);
-}
-
-.examples-title {
-  color: var(--wao-text-3);
+.examples-fold {
+  color: var(--wao-text-2);
   font-size: var(--wao-font-help);
 }
 
+.examples-fold summary {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  color: var(--wao-text-2);
+  user-select: none;
+  border-radius: var(--wao-radius-control);
+}
+
+.examples-fold summary:hover {
+  color: var(--wao-text);
+}
+
+.examples-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: var(--wao-space-1);
+}
+
 .example-chip {
-  padding: calc(var(--wao-space-1) / 2) var(--wao-space-1);
-  border: 1px solid var(--wao-line-control);
+  padding: 6px var(--wao-space-2);
+  border: 0;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
   color: var(--wao-text-2);
@@ -1143,12 +1189,12 @@ function handleClose() {
   font-size: var(--wao-font-help);
   text-align: left;
   cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .example-chip:hover:not(:disabled) {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  border-color: var(--wao-primary-line);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 
 .banner {
@@ -1179,13 +1225,6 @@ function handleClose() {
   color: var(--wao-danger-strong);
 }
 
-.banner-progress {
-  align-items: center;
-  background: var(--wao-primary-tint);
-  border-color: var(--wao-primary-line);
-  color: var(--wao-primary-text);
-}
-
 .summary-box {
   padding: var(--wao-space-1) var(--wao-space-2);
   border-radius: var(--wao-radius-control);
@@ -1200,14 +1239,21 @@ function handleClose() {
   gap: var(--wao-space-2);
 }
 
-.create-card,
 .update-section {
   display: flex;
   flex-direction: column;
   gap: var(--wao-space-1);
+  padding: var(--wao-space-2);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
 }
 
-.create-card-head,
+.alarm-row {
+  padding: var(--wao-space-1) var(--wao-space-2);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+
 .section-head {
   display: flex;
   align-items: center;
@@ -1227,8 +1273,8 @@ function handleClose() {
   padding: 2px var(--wao-space-1);
   border-radius: var(--wao-radius-pill);
   font-size: var(--wao-font-caption);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-3);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
 }
 
 .state-saved {
@@ -1236,120 +1282,9 @@ function handleClose() {
   color: var(--wao-success-strong);
 }
 
-.state-error {
-  background: var(--wao-danger-bg);
-  color: var(--wao-danger-strong);
-}
-
-.item-error {
-  margin: 0;
-  color: var(--wao-danger-strong);
-  font-size: var(--wao-font-help);
-}
-
-.create-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--wao-space-1);
-}
-
-.create-grid label {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  font-size: var(--wao-font-help);
-  color: var(--wao-text-3);
-}
-
-.create-grid .full-row {
-  grid-column: 1 / -1;
-}
-
-.create-grid input,
-.create-grid select {
-  width: 100%;
-  min-width: 0;
-}
-
-.datetime-pair {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--wao-space-1);
-}
-
-.schedule-summary {
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
-}
-
-.subtask-block {
-  display: flex;
-  flex-direction: column;
-  gap: calc(var(--wao-space-1) / 2);
-  padding-top: var(--wao-space-1);
-  border-top: 1px solid var(--wao-divider);
-}
-
-.subtask-head {
-  font-size: var(--wao-font-help);
-  color: var(--wao-text-3);
-}
-
-.subtask-row {
-  display: flex;
-  align-items: center;
-  gap: var(--wao-space-1);
-}
-
-.sub-title-input {
-  flex: 1;
-  min-width: 0;
-}
-
-.sub-due {
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-
-.icon-mini {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: var(--wao-space-3);
-  min-height: var(--wao-space-3);
-  border: 0;
-  border-radius: var(--wao-radius-control);
-  background: transparent;
-  color: var(--wao-text-3);
-  cursor: pointer;
-}
-
-.icon-mini:hover:not(:disabled) {
-  background: var(--wao-bg-hover);
-  color: var(--wao-danger-strong);
-}
-
-.add-sub-row {
-  display: flex;
-  align-items: center;
-  gap: var(--wao-space-1);
-}
-
-.add-sub-row input {
-  flex: 1;
-  min-width: 0;
-}
-
-.desc-details summary {
-  cursor: pointer;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-help);
-}
-
-.desc-details textarea,
 .update-section textarea {
   width: 100%;
-  margin-top: calc(var(--wao-space-1) / 2);
+  padding: var(--wao-space-1) var(--wao-space-2);
   resize: vertical;
 }
 
@@ -1366,8 +1301,8 @@ function handleClose() {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--wao-space-1);
-  padding: calc(var(--wao-space-1) / 2) 0;
-  border-bottom: 1px solid var(--wao-divider-2);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--wao-divider);
   cursor: pointer;
 }
 
@@ -1378,7 +1313,7 @@ function handleClose() {
 
 .diff-label {
   min-width: 72px;
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-help);
 }
 
@@ -1390,8 +1325,9 @@ function handleClose() {
 .diff-after {
   padding: 2px var(--wao-space-1);
   border-radius: var(--wao-radius-control);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
 }
 
 .target-switch {
@@ -1412,14 +1348,9 @@ function handleClose() {
 .change-badge {
   padding: 2px var(--wao-space-1);
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
+  background: var(--wao-bg-card);
   color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
-}
-
-.badge-add {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
 }
 
 .change-text {
@@ -1440,14 +1371,10 @@ function handleClose() {
   padding: 4px var(--wao-space-1);
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-help);
   cursor: pointer;
-}
-
-.tag-add {
-  background: var(--wao-primary-soft);
-  border-color: var(--wao-primary-line);
-  color: var(--wao-primary-text);
 }
 
 .tag-remove {
@@ -1456,32 +1383,23 @@ function handleClose() {
   color: var(--wao-danger-strong);
 }
 
+.footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
+}
+
 .footer-status {
   margin-inline-end: auto;
   color: var(--wao-text-3);
   font-size: var(--wao-font-help);
 }
 
-.spin {
-  animation: task-nl-spin 1s linear infinite;
-}
-
-@keyframes task-nl-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (max-width: 560px) {
-  .create-grid,
-  .datetime-pair {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spin {
-    animation: none;
+  .task-nl-dialog {
+    padding: var(--wao-space-2);
   }
 }
 </style>
