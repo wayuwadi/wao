@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useSessionStore } from '@/stores/session'
 import { toast } from '@/composables/toast'
@@ -129,7 +129,10 @@ export const useSpeechReaderStore = defineStore('speechReader', () => {
 
   let rawVoices: SpeechSynthesisVoice[] = []
   let utteranceToken = 0
+  let sleepTargetAt: number | null = null
   let sleepInterval: ReturnType<typeof setInterval> | null = null
+  let sleepDeadlineTimer: ReturnType<typeof setTimeout> | null = null
+  let sleepVisibilityListenerAttached = false
   let voicesListenerAttached = false
 
   const activeSegment = computed<SpeechSegment | null>(() =>
@@ -205,37 +208,105 @@ export const useSpeechReaderStore = defineStore('speechReader', () => {
     }
   }
 
+  function isDocumentHidden(): boolean {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  }
+
   function clearSleepTimerInterval() {
-    if (sleepInterval) {
+    if (sleepInterval !== null) {
       clearInterval(sleepInterval)
       sleepInterval = null
     }
   }
 
+  function clearSleepDeadlineTimer() {
+    if (sleepDeadlineTimer !== null) {
+      clearTimeout(sleepDeadlineTimer)
+      sleepDeadlineTimer = null
+    }
+  }
+
+  function detachSleepVisibilityListener() {
+    if (sleepVisibilityListenerAttached && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleSleepVisibilityChange)
+      sleepVisibilityListenerAttached = false
+    }
+  }
+
+  function attachSleepVisibilityListener() {
+    if (!sleepVisibilityListenerAttached && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleSleepVisibilityChange)
+      sleepVisibilityListenerAttached = true
+    }
+  }
+
   function clearSleepTimer() {
     clearSleepTimerInterval()
+    clearSleepDeadlineTimer()
+    detachSleepVisibilityListener()
+    sleepTargetAt = null
     sleepTimerMinutes.value = 0
     sleepTimerEndsAt.value = null
     sleepRemainingSec.value = 0
   }
 
+  function expireSleepTimer() {
+    if (sleepTargetAt === null && sleepTimerEndsAt.value === null) return
+    clearSleepTimer()
+    if (status.value === 'playing') {
+      cancelSpeechEngine()
+      status.value = 'paused'
+    }
+    toast('定时关闭已到，朗读已暂停', 'ri-timer-line')
+  }
+
+  function scheduleSleepDeadlineTimer(delayMs: number) {
+    clearSleepDeadlineTimer()
+    sleepDeadlineTimer = setTimeout(() => {
+      sleepDeadlineTimer = null
+      if (sleepTargetAt === null) return
+      const remainingMs = sleepTargetAt - Date.now()
+      if (remainingMs > 50) {
+        scheduleSleepDeadlineTimer(remainingMs)
+        return
+      }
+      expireSleepTimer()
+    }, Math.max(0, delayMs))
+  }
+
+  function startSleepUiInterval() {
+    if (sleepTargetAt === null || isDocumentHidden() || sleepInterval !== null) return
+    sleepInterval = setInterval(tickSleepTimer, 1000)
+  }
+
   function tickSleepTimer() {
-    if (!sleepTimerEndsAt.value) {
-      clearSleepTimerInterval()
-      sleepRemainingSec.value = 0
+    const targetAt = sleepTargetAt ?? sleepTimerEndsAt.value
+    if (!targetAt) {
+      clearSleepTimer()
       return
     }
-    const remaining = Math.ceil((sleepTimerEndsAt.value - Date.now()) / 1000)
+    const remaining = Math.ceil((targetAt - Date.now()) / 1000)
     if (remaining <= 0) {
-      clearSleepTimer()
-      if (status.value === 'playing') {
-        cancelSpeechEngine()
-        status.value = 'paused'
-      }
-      toast('定时关闭已到，朗读已暂停', 'ri-timer-line')
+      expireSleepTimer()
       return
     }
     sleepRemainingSec.value = remaining
+  }
+
+  function handleSleepVisibilityChange() {
+    if (sleepTargetAt === null) {
+      detachSleepVisibilityListener()
+      clearSleepTimerInterval()
+      return
+    }
+    if (isDocumentHidden()) {
+      clearSleepTimerInterval()
+      return
+    }
+    tickSleepTimer()
+    if (sleepTargetAt !== null) {
+      startSleepUiInterval()
+    }
   }
 
   function speakCurrent() {
@@ -413,16 +484,18 @@ export const useSpeechReaderStore = defineStore('speechReader', () => {
 
   function setSleepTimer(minutes: SleepTimerMinutes) {
     if (!SLEEP_TIMER_OPTIONS.includes(minutes)) return
-    clearSleepTimerInterval()
-    sleepTimerMinutes.value = minutes
+    clearSleepTimer()
     if (minutes === 0) {
-      sleepTimerEndsAt.value = null
-      sleepRemainingSec.value = 0
       return
     }
-    sleepTimerEndsAt.value = Date.now() + minutes * 60 * 1000
+    const durationMs = minutes * 60 * 1000
+    sleepTimerMinutes.value = minutes
+    sleepTargetAt = Date.now() + durationMs
+    sleepTimerEndsAt.value = sleepTargetAt
     sleepRemainingSec.value = minutes * 60
-    sleepInterval = setInterval(tickSleepTimer, 1000)
+    scheduleSleepDeadlineTimer(durationMs)
+    attachSleepVisibilityListener()
+    startSleepUiInterval()
   }
 
   function stop() {
@@ -443,9 +516,14 @@ export const useSpeechReaderStore = defineStore('speechReader', () => {
     () => session.readOwner,
     () => {
       if (active.value) stop()
+      else if (sleepTargetAt !== null) clearSleepTimer()
     },
     { flush: 'sync' },
   )
+
+  if (getCurrentScope()) {
+    onScopeDispose(clearSleepTimer)
+  }
 
   return {
     active,
