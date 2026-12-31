@@ -321,11 +321,14 @@ public class TaskExternalOutboundDispatcher {
                         task.getProjectId(), task.getId(), mapping.getRecordId(),
                         eventType, result.httpStatus(), result.attempts());
             } else {
-                syncMapper.updateOutboundFailureAndRollback(
+                syncMapper.rollbackOutboundFingerprintsIfMatching(
                         mapping.getId(),
                         businessHash,
                         prevOutboundHash,
                         prevPlainDescHash,
+                        finishedAt);
+                syncMapper.updateOutboundFailureOutcome(
+                        mapping.getId(),
                         finishedAt,
                         "FAILED",
                         result.httpStatus(),

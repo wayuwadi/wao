@@ -86,10 +86,10 @@ public interface TaskExternalSyncMapper extends BaseMapper<TaskExternalSyncEntit
             UPDATE task_external_sync
             SET last_outbound_at = #{outboundAt},
                 last_outbound_status = #{status},
-                last_outbound_http_status = #{httpStatus},
-                last_outbound_error = #{error},
+                last_outbound_http_status = #{httpStatus,jdbcType=INTEGER},
+                last_outbound_error = #{error,jdbcType=VARCHAR},
                 last_source_status = CASE
-                    WHEN #{confirmedSourceStatus} IS NOT NULL THEN #{confirmedSourceStatus}
+                    WHEN #{confirmedSourceStatus,jdbcType=VARCHAR} IS NOT NULL THEN #{confirmedSourceStatus,jdbcType=VARCHAR}
                     ELSE last_source_status
                 END,
                 updated_at = #{updatedAt}
@@ -103,28 +103,32 @@ public interface TaskExternalSyncMapper extends BaseMapper<TaskExternalSyncEntit
             @Param("confirmedSourceStatus") String confirmedSourceStatus,
             @Param("updatedAt") LocalDateTime updatedAt);
 
-    /** 出站失败时原子记录失败留痕，并仅当指纹仍为本次预写值时回滚 last_outbound_hash 与 last_outbound_plain_desc_hash。 */
+    /** 出站失败时仅当指纹仍为本次预写值才回滚两列指纹（独立语句，规避 MySQL SET 从左到右求值副作用）。 */
     @Update("""
             UPDATE task_external_sync
-            SET last_outbound_hash = CASE
-                    WHEN last_outbound_hash = #{sentOutboundHash} THEN #{prevOutboundHash}
-                    ELSE last_outbound_hash
-                END,
-                last_outbound_plain_desc_hash = CASE
-                    WHEN last_outbound_hash = #{sentOutboundHash} THEN #{prevPlainDescHash}
-                    ELSE last_outbound_plain_desc_hash
-                END,
-                last_outbound_at = #{outboundAt},
-                last_outbound_status = #{status},
-                last_outbound_http_status = #{httpStatus},
-                last_outbound_error = #{error},
+            SET last_outbound_hash = #{prevOutboundHash,jdbcType=VARCHAR},
+                last_outbound_plain_desc_hash = #{prevPlainDescHash,jdbcType=VARCHAR},
                 updated_at = #{updatedAt}
             WHERE id = #{id}
+              AND last_outbound_hash = #{sentOutboundHash}
             """)
-    int updateOutboundFailureAndRollback(@Param("id") String id,
+    int rollbackOutboundFingerprintsIfMatching(@Param("id") String id,
             @Param("sentOutboundHash") String sentOutboundHash,
             @Param("prevOutboundHash") String prevOutboundHash,
             @Param("prevPlainDescHash") String prevPlainDescHash,
+            @Param("updatedAt") LocalDateTime updatedAt);
+
+    /** 出站失败时无条件记录失败留痕，不改动指纹列。 */
+    @Update("""
+            UPDATE task_external_sync
+            SET last_outbound_at = #{outboundAt},
+                last_outbound_status = #{status},
+                last_outbound_http_status = #{httpStatus,jdbcType=INTEGER},
+                last_outbound_error = #{error,jdbcType=VARCHAR},
+                updated_at = #{updatedAt}
+            WHERE id = #{id}
+            """)
+    int updateOutboundFailureOutcome(@Param("id") String id,
             @Param("outboundAt") LocalDateTime outboundAt,
             @Param("status") String status,
             @Param("httpStatus") Integer httpStatus,

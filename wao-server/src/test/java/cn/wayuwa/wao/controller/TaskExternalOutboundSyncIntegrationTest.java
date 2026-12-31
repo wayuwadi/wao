@@ -716,6 +716,53 @@ class TaskExternalOutboundSyncIntegrationTest {
         assertThat(followUp.body().path("priority").asText()).isEqualTo("P0");
     }
 
+    @Test
+    void firstOutboundFailureRestoresBothFingerprintColumnsBackToNull() throws Exception {
+        configureOutbound("flow-token-first-fail");
+
+        // 入站创建新映射任务，此时 last_outbound_hash 与 last_outbound_plain_desc_hash 均为 NULL
+        JsonNode created = postInbound("""
+                {
+                  "source_table_id": "%s",
+                  "record_id": "rec_first_fail_1",
+                  "ticket_no": "Amer2026800001",
+                  "title": "首次出站即失败测试",
+                  "description": "初始描述",
+                  "status": "待处理",
+                  "priority": "P2"
+                }
+                """.formatted(TABLE_ID));
+        String taskId = created.path("taskId").asText();
+        Map<String, Object> beforeRow = jdbc.queryForMap(
+                "SELECT last_outbound_hash, last_outbound_plain_desc_hash FROM task_external_sync WHERE task_id = ?",
+                taskId);
+        assertThat(beforeRow.get("last_outbound_hash")).isNull();
+        assertThat(beforeRow.get("last_outbound_plain_desc_hash")).isNull();
+
+        // 模拟首次出站即返回 500（maxRetries=2 -> 共 3 次请求）
+        mockResponseStatus.set(500);
+        taskService.patch(taskId, new PatchTaskRequest("首次出站失败改动", "进行中", "P1", null, "首次出站失败正文", null, null), "wd");
+        awaitCapture(3);
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        Map<String, Object> failedRow = null;
+        while (System.nanoTime() < deadline) {
+            failedRow = jdbc.queryForMap(
+                    "SELECT last_outbound_status, last_outbound_http_status, last_outbound_error, last_outbound_hash, last_outbound_plain_desc_hash FROM task_external_sync WHERE task_id = ?",
+                    taskId);
+            if ("FAILED".equals(failedRow.get("last_outbound_status"))) {
+                break;
+            }
+            Thread.sleep(25);
+        }
+        assertThat(failedRow).isNotNull();
+        assertThat(failedRow.get("last_outbound_status")).isEqualTo("FAILED");
+        assertThat(failedRow.get("last_outbound_http_status")).isEqualTo(500);
+        assertThat((String) failedRow.get("last_outbound_error")).contains("500");
+        assertThat(failedRow.get("last_outbound_hash")).isNull();
+        assertThat(failedRow.get("last_outbound_plain_desc_hash")).isNull();
+    }
+
     private void configureOutbound(String bearerToken) throws Exception {
         mockMvc.perform(put("/api/projects/" + PROJECT_ID + "/external-sync/outbound")
                         .session(adminSession)
