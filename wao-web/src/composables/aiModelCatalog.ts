@@ -47,19 +47,59 @@ export function useAiModelCatalog(
     catalogError.value = ''
     void loadModels()
   }
-  const onWindowBlur = () => { windowBlurred = true }
-  const onWindowFocus = () => { windowBlurred = false }
+  const isPageHidden = () =>
+    typeof document !== 'undefined' && (document.visibilityState === 'hidden' || document.hidden)
+  const stopInterval = () => {
+    if (interval !== undefined) {
+      clearInterval(interval)
+      interval = undefined
+    }
+  }
+  const startInterval = () => {
+    if (interval !== undefined || isPageHidden() || windowBlurred) return
+    interval = setInterval(() => {
+      if (isPageHidden() || windowBlurred) {
+        stopInterval()
+        return
+      }
+      void loadModels()
+    }, 60_000)
+  }
+  const onWindowBlur = () => {
+    windowBlurred = true
+    stopInterval()
+  }
+  const onWindowFocus = () => {
+    windowBlurred = false
+    if (!isPageHidden()) startInterval()
+  }
+  const onVisibilityChange = () => {
+    if (isPageHidden()) {
+      stopInterval()
+      return
+    }
+    if (!windowBlurred) {
+      void loadModels()
+      startInterval()
+    }
+  }
   onMounted(() => {
-    void loadModels()
+    if (!isPageHidden()) void loadModels()
     window.addEventListener('blur', onWindowBlur)
     window.addEventListener('focus', onWindowFocus)
-    interval = setInterval(() => { if ((typeof document === 'undefined' || !document.hidden) && !windowBlurred) void loadModels() }, 60_000)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+    startInterval()
   })
   onBeforeUnmount(() => {
     generation++
     window.removeEventListener('blur', onWindowBlur)
     window.removeEventListener('focus', onWindowFocus)
-    clearInterval(interval)
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+    stopInterval()
   })
   return {
     catalog,
