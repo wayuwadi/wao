@@ -1391,6 +1391,12 @@ enum ChatRichTextMarkdown {
     private static let strongInlineProbeRegex = try! NSRegularExpression(pattern: #"\*\*[^*\n]+?\*\*|~~[^~\n]+?~~|`[^`\n]+?`|\[[^\]]+\]\((?:https?:\/\/|\/)[^)\s]+\)"#)
 
     static func parseDocument(body: String, richBody: String?) -> ChatFormattedDocument {
+        ChatParsedContentCache.shared.markdownDocument(body: body, richBody: richBody) {
+            parseDocumentUncached(body: body, richBody: richBody)
+        }
+    }
+
+    private static func parseDocumentUncached(body: String, richBody: String?) -> ChatFormattedDocument {
         if let rich = richBody, ChatRichHTMLParser.hasRichFormatting(rich) {
             let blocks = ChatRichHTMLParser.parseBlocks(rich)
             if !blocks.isEmpty {

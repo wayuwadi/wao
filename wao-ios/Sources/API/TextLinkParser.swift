@@ -220,15 +220,22 @@ enum TextLinkParser {
         parseMarkdown: Bool = true,
         allowMailto: Bool = true
     ) -> [TextLinkSegment] {
-        let anchors = extractRichAnchors(from: richBody)
-        var anchorIndex = 0
-        return segments(
-            from: text,
-            richAnchors: anchors,
-            anchorIndex: &anchorIndex,
+        ChatParsedContentCache.shared.linkSegments(
+            text: text,
+            richBody: richBody,
             parseMarkdown: parseMarkdown,
             allowMailto: allowMailto
-        )
+        ) {
+            let anchors = extractRichAnchors(from: richBody)
+            var anchorIndex = 0
+            return segments(
+                from: text,
+                richAnchors: anchors,
+                anchorIndex: &anchorIndex,
+                parseMarkdown: parseMarkdown,
+                allowMailto: allowMailto
+            )
+        }
     }
 
     static func segments(
