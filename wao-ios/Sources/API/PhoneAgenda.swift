@@ -367,9 +367,48 @@ struct AgendaFilterPreferences: Codable, Equatable {
     var showTaskExecution = true
     var showTaskDeadline = true
     var showCompletedTasks = false
+    var showAllDaySection = false
     var hiddenFeedIDs: Set<String> = []
     var deviceCalendarEnabled = false
     var hiddenDeviceCalendarIDs: Set<String> = []
+
+    init(
+        showPersonal: Bool = true,
+        showTaskExecution: Bool = true,
+        showTaskDeadline: Bool = true,
+        showCompletedTasks: Bool = false,
+        showAllDaySection: Bool = false,
+        hiddenFeedIDs: Set<String> = [],
+        deviceCalendarEnabled: Bool = false,
+        hiddenDeviceCalendarIDs: Set<String> = []
+    ) {
+        self.showPersonal = showPersonal
+        self.showTaskExecution = showTaskExecution
+        self.showTaskDeadline = showTaskDeadline
+        self.showCompletedTasks = showCompletedTasks
+        self.showAllDaySection = showAllDaySection
+        self.hiddenFeedIDs = hiddenFeedIDs
+        self.deviceCalendarEnabled = deviceCalendarEnabled
+        self.hiddenDeviceCalendarIDs = hiddenDeviceCalendarIDs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case showPersonal, showTaskExecution, showTaskDeadline, showCompletedTasks
+        case showAllDaySection
+        case hiddenFeedIDs, deviceCalendarEnabled, hiddenDeviceCalendarIDs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        showPersonal = try container.decodeIfPresent(Bool.self, forKey: .showPersonal) ?? true
+        showTaskExecution = try container.decodeIfPresent(Bool.self, forKey: .showTaskExecution) ?? true
+        showTaskDeadline = try container.decodeIfPresent(Bool.self, forKey: .showTaskDeadline) ?? true
+        showCompletedTasks = try container.decodeIfPresent(Bool.self, forKey: .showCompletedTasks) ?? false
+        showAllDaySection = try container.decodeIfPresent(Bool.self, forKey: .showAllDaySection) ?? false
+        hiddenFeedIDs = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenFeedIDs) ?? []
+        deviceCalendarEnabled = try container.decodeIfPresent(Bool.self, forKey: .deviceCalendarEnabled) ?? false
+        hiddenDeviceCalendarIDs = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenDeviceCalendarIDs) ?? []
+    }
 
     func isFeedVisible(_ feedID: String) -> Bool {
         !hiddenFeedIDs.contains(feedID)

@@ -3,6 +3,7 @@ import SwiftUI
 struct NoteEditor: View {
     @EnvironmentObject var space: Workspace
     @Environment(\.dismiss) var dismiss
+    @Environment(\.scenePhase) private var phase
     @State private var draft: NoteDraft
     @State private var showTags = false
     @State private var saving = false
@@ -11,6 +12,7 @@ struct NoteEditor: View {
     @State private var problem: String?
     @State private var conflict = false
     @State private var discard = false
+    @State private var confirmCloseDraft = false
     @State private var importingToWeRead = false
     @State private var weReadNotice: String?
     @State private var linkedDocId: String?
@@ -18,6 +20,10 @@ struct NoteEditor: View {
     @State private var linkedTaskRoute: WikiTaskSheetRoute?
     @FocusState private var focused: Bool
     let onSave: (Bool) -> Void
+
+    private var hasUnsavedNewDraftContent: Bool {
+        !draft.text.trimmed.isEmpty || !draft.title.trimmed.isEmpty
+    }
 
     private var wikiCatalog: WikiLinkTitleCatalog {
         WikiLinkTitleCatalog(docs: space.knowledgeDocs, notes: space.notes)
@@ -134,7 +140,17 @@ struct NoteEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") {
-                        if !failedToStore || persist() { dismiss() }
+                        if draft.revision == nil {
+                            if !hasUnsavedNewDraftContent {
+                                _ = try? space.discardNoteDraft(draft)
+                                dismiss()
+                            } else {
+                                focused = false
+                                confirmCloseDraft = true
+                            }
+                        } else {
+                            if !failedToStore || persist() { dismiss() }
+                        }
                     }.disabled(saving).accessibilityIdentifier("closeNote")
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -174,8 +190,23 @@ struct NoteEditor: View {
             }
             .confirmationDialog("舍弃本机草稿？已同步的小记不受影响。", isPresented: $discard, titleVisibility: .visible) {
                 Button("舍弃草稿", role: .destructive) {
-                    do { try space.drafts.discard(draft); dismiss() }
-                    catch { problem = "舍弃失败，请重试" }
+                    discardCurrentDraftAndDismiss()
+                }
+            }
+            .confirmationDialog("关闭未保存的小记？", isPresented: $confirmCloseDraft, titleVisibility: .visible) {
+                Button("保留到草稿") {
+                    if !failedToStore || persist() { dismiss() }
+                }
+                Button("放弃草稿", role: .destructive) {
+                    discardCurrentDraftAndDismiss()
+                }
+                Button("继续编辑", role: .cancel) {}
+            } message: {
+                Text("保留后，下次点击右下角 + 号会自动恢复继续编辑。")
+            }
+            .onChange(of: phase) {
+                if phase != .active {
+                    _ = persist()
                 }
             }
             .navigationDestination(item: $linkedDocId) { targetId in
@@ -271,10 +302,26 @@ struct NoteEditor: View {
         focused = true
     }
 
+    private func discardCurrentDraftAndDismiss() {
+        do {
+            try space.discardNoteDraft(draft)
+            stored = false
+            failedToStore = false
+            dismiss()
+        } catch {
+            problem = "舍弃失败，请重试"
+        }
+    }
+
     private func persist() -> Bool {
         do {
-            if draft.isEmpty && draft.revision == nil { try space.drafts.discard(draft); stored = false }
-            else { try space.drafts.store(draft); stored = true }
+            if draft.revision == nil && !hasUnsavedNewDraftContent {
+                try space.drafts.discard(draft)
+                stored = false
+            } else {
+                try space.drafts.store(draft)
+                stored = true
+            }
             failedToStore = false
             return true
         } catch { failedToStore = true; stored = false; return false }

@@ -308,8 +308,19 @@ final class Workspace: ObservableObject {
         AutoEvolveCompactBadge.from(active: autoEvolveCurrent?.active)
     }
 
+    private struct LocalReadGuard {
+        var seq: Int
+        var inFlight: Bool
+        var token: Int
+        var settledAt: Date?
+    }
+
     private var inboxRequest = 0
     private var inboxEtag: String?
+    private var localReadGuards: [String: LocalReadGuard] = [:]
+    private var localReadToken = 0
+    private var localReadTasks: [String: Task<Void, Never>] = [:]
+    var localReadGuardTTL: TimeInterval = 30
     private var notesRequest = 0
     private var todosRequest = 0
     private var lastWarmAt: Date?
@@ -499,7 +510,116 @@ final class Workspace: ObservableObject {
     func roomReadSeq(for room: String) -> Int {
         guard let item = inbox.rooms.first(where: { $0.id == room }),
               item.unread == 0, item.manualUnread != true else { return 0 }
-        return item.readSeq
+        let guarded = localReadGuards[room]?.seq ?? 0
+        return max(item.readSeq, guarded)
+    }
+
+    func markRoomRead(_ roomId: String, through seq: Int) {
+        let trimmedRoom = roomId.trimmed
+        guard !trimmedRoom.isEmpty, seq > 0 else { return }
+        if let existing = localReadGuards[trimmedRoom],
+           existing.inFlight,
+           existing.seq >= seq,
+           let currentRoom = room(id: trimmedRoom),
+           currentRoom.readSeq >= seq,
+           currentRoom.lastSeq > seq || (currentRoom.unread == 0 && currentRoom.manualUnread != true) {
+            return
+        }
+        let targetSeq = max(seq, localReadGuards[trimmedRoom]?.seq ?? 0)
+        localReadToken += 1
+        let token = localReadToken
+        localReadGuards[trimmedRoom] = LocalReadGuard(seq: targetSeq, inFlight: true, token: token, settledAt: nil)
+        applyOptimisticReadToInbox()
+        localReadTasks[trimmedRoom]?.cancel()
+        localReadTasks[trimmedRoom] = Task { [weak self] in
+            guard let self else { return }
+            _ = await self.performRoomRead(roomId: trimmedRoom, seq: targetSeq, token: token)
+        }
+    }
+
+    @discardableResult
+    func markRoomReadAndWait(_ roomId: String, through seq: Int) async -> Bool {
+        let trimmedRoom = roomId.trimmed
+        guard !trimmedRoom.isEmpty, seq > 0 else { return false }
+        let targetSeq = max(seq, localReadGuards[trimmedRoom]?.seq ?? 0)
+        localReadToken += 1
+        let token = localReadToken
+        localReadGuards[trimmedRoom] = LocalReadGuard(seq: targetSeq, inFlight: true, token: token, settledAt: nil)
+        applyOptimisticReadToInbox()
+        localReadTasks[trimmedRoom]?.cancel()
+        localReadTasks[trimmedRoom] = nil
+        return await performRoomRead(roomId: trimmedRoom, seq: targetSeq, token: token)
+    }
+
+    private func applyOptimisticReadToInbox() {
+        inboxRequest += 1
+        inboxEtag = nil
+        let updated = applyLocalReadGuards(to: inbox, pruneConverged: false)
+        guard updated != inbox else { return }
+        inbox = updated
+        if updated.rooms != persistedInboxRooms {
+            persistedInboxRooms = updated.rooms
+            try? drafts.storeCachedInbox(updated)
+        }
+        inboxRevision += 1
+    }
+
+    private func performRoomRead(roomId: String, seq: Int, token: Int) async -> Bool {
+        defer {
+            if localReadGuards[roomId]?.token == token {
+                localReadTasks[roomId] = nil
+            }
+        }
+        guard network.isOnline else {
+            if localReadGuards[roomId]?.token == token {
+                localReadGuards.removeValue(forKey: roomId)
+            }
+            return false
+        }
+        do {
+            try await api.read(roomId, through: seq)
+            guard !Task.isCancelled else { return false }
+            if localReadGuards[roomId]?.token == token {
+                localReadGuards[roomId]?.inFlight = false
+                localReadGuards[roomId]?.settledAt = Date.now
+            }
+            inboxEtag = nil
+            await refreshInbox()
+            return true
+        } catch {
+            if localReadGuards[roomId]?.token == token {
+                localReadGuards.removeValue(forKey: roomId)
+            }
+            return false
+        }
+    }
+
+    private func applyLocalReadGuards(to source: Inbox, pruneConverged: Bool) -> Inbox {
+        guard !localReadGuards.isEmpty else { return source }
+        let now = Date.now
+        let adjusted = source.rooms.map { room -> Room in
+            guard let readGuard = localReadGuards[room.id] else { return room }
+            if !readGuard.inFlight,
+               let settled = readGuard.settledAt,
+               now.timeIntervalSince(settled) > localReadGuardTTL {
+                if pruneConverged {
+                    localReadGuards.removeValue(forKey: room.id)
+                }
+                return room
+            }
+            if room.readSeq >= readGuard.seq {
+                if readGuard.inFlight && room.manualUnread == true {
+                    return room.markingRead(through: readGuard.seq)
+                }
+                if pruneConverged && !readGuard.inFlight {
+                    localReadGuards.removeValue(forKey: room.id)
+                }
+                return room
+            }
+            return room.markingRead(through: readGuard.seq)
+        }
+        if adjusted == source.rooms { return source }
+        return source.withRooms(adjusted)
     }
 
     func cachedTimeline(_ room: String) -> Timeline? {
@@ -2596,6 +2716,39 @@ final class Workspace: ObservableObject {
         catch { draftError = "无法读取本机草稿，请检查设备存储" }
     }
 
+    var quickNoteDraft: NoteDraft? {
+        localNotes.first {
+            $0.revision == nil && $0.reviewDay == nil && (!$0.text.trimmed.isEmpty || !$0.title.trimmed.isEmpty)
+        }
+    }
+
+    var hasQuickNoteDraft: Bool {
+        quickNoteDraft != nil
+    }
+
+    func openQuickNoteDraft(defaultTag: String? = nil) -> NoteDraft {
+        refreshDrafts()
+        if let existing = quickNoteDraft {
+            return existing
+        }
+        return NoteDraft(labels: defaultTag ?? "")
+    }
+
+    func storeNoteDraft(_ draft: NoteDraft) throws {
+        let hasContent = !draft.text.trimmed.isEmpty || !draft.title.trimmed.isEmpty
+        if draft.revision == nil && !hasContent {
+            try drafts.discard(draft)
+        } else {
+            try drafts.store(draft)
+        }
+        refreshDrafts()
+    }
+
+    func discardNoteDraft(_ draft: NoteDraft) throws {
+        try drafts.discard(draft)
+        refreshDrafts()
+    }
+
     func pauseInbox() {
         inboxRequest += 1
         inboxEtag = nil
@@ -2618,10 +2771,11 @@ final class Workspace: ObservableObject {
     func refreshInboxCheckingChanges() async -> Bool {
         inboxRequest += 1
         let request = inboxRequest
+        let effectiveEtag = (loadedInbox && localReadGuards.isEmpty) ? inboxEtag : nil
         do {
             let response: ConditionalGet<Inbox> = try await api.getConditional(
                 "/api/conversations?client=ios",
-                etag: loadedInbox ? inboxEtag : nil,
+                etag: effectiveEtag,
                 as: Inbox.self
             )
             guard !Task.isCancelled, request == inboxRequest else { return false }
@@ -2634,8 +2788,9 @@ final class Workspace: ObservableObject {
                 return false
             case .modified(let rawResult, let tag):
                 let previousRooms = Dictionary(uniqueKeysWithValues: inbox.rooms.map { ($0.id, $0) })
-                let result = Self.stripLegacyTopics(from: rawResult).inbox
-                inboxEtag = tag
+                let sanitized = Self.stripLegacyTopics(from: rawResult).inbox
+                let result = applyLocalReadGuards(to: sanitized, pruneConverged: true)
+                inboxEtag = localReadGuards.isEmpty ? tag : nil
                 let changed = inbox != result
                 let peopleChanged = inbox.people != result.people
                 if peopleChanged { indexPeople(result.people) }

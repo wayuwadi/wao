@@ -140,13 +140,15 @@ private struct PhoneAgendaContent: View {
             }
 
             if viewMode == .timeline {
-                CalendarAllDaySection(
-                    items: daySnapshot.allDayItems,
-                    expanded: $allDayExpanded,
-                    draftTodoIDs: todoDraftIDs,
-                    onToggleTodo: { todo in Task { await toggleTodo(todo) } },
-                    onTapEntry: handleTapAllDay
-                )
+                if filters.showAllDaySection {
+                    CalendarAllDaySection(
+                        items: daySnapshot.allDayItems,
+                        expanded: $allDayExpanded,
+                        draftTodoIDs: todoDraftIDs,
+                        onToggleTodo: { todo in Task { await toggleTodo(todo) } },
+                        onTapEntry: handleTapAllDay
+                    )
+                }
 
                 CalendarTimelineView(
                     snapshot: daySnapshot,
@@ -228,6 +230,9 @@ private struct PhoneAgendaContent: View {
             }
         }
         .onChange(of: filters) {
+            if !filters.showAllDaySection {
+                allDayExpanded = false
+            }
             filters.save()
             if filters.deviceCalendarEnabled && deviceCalendar.authState == .authorized {
                 reloadDeviceCalendar()

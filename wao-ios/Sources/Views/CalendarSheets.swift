@@ -48,6 +48,21 @@ struct CalendarFilterSheet: View {
                     filterToggle(title: "我的日程", colorHex: AgendaDayAggregator.personalColorHex, isOn: $filters.showPersonal)
                     filterToggle(title: "待办执行", colorHex: AgendaDayAggregator.taskExecutionColorHex, isOn: $filters.showTaskExecution)
                     filterToggle(title: "任务截止", colorHex: AgendaDayAggregator.taskDeadlineColorHex, isOn: $filters.showTaskDeadline)
+                    Toggle(isOn: $filters.showAllDaySection) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sun.horizon")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 14)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("显示全天与节日")
+                                Text("默认隐藏，开启后展示全天事件、节日与未定时间待办")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .tint(Color.wao)
+                    .accessibilityIdentifier("calendarShowAllDayToggle")
                     Toggle(isOn: $filters.showCompletedTasks) {
                         HStack(spacing: 10) {
                             Image(systemName: "checkmark.circle")

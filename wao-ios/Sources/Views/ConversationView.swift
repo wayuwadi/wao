@@ -71,9 +71,10 @@ struct ConversationView: View {
     @State private var reactionRevision = 0
     @State private var preparing = false
     @State private var atEnd = true
+    @State private var bottomMetrics: ConversationTimelineLayout.ScrollViewportMetrics?
+    @State private var latestMessageVisible = true
     @State private var scrollID: Int?
     @State private var lastRead: Int
-    @State private var reading = false
     @State private var jump = 0
     @State private var focused = false
     @State private var composing = false
@@ -637,6 +638,9 @@ struct ConversationView: View {
             visible = true
             space.activeChat = chat.id
             lastAppliedThreadSummaryTick = space.threadSummaryTick
+            if ready && space.pendingChatJump?.roomId != chat.id {
+                markReadIfEligible()
+            }
         }
         .onChange(of: accepted) {
             guard visible, !accepted.isEmpty else { return }
@@ -653,9 +657,12 @@ struct ConversationView: View {
             space.stopOutgoingTyping(roomId: chat.id)
             space.thumbnails.cancelPending(prefix: "received/\(chat.id)/")
             persist()
+            let flushedRead = markReadIfEligible(allowingDisappear: true)
             visible = false
             space.leaveChat(chat.id)
-            Task { await space.refreshInbox() }
+            if !flushedRead {
+                Task { await space.refreshInbox() }
+            }
         }
         .task(id: draft.nonce) {
             if !draft.media.isEmpty || draft.voice != nil {
@@ -697,7 +704,8 @@ struct ConversationView: View {
                 actionTarget = nil
             }
         }
-        .onChange(of: atEnd) { if atEnd { Task { await markRead() } } }
+        .onChange(of: atEnd) { if atEnd { markReadIfEligible() } }
+        .onChange(of: latestMessageVisible) { if latestMessageVisible { markReadIfEligible() } }
         .task(id: picker) { if !picker.isEmpty { await prepareMedia(picker) } }
         .onChange(of: focused) { if focused { emojis = false } }
     }
@@ -817,9 +825,25 @@ struct ConversationView: View {
                             }
                         }
                     }
+                    let latestSeq = timeline.messages.last?.seq
                     ForEach(partitioned.recent) { message in
+                        let isLatest = message.seq == latestSeq
                         if let rows = grouped[message.seq] { pendingRows(rows) }
                         messageBubbleRow(message, current: current, botVersions: botVersions)
+                            .onGeometryChange(for: Bool.self) { row in
+                                guard isLatest else { return false }
+                                guard let viewport = row.bounds(of: .scrollView) else { return true }
+                                return ConversationTimelineLayout.isLatestMessageVisible(
+                                    viewportMinY: Double(viewport.minY),
+                                    viewportMaxY: Double(viewport.maxY),
+                                    rowHeight: Double(row.size.height)
+                                )
+                            } action: { isVisible in
+                                guard isLatest else { return }
+                                if latestMessageVisible != isVisible {
+                                    latestMessageVisible = isVisible
+                                }
+                            }
                     }
                     pendingRows(grouped[nil] ?? [])
                     Color.clear.frame(height: 2).id("end")
@@ -827,13 +851,31 @@ struct ConversationView: View {
                 .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 12)
                 // Lazy rows can appear and disappear during a keyboard relayout.
                 // Read the padded content viewport instead of changing state from row lifecycle callbacks.
-                .onGeometryChange(for: Bool.self) { content in
-                    guard let viewport = content.bounds(of: .scrollView) else { return true }
-                    return ConversationTimelineLayout.isNearBottom(
+                .onGeometryChange(for: ConversationTimelineLayout.ScrollViewportMetrics?.self) { content in
+                    guard let viewport = content.bounds(of: .scrollView) else { return nil }
+                    return ConversationTimelineLayout.ScrollViewportMetrics(
                         viewportMaxY: Double(viewport.maxY),
                         contentHeight: Double(content.size.height)
                     )
-                } action: { atEnd = $0 }
+                } action: { metrics in
+                    guard let metrics else { return }
+                    let update = ConversationTimelineLayout.evaluateBottomScroll(
+                        previous: bottomMetrics,
+                        current: metrics,
+                        wasAtEnd: atEnd,
+                        allowAutoFollow: ready
+                            && !loadingEarlier
+                            && highlightedJumpSeq == nil
+                            && space.pendingChatJump?.roomId != chat.id
+                    )
+                    bottomMetrics = metrics
+                    if atEnd != update.atEnd {
+                        atEnd = update.atEnd
+                    }
+                    if update.shouldAutoScrollToBottom {
+                        proxy.scrollTo("end", anchor: .bottom)
+                    }
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .contentShape(Rectangle())
@@ -2165,7 +2207,7 @@ struct ConversationView: View {
                 case .notModified(let tag):
                     if let tag { latestPageEtag = tag }
                     if error != nil { error = nil }
-                    await markRead()
+                    markReadIfEligible()
                     return false
                 case .modified(let fetched, let tag):
                     latestPageEtag = tag
@@ -2204,7 +2246,7 @@ struct ConversationView: View {
             if earlier { scrollID = first }
             else if !ready || isGapReset || (atEnd && latest != timeline.messages.last?.seq) { jump += 1 }
             if !ready { ready = true }
-            if !earlier { await markRead() }
+            if !earlier { markReadIfEligible() }
             return changed
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
@@ -2212,14 +2254,23 @@ struct ConversationView: View {
         }
     }
 
-    private func markRead() async {
-        guard visible, !searching, !reading, phase == .active, atEnd, let seq = timeline.messages.last?.seq, seq > lastRead else { return }
-        do {
-            reading = true
-            defer { reading = false }
-            try await space.api.read(chat.id, through: seq)
-            lastRead = max(seq, lastRead)
-            await space.refreshInbox()
-        } catch { /* Retry on the next successful refresh while at the end. */ }
+    @discardableResult
+    private func markReadIfEligible(allowingDisappear: Bool = false) -> Bool {
+        guard (visible || allowingDisappear), !searching, phase == .active else { return false }
+        let isJumping = highlightedJumpSeq != nil || space.pendingChatJump?.roomId == chat.id
+        guard ConversationTimelineLayout.canMarkLatestRead(
+            atEnd: atEnd,
+            latestMessageVisible: latestMessageVisible,
+            isJumpingToHistory: isJumping
+        ) else { return false }
+        let room = space.room(id: chat.id)
+        guard let seq = ConversationTimelineLayout.readTargetSeq(
+            latestSeq: timeline.messages.last?.seq,
+            lastReadSeq: lastRead,
+            room: room
+        ) else { return false }
+        lastRead = max(seq, lastRead)
+        space.markRoomRead(chat.id, through: seq)
+        return true
     }
 }

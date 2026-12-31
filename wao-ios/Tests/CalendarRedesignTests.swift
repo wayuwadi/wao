@@ -185,8 +185,9 @@ private final class CalendarStubURLProtocol: URLProtocol {
                       desc: nil, completedAt: nil, workItemType: "task", editVersion: "v1")
         ]
 
-        // Default filters hide completed tasks, put timed task on timeline, untimed task in all-day.
+        // Default filters hide all-day section (including untimed todos & holidays) and keep timed items visible.
         var filters = AgendaFilterPreferences()
+        #expect(!filters.showAllDaySection)
         let snapDefault = AgendaDayAggregator.build(
             day: "2026-12-19",
             personalItems: [],
@@ -195,10 +196,23 @@ private final class CalendarStubURLProtocol: URLProtocol {
             deviceEvents: [],
             filters: filters
         )
-        #expect(snapDefault.allDayItems.map(\.title) == ["待完成截止"])
+        #expect(snapDefault.allDayItems.isEmpty)
         #expect(snapDefault.timedItems.map(\.title) == ["定时执行任务"])
         #expect(snapDefault.timedItems.first?.startMinute == 14 * 60)
         #expect(snapDefault.timedItems.first?.endMinute == 15 * 60 + 30)
+
+        // Enabling showAllDaySection reveals untimed open tasks in all-day while still hiding completed tasks.
+        filters.showAllDaySection = true
+        let snapAllDay = AgendaDayAggregator.build(
+            day: "2026-12-19",
+            personalItems: [],
+            todos: todos,
+            externalFeeds: [],
+            deviceEvents: [],
+            filters: filters
+        )
+        #expect(snapAllDay.allDayItems.map(\.title) == ["待完成截止"])
+        #expect(snapAllDay.timedItems.map(\.title) == ["定时执行任务"])
 
         // Enabling showCompletedTasks reveals completed tasks at the bottom of all-day section.
         filters.showCompletedTasks = true
@@ -212,14 +226,16 @@ private final class CalendarStubURLProtocol: URLProtocol {
         )
         #expect(snapWithDone.allDayItems.map(\.title) == ["待完成截止", "已完成任务"])
 
-        // Activity dots respect showCompletedTasks.
+        // Activity dots respect showCompletedTasks and showAllDaySection.
+        var allDayFilters = AgendaFilterPreferences()
+        allDayFilters.showAllDaySection = true
         let activeDefault = AgendaDayAggregator.daysWithActivity(
             days: ["2026-12-19", "2026-12-20"],
             personalByDay: [:],
             todos: [todos[0]],
             externalFeeds: [],
             deviceEvents: [],
-            filters: AgendaFilterPreferences()
+            filters: allDayFilters
         )
         #expect(activeDefault.isEmpty)
     }

@@ -169,6 +169,17 @@ struct Inbox: Codable, Equatable {
         }
         return room.title.trimmed.isEmpty ? (room.direct ? "私聊" : "群聊") : room.title
     }
+
+    func withRooms(_ rooms: [Room]) -> Inbox {
+        Inbox(
+            rooms: rooms,
+            people: people,
+            onlineByMember: onlineByMember,
+            activityByMember: activityByMember,
+            presenceByMember: presenceByMember,
+            typingByRoom: typingByRoom
+        )
+    }
 }
 
 struct ChatStatus {
@@ -293,6 +304,63 @@ struct Room: Identifiable, Codable, Equatable {
         if value.hasPrefix("语音-") && ["m4a","webm","ogg","mp4","mpeg"].contains((value as NSString).pathExtension) { return "[语音]" }
         let cleaned = ChatRichTextMarkdown.stripForPreview(value)
         return cleaned.isEmpty ? value : cleaned
+    }
+
+    func markingRead(through seq: Int) -> Room {
+        guard seq > 0 else { return self }
+        let nextReadSeq = max(readSeq, seq)
+        if lastSeq <= nextReadSeq {
+            if unread == 0 && readSeq == nextReadSeq && manualUnread != true && latestUnreadSeq == nil {
+                return self
+            }
+            return Room(
+                id: id,
+                title: title,
+                updatedAt: updatedAt,
+                direct: direct,
+                pinned: pinned,
+                muted: muted,
+                unread: 0,
+                lastSeq: lastSeq,
+                readSeq: nextReadSeq,
+                joinedSeq: joinedSeq,
+                latestUnreadSeq: nil,
+                preview: preview,
+                manualUnread: false,
+                avatarVersion: avatarVersion,
+                completed: completed,
+                roomKind: roomKind,
+                ownerId: ownerId,
+                isSelfChat: isSelfChat
+            )
+        }
+        guard readSeq < nextReadSeq else { return self }
+        let remainingCeiling = max(1, lastSeq - nextReadSeq)
+        let nextUnread = unread > 0 ? min(unread, remainingCeiling) : remainingCeiling
+        let nextLatestUnread: Int? = {
+            if let latestUnreadSeq, latestUnreadSeq > nextReadSeq { return latestUnreadSeq }
+            return lastSeq
+        }()
+        return Room(
+            id: id,
+            title: title,
+            updatedAt: updatedAt,
+            direct: direct,
+            pinned: pinned,
+            muted: muted,
+            unread: nextUnread,
+            lastSeq: lastSeq,
+            readSeq: nextReadSeq,
+            joinedSeq: joinedSeq,
+            latestUnreadSeq: nextLatestUnread,
+            preview: preview,
+            manualUnread: false,
+            avatarVersion: avatarVersion,
+            completed: completed,
+            roomKind: roomKind,
+            ownerId: ownerId,
+            isSelfChat: isSelfChat
+        )
     }
 }
 
@@ -944,6 +1012,72 @@ enum ConversationTimelineLayout {
         tolerance: Double = nearBottomTolerance
     ) -> Bool {
         viewportMaxY >= contentHeight - tolerance
+    }
+
+    struct ScrollViewportMetrics: Equatable {
+        let viewportMaxY: Double
+        let contentHeight: Double
+    }
+
+    struct ScrollBottomUpdate: Equatable {
+        let atEnd: Bool
+        let shouldAutoScrollToBottom: Bool
+    }
+
+    static func evaluateBottomScroll(
+        previous: ScrollViewportMetrics?,
+        current: ScrollViewportMetrics,
+        wasAtEnd: Bool,
+        allowAutoFollow: Bool,
+        tolerance: Double = nearBottomTolerance
+    ) -> ScrollBottomUpdate {
+        if isNearBottom(viewportMaxY: current.viewportMaxY, contentHeight: current.contentHeight, tolerance: tolerance) {
+            return ScrollBottomUpdate(atEnd: true, shouldAutoScrollToBottom: false)
+        }
+        // When anchored at bottom and async content (e.g., an incoming photo) expands height
+        // without the user scrolling upward, keep the bottom anchored instead of dropping atEnd
+        // and showing a bogus jump-to-bottom arrow.
+        if allowAutoFollow,
+           wasAtEnd,
+           let previous,
+           current.contentHeight > previous.contentHeight + 1.0,
+           current.viewportMaxY >= previous.viewportMaxY - 8.0 {
+            return ScrollBottomUpdate(atEnd: true, shouldAutoScrollToBottom: true)
+        }
+        return ScrollBottomUpdate(atEnd: false, shouldAutoScrollToBottom: false)
+    }
+
+    static func isLatestMessageVisible(
+        viewportMinY: Double,
+        viewportMaxY: Double,
+        rowHeight: Double,
+        minVisiblePoints: Double = 24
+    ) -> Bool {
+        guard rowHeight > 0 else { return false }
+        let visibleTop = max(0, viewportMinY)
+        let visibleBottom = min(rowHeight, viewportMaxY)
+        let threshold = min(minVisiblePoints, max(1, rowHeight * 0.5))
+        return (visibleBottom - visibleTop) >= threshold
+    }
+
+    static func canMarkLatestRead(
+        atEnd: Bool,
+        latestMessageVisible: Bool,
+        isJumpingToHistory: Bool
+    ) -> Bool {
+        guard !isJumpingToHistory else { return false }
+        return atEnd || latestMessageVisible
+    }
+
+    static func readTargetSeq(
+        latestSeq: Int?,
+        lastReadSeq: Int,
+        room: Room?
+    ) -> Int? {
+        guard let seq = latestSeq, seq > 0 else { return nil }
+        let hasPendingRoomUnread = (room?.unread ?? 0) > 0 || room?.manualUnread == true
+        guard seq > lastReadSeq || hasPendingRoomUnread else { return nil }
+        return seq
     }
 
     static func shouldShowJumpToBottom(

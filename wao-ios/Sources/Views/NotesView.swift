@@ -4,6 +4,8 @@ struct NotesView: View {
     @EnvironmentObject var space: Workspace
     @Environment(\.scenePhase) var phase
     @State private var search = ""
+    @State private var showSearchBar = false
+    @FocusState private var searchFocused: Bool
     @State private var draft: NoteDraft?
     @State private var tag: String?
     @State private var notice: String?
@@ -30,11 +32,163 @@ struct NotesView: View {
         }
     }
     private func compose() {
-        draft = NoteDraft(labels: tag ?? "")
+        draft = space.openQuickNoteDraft(defaultTag: tag)
+    }
+
+    private var compactHeader: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("小记")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.primary)
+                    if space.loadedNotes {
+                        Text("\(space.notes.count) 条")
+                            .font(.caption.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("notesCountLabel")
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 2) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            if showSearchBar {
+                                search = ""
+                                searchFocused = false
+                                showSearchBar = false
+                            } else {
+                                showSearchBar = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                                    searchFocused = true
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle((showSearchBar || !search.isEmpty) ? Color.wao : .primary)
+                            .frame(width: 38, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showSearchBar ? "收起搜索" : "搜索小记")
+                    .accessibilityIdentifier("notesSearchToggle")
+
+                    Button {
+                        showingDailyReview = true
+                    } label: {
+                        Image(systemName: "chart.bar.doc.horizontal")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 38, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("今日复盘")
+                    .accessibilityIdentifier("notesDailyReview")
+
+                    Button {
+                        showingAiLookup = true
+                    } label: {
+                        Image(systemName: "lightbulb")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Color.wao)
+                            .frame(width: 38, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("AI 解释")
+                    .accessibilityIdentifier("notesAiLookup")
+                }
+                .padding(.horizontal, 4)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75)
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
+
+            if showSearchBar {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        TextField("搜索正文或标签", text: $search)
+                            .font(.subheadline)
+                            .focused($searchFocused)
+                            .submitLabel(.search)
+                            .accessibilityIdentifier("notesSearchField")
+                        if !search.isEmpty {
+                            Button {
+                                search = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("清空搜索")
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 38)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(Color.black.opacity(0.07), lineWidth: 0.75)
+                    )
+
+                    Button {
+                        searchFocused = false
+                        showingUnifiedSearch = true
+                    } label: {
+                        Text("全局")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.wao)
+                            .padding(.horizontal, 9)
+                            .frame(minHeight: 36)
+                            .background(Color.wao.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("全局秒搜")
+                    .accessibilityIdentifier("notesUnifiedSearch")
+
+                    Button("取消") {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            search = ""
+                            searchFocused = false
+                            showSearchBar = false
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(Color.wao)
+                    .frame(minHeight: 36)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("notesSearchCancel")
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .background(Color(.systemGroupedBackground))
     }
 
     var body: some View {
-        List {
+        VStack(spacing: 0) {
+            compactHeader
+
+            List {
             if !space.network.isOnline || !space.pendingSyncOps.isEmpty {
                 SyncStatusBar()
                     .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
@@ -84,38 +238,6 @@ struct NotesView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
-            if !space.localNotes.isEmpty && search.isEmpty && tag == nil {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("本机草稿").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    ForEach(space.localNotes) { item in
-                        Button { draft = item } label: {
-                            Label(item.draftHeading, systemImage: "pencil.line")
-                                .lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("localDraft")
-                    }
-                }
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-            }
-            if search.isEmpty {
-                Button(action: compose) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "square.and.pencil").foregroundStyle(Color.wao).font(.title3)
-                        Text("记下此刻的想法…").foregroundStyle(.secondary)
-                        Spacer()
-                        Image(systemName: "arrow.up.right").foregroundStyle(.tertiary).font(.footnote)
-                    }.padding(16).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("newNote")
-                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 8, trailing: 16))
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-            }
             if !tags.isEmpty || tag != nil {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -133,7 +255,7 @@ struct NotesView: View {
                         ContentUnavailableView(
                             search.isEmpty && tag == nil ? "记下第一条小记" : "没有匹配的小记",
                             systemImage: "note.text",
-                            description: Text(search.isEmpty && tag == nil ? "点上方输入框，开始记录。" : "试试其他关键词或标签。")
+                            description: Text(search.isEmpty && tag == nil ? "点右下角 + 开始记录。" : "试试其他关键词或标签。")
                         )
                     } else {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
@@ -196,20 +318,30 @@ struct NotesView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
+        .refreshable {
+            await space.refreshNotes()
+            await space.refreshWeReadSummaryIfBound()
+        }
+        }
         .background(Color(.systemGroupedBackground))
+        .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(item: $openedNoteID) { noteID in
             NoteReader(id: noteID) { message in
                 notice = message
             }
+            .toolbar(.visible, for: .navigationBar)
         }
         .navigationDestination(isPresented: $showingWeReadStudy) {
             WeReadStudyView()
+                .toolbar(.visible, for: .navigationBar)
         }
         .navigationDestination(isPresented: $showingKnowledgeBase) {
             KnowledgeBaseBrowserView()
+                .toolbar(.visible, for: .navigationBar)
         }
         .navigationDestination(isPresented: $showingVoiceRecordings) {
             VoiceRecordingsListView()
+                .toolbar(.visible, for: .navigationBar)
         }
         .sheet(isPresented: $showingUnifiedSearch) {
             UnifiedSearchSheet()
@@ -244,47 +376,29 @@ struct NotesView: View {
                     : "小记将移入知识库回收站，7 天内可在网页或 Mac 端恢复。"
             )
         }
-        .navigationTitle("小记")
         .overlay(alignment: .top) {
             if let notice { NoteNoticeToast(message: notice) }
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: notice)
         .overlay(alignment: .bottomTrailing) {
             Button(action: compose) {
-                Image(systemName: "plus").font(.title2.weight(.semibold))
-                    .frame(width: 54, height: 54).foregroundStyle(.white)
-                    .background(Color.wao.gradient, in: Circle()).shadow(color: Color.wao.opacity(0.23), radius: 8, y: 4)
-            }.accessibilityLabel("写小记").accessibilityIdentifier("quickNote").padding(20)
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if space.loadedNotes {
-                    Text("\(space.notes.count) 条").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "plus").font(.title2.weight(.semibold))
+                        .frame(width: 54, height: 54).foregroundStyle(.white)
+                        .background(Color.wao.gradient, in: Circle()).shadow(color: Color.wao.opacity(0.23), radius: 8, y: 4)
+                    if space.hasQuickNoteDraft {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 12, height: 12)
+                            .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                            .offset(x: -2, y: 2)
+                            .accessibilityHidden(true)
+                    }
                 }
-                Button {
-                    showingDailyReview = true
-                } label: {
-                    Label("今日复盘", systemImage: "chart.bar.doc.horizontal")
-                }
-                .accessibilityIdentifier("notesDailyReview")
-                Button {
-                    showingUnifiedSearch = true
-                } label: {
-                    Label("全局秒搜", systemImage: "magnifyingglass")
-                }
-                .accessibilityIdentifier("notesUnifiedSearch")
-                Button {
-                    showingAiLookup = true
-                } label: {
-                    Label("AI 解释", systemImage: "lightbulb")
-                }
-                .accessibilityIdentifier("notesAiLookup")
             }
-        }
-        .searchable(text: $search, prompt: "搜索正文或标签")
-        .refreshable {
-            await space.refreshNotes()
-            await space.refreshWeReadSummaryIfBound()
+            .accessibilityLabel(space.hasQuickNoteDraft ? "继续写小记（有草稿）" : "写小记")
+            .accessibilityIdentifier("quickNote")
+            .padding(20)
         }
         .task(id: "\(phase == .active)-\(space.network.isOnline)") {
             if phase == .active && space.network.isOnline {
@@ -295,6 +409,8 @@ struct NotesView: View {
         .sheet(item: $draft, onDismiss: space.refreshDrafts) { value in
             NoteEditor(draft: value) { synced in
                 search = ""
+                showSearchBar = false
+                searchFocused = false
                 tag = nil
                 notice = synced ? "小记已保存" : "小记已存本机，联网后自动同步"
             }

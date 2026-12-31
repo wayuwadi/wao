@@ -485,6 +485,7 @@ enum AgendaDayAggregator {
             for item in personalItems where PendingSyncOp.agendaMatches(entry: item.entry, occurrence: item.occurrence, day: day) {
                 let pending = pendingIDs.contains(item.key)
                 if item.entry.allDay {
+                    guard filters.showAllDaySection else { continue }
                     allDay.append(AgendaAllDayEntry(
                         id: "personal-allday:\(item.key)",
                         title: item.entry.title,
@@ -518,6 +519,7 @@ enum AgendaDayAggregator {
                 let title = feed.displayTitle(for: event)
                 let location = feed.displayLocation(for: event)
                 if event.allDay {
+                    guard filters.showAllDaySection else { continue }
                     allDay.append(AgendaAllDayEntry(
                         id: "ext-allday:\(feed.id):\(event.id)",
                         title: title,
@@ -548,6 +550,7 @@ enum AgendaDayAggregator {
         if filters.deviceCalendarEnabled {
             for event in deviceEvents where filters.isDeviceCalendarVisible(event.calendarID) && event.matches(day: day) {
                 if event.allDay {
+                    guard filters.showAllDaySection else { continue }
                     allDay.append(AgendaAllDayEntry(
                         id: "device-allday:\(event.id)",
                         title: event.title,
@@ -610,6 +613,7 @@ enum AgendaDayAggregator {
             }
 
             if placedTimedTodoIDs.contains(todo.id) { continue }
+            guard filters.showAllDaySection else { continue }
             let includeAsExecution = isScheduledToday && filters.showTaskExecution
             let includeAsDeadline = isDueToday && filters.showTaskDeadline
             guard includeAsExecution || includeAsDeadline else { continue }
@@ -658,7 +662,8 @@ enum AgendaDayAggregator {
 
         if filters.showPersonal {
             for day in days {
-                if let items = personalByDay[day], !items.isEmpty {
+                if let items = personalByDay[day],
+                   items.contains(where: { filters.showAllDaySection || !$0.entry.allDay }) {
                     active.insert(day)
                 }
             }
@@ -666,16 +671,19 @@ enum AgendaDayAggregator {
 
         for todo in todos {
             if todo.done && !filters.showCompletedTasks { continue }
+            let hasTimedWindow = (todo.startAt?.trimmed.count ?? 0) >= 16 && (todo.startAt?.contains("T") == true)
             if filters.showTaskExecution && daySet.contains(todo.schedule) {
-                active.insert(todo.schedule)
+                if filters.showAllDaySection || hasTimedWindow {
+                    active.insert(todo.schedule)
+                }
             }
-            if filters.showTaskDeadline && daySet.contains(todo.deadline) {
+            if filters.showAllDaySection && filters.showTaskDeadline && daySet.contains(todo.deadline) {
                 active.insert(todo.deadline)
             }
         }
 
         for feed in externalFeeds where feed.enabled && filters.isFeedVisible(feed.id) {
-            for event in feed.events {
+            for event in feed.events where filters.showAllDaySection || !event.allDay {
                 for day in days where !active.contains(day) && event.matches(day: day) {
                     active.insert(day)
                 }
@@ -683,7 +691,7 @@ enum AgendaDayAggregator {
         }
 
         if filters.deviceCalendarEnabled {
-            for event in deviceEvents where filters.isDeviceCalendarVisible(event.calendarID) {
+            for event in deviceEvents where filters.isDeviceCalendarVisible(event.calendarID) && (filters.showAllDaySection || !event.allDay) {
                 for day in days where !active.contains(day) && event.matches(day: day) {
                     active.insert(day)
                 }
