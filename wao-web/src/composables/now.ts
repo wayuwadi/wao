@@ -21,10 +21,22 @@ export function msUntilNextLocalMidnight(now: Date = new Date()): number {
   return Math.max(MIN_MIDNIGHT_DELAY_MS, nextMidnight.getTime() - now.getTime())
 }
 
+function isDocumentHidden(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.visibilityState === 'hidden' || document.hidden === true
+}
+
 function clearMidnightTimer() {
   if (midnightTimer !== undefined) {
     ;(scheduledClearTimeout ?? globalThis.clearTimeout)(midnightTimer)
     midnightTimer = undefined
+  }
+}
+
+function clearFallbackTimer() {
+  if (fallbackTimer !== undefined) {
+    ;(scheduledClearInterval ?? globalThis.clearInterval)(fallbackTimer)
+    fallbackTimer = undefined
   }
 }
 
@@ -39,10 +51,13 @@ function armMidnightTimer(now: Date) {
 }
 
 function armFallbackTimer() {
+  if (isDocumentHidden()) {
+    clearFallbackTimer()
+    return
+  }
   if (fallbackTimer !== undefined && scheduledSetInterval === globalThis.setInterval) return
   if (fallbackTimer !== undefined) {
-    ;(scheduledClearInterval ?? globalThis.clearInterval)(fallbackTimer)
-    fallbackTimer = undefined
+    clearFallbackTimer()
   }
   scheduledSetInterval = globalThis.setInterval
   scheduledClearInterval = globalThis.clearInterval
@@ -56,7 +71,10 @@ function handleWake() {
 }
 
 function handleVisibilityChange() {
-  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  if (isDocumentHidden()) {
+    clearFallbackTimer()
+    return
+  }
   syncCurrentDay()
 }
 
@@ -103,7 +121,7 @@ export function useCurrentDay(): ComputedRef<string> {
  */
 interface SharedClockBucket {
   now: Ref<Date>
-  timer: ReturnType<typeof setInterval>
+  timer: ReturnType<typeof setInterval> | undefined
   consumers: number
   blurred: boolean
   onVisibility: () => void
@@ -117,29 +135,51 @@ function acquireSharedClock(intervalMs: number): { now: Ref<Date>; release: () =
   let bucket = sharedClocks.get(intervalMs)
   if (!bucket) {
     const now = ref(new Date())
+    const stopTimer = (entry: SharedClockBucket) => {
+      if (entry.timer !== undefined) {
+        clearInterval(entry.timer)
+        entry.timer = undefined
+      }
+    }
     const syncIfActive = (entry: SharedClockBucket) => {
-      if ((typeof document !== 'undefined' && document.hidden) || entry.blurred) return
+      if (isDocumentHidden() || entry.blurred) {
+        stopTimer(entry)
+        return
+      }
       entry.now.value = new Date()
+    }
+    const startTimer = (entry: SharedClockBucket) => {
+      if (entry.timer !== undefined || isDocumentHidden() || entry.blurred) return
+      entry.timer = setInterval(() => syncIfActive(entry), intervalMs)
     }
     const entry: SharedClockBucket = {
       now,
-      timer: undefined as unknown as ReturnType<typeof setInterval>,
+      timer: undefined,
       consumers: 0,
       blurred: false,
       onVisibility: () => {
-        if (typeof document !== 'undefined' && !document.hidden && !entry.blurred) {
+        if (isDocumentHidden()) {
+          stopTimer(entry)
+          return
+        }
+        if (!entry.blurred) {
           entry.now.value = new Date()
+          startTimer(entry)
         }
       },
       onBlur: () => {
         entry.blurred = true
+        stopTimer(entry)
       },
       onFocus: () => {
         entry.blurred = false
-        if (typeof document === 'undefined' || !document.hidden) entry.now.value = new Date()
+        if (!isDocumentHidden()) {
+          entry.now.value = new Date()
+          startTimer(entry)
+        }
       },
     }
-    entry.timer = setInterval(() => syncIfActive(entry), intervalMs)
+    startTimer(entry)
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', entry.onVisibility)
     if (typeof window !== 'undefined') {
       window.addEventListener('blur', entry.onBlur)
@@ -155,7 +195,10 @@ function acquireSharedClock(intervalMs: number): { now: Ref<Date>; release: () =
     release: () => {
       owned.consumers--
       if (owned.consumers <= 0) {
-        clearInterval(owned.timer)
+        if (owned.timer !== undefined) {
+          clearInterval(owned.timer)
+          owned.timer = undefined
+        }
         if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', owned.onVisibility)
         if (typeof window !== 'undefined') {
           window.removeEventListener('blur', owned.onBlur)

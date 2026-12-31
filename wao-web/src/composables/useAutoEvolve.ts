@@ -652,15 +652,67 @@ const notice = ref('')
 const nowMs = ref(Date.now())
 
 let activeConsumers = 0
+let clockDesired = false
 let tickTimer: ReturnType<typeof setInterval> | null = null
+let visibilityBound = false
 let sseCleanup: (() => void) | null = null
 let inflightRefresh: Promise<AutoEvolveCurrentResponse | null> | null = null
 
-function teardownRuntime() {
+function isDocumentHidden(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.hidden === true || document.visibilityState === 'hidden'
+}
+
+function clearClockTimer() {
   if (tickTimer) {
     clearInterval(tickTimer)
     tickTimer = null
   }
+}
+
+function startClockTimer() {
+  if (tickTimer || typeof window === 'undefined' || isDocumentHidden()) return
+  tickTimer = setInterval(() => {
+    if (isDocumentHidden()) {
+      clearClockTimer()
+      return
+    }
+    if (!modalOpen.value && !activeRun.value) return
+    nowMs.value = Date.now()
+  }, 15_000)
+}
+
+function handleVisibilityChange() {
+  if (!clockDesired) {
+    clearClockTimer()
+    return
+  }
+  if (isDocumentHidden()) {
+    clearClockTimer()
+    return
+  }
+  if (modalOpen.value || activeRun.value) {
+    nowMs.value = Date.now()
+  }
+  startClockTimer()
+}
+
+function bindVisibilityListener() {
+  if (visibilityBound || typeof document === 'undefined') return
+  visibilityBound = true
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+}
+
+function unbindVisibilityListener() {
+  if (!visibilityBound || typeof document === 'undefined') return
+  visibilityBound = false
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+}
+
+function teardownRuntime() {
+  clockDesired = false
+  clearClockTimer()
+  unbindVisibilityListener()
   if (sseCleanup) {
     sseCleanup()
     sseCleanup = null
@@ -668,12 +720,14 @@ function teardownRuntime() {
 }
 
 function ensureClockRunning() {
-  if (tickTimer || typeof window === 'undefined') return
-  tickTimer = setInterval(() => {
-    if (typeof document !== 'undefined' && document.hidden) return
-    if (!modalOpen.value && !activeRun.value) return
-    nowMs.value = Date.now()
-  }, 15_000)
+  if (typeof window === 'undefined') return
+  clockDesired = true
+  bindVisibilityListener()
+  if (isDocumentHidden()) {
+    clearClockTimer()
+    return
+  }
+  startClockTimer()
 }
 
 function ensureSseSubscribed() {
