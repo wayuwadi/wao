@@ -154,14 +154,21 @@ watch([selected, pane], () => {
   activityError.value = ''
   if (pane.value === 'records') void loadActivity()
 })
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && !event.isComposing && accountsOpen.value) {
+    accountsOpen.value = false
+  }
+}
 void loadResources()
 watch([selected, view, resource], revealSelection)
 onMounted(() => {
   void revealSelection()
   window.addEventListener('resize', revealSelection)
+  window.addEventListener('keydown', handleKeydown)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('resize', revealSelection)
+  window.removeEventListener('keydown', handleKeydown)
   resourceGeneration++
   activityGeneration++
 })
@@ -170,9 +177,7 @@ onBeforeUnmount(() => {
   <section class="system-ai" aria-label="系统 AI 能力">
     <header class="ai-heading">
       <div>
-        <span class="eyebrow">系统 AI · 按功能管理</span>
-        <h2>知道哪里用到 AI，也知道改动会影响哪里</h2>
-        <p>原来的功能入口继续保留，这里管理同一份账号配置。</p>
+        <h2>系统 AI</h2>
       </div>
       <nav aria-label="系统 AI 视图">
         <button :aria-pressed="view === 'catalog'" @click="view = 'catalog'">功能清单</button
@@ -263,7 +268,6 @@ onBeforeUnmount(() => {
         <template v-if="view === 'catalog' && feature">
           <header class="detail-heading">
             <div>
-              <span class="eyebrow">{{ feature.source }} · {{ feature.type }}</span>
               <h2>{{ feature.name }}</h2>
               <p>{{ feature.summary }}</p>
             </div>
@@ -379,7 +383,6 @@ onBeforeUnmount(() => {
         <template v-else>
           <header class="detail-heading">
             <div>
-              <span class="eyebrow">模型与执行 · 依赖总览</span>
               <h2>
                 {{
                   resource === 'local'
@@ -499,16 +502,15 @@ onBeforeUnmount(() => {
   gap: 18px;
 }
 .ai-heading {
-  margin: 24px 0;
-}
-.eyebrow {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--wao-primary-text);
+  align-items: center;
+  margin: 18px 0 20px;
 }
 h2 {
   font-size: 19px;
-  margin: 7px 0;
+  margin: 0 0 6px;
+}
+.ai-heading h2 {
+  margin: 0;
 }
 h3 {
   font-size: 14px;
@@ -516,9 +518,9 @@ h3 {
 }
 p {
   font-size: 13px;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   line-height: 1.7;
-  margin: 7px 0;
+  margin: 6px 0;
 }
 button,
 a,
@@ -549,9 +551,10 @@ nav {
   flex-wrap: wrap;
 }
 nav button[aria-pressed='true'] {
-  color: var(--wao-primary-text);
-  background: var(--wao-primary-soft);
-  border-color: var(--wao-primary);
+  color: var(--wao-text);
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
+  font-weight: 600;
 }
 .ai-heading nav {
   flex-shrink: 0;
@@ -570,7 +573,7 @@ nav button[aria-pressed='true'] {
   border-radius: 9px;
   padding: 8px 12px;
   background: var(--wao-bg-card);
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   min-width: 0;
 }
 .ai-toolbar input {
@@ -596,7 +599,7 @@ nav button[aria-pressed='true'] {
   justify-content: space-between;
   padding: 4px 6px 12px;
   font-size: 12px;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
 }
 .ai-card {
   width: 100%;
@@ -614,13 +617,17 @@ nav button[aria-pressed='true'] {
   place-items: center;
   flex-shrink: 0;
   font-size: 20px;
-  color: var(--wao-primary-text);
-  background: var(--wao-primary-soft);
+  color: var(--wao-text-2);
+  background: var(--wao-bg-sub);
   border-radius: 10px;
 }
 .ai-card[aria-pressed='true'] {
-  background: var(--wao-primary-soft);
-  border-color: var(--wao-primary);
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line-strong);
+}
+.ai-card[aria-pressed='true'] > i {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .ai-card span {
   min-width: 0;
@@ -634,7 +641,7 @@ nav button[aria-pressed='true'] {
   display: block;
   margin-top: 6px;
   font-size: 11px;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   font-style: normal;
   line-height: 1.6;
 }
@@ -651,18 +658,28 @@ nav button[aria-pressed='true'] {
 }
 .detail-heading a {
   flex-shrink: 0;
-  margin-top: 6px;
-  color: var(--wao-primary-text);
+  margin-top: 2px;
+  color: var(--wao-text-2);
   font-size: 12px;
   text-decoration: none;
+}
+.detail-heading a:hover {
+  color: var(--wao-text);
 }
 .detail-tabs {
   border-bottom: 1px solid var(--wao-line);
   padding: 0 24px 12px;
 }
 .detail-tabs button {
-  border: 0;
+  border: 1px solid transparent;
   background: none;
+  color: var(--wao-text-3);
+}
+.detail-tabs button[aria-pressed='true'] {
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line);
+  color: var(--wao-text);
+  font-weight: 600;
 }
 .detail-content {
   padding: 6px 24px 24px;
@@ -688,8 +705,9 @@ nav button[aria-pressed='true'] {
   width: 25px;
   height: 25px;
   border-radius: 8px;
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-line);
+  color: var(--wao-text-2);
   font-size: 12px;
 }
 .info-card {
@@ -703,11 +721,11 @@ nav button[aria-pressed='true'] {
 }
 .info-card > i {
   font-size: 22px;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
 }
 small {
   font-size: 11px;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   line-height: 1.7;
 }
 .scope-note {
@@ -728,13 +746,13 @@ small {
 }
 .empty {
   padding: 24px;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   font-size: 13px;
   line-height: 1.8;
 }
 .empty > i {
   font-size: 28px;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-3);
 }
 .record-heading {
   display: flex;
@@ -748,19 +766,23 @@ small {
 }
 .record time {
   font-size: 11px;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
 }
 .light {
   border: 0;
   background: none;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   padding: 6px 0;
+}
+.light:hover {
+  color: var(--wao-text);
 }
 .primary,
 .primary-link {
   display: inline-block;
   background: var(--wao-primary);
-  color: #fff;
+  border-color: var(--wao-primary);
+  color: var(--wao-on-primary);
   padding: 10px 14px;
   border-radius: 9px;
   font-size: 12px;

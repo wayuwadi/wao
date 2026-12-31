@@ -3,25 +3,23 @@
     <section class="connections-hero">
       <div class="hero-icon" aria-hidden="true"><i class="ri-apps-2-line"></i></div>
       <div>
-        <span class="eyebrow">规划中 · 尚未开放授权</span>
         <h1>应用 Skill 接入</h1>
-        <p>这里介绍外部应用接入规划。目前还不能连接应用账号，无需进行配置。</p>
+        <p>目前还不能连接应用账号，无需进行配置。</p>
       </div>
     </section>
 
     <section class="connection-card" aria-labelledby="connection-empty-title">
       <div class="empty-icon" aria-hidden="true"><i class="ri-link-unlink-m"></i></div>
-      <h2 id="connection-empty-title">外部应用接入尚未开放</h2>
-      <p>
-        微信读书、得到等应用仍在规划中，尚无可用的授权入口。如果你想查找可复用的 AI 工作流包，可以前往下方 Skill 市场。
-      </p>
+      <div class="connection-copy">
+        <h2 id="connection-empty-title">外部应用接入尚未开放</h2>
+        <p>微信读书、得到等应用仍在规划中，尚无可用的授权入口。</p>
+      </div>
     </section>
 
     <section class="boundary-card">
       <div>
-        <span class="section-kicker">两种 Skill，各有职责</span>
         <h2>应用账号能力与 WAO 工作流包分开管理</h2>
-        <p>本页负责外部应用账号能力的接入；经过审核、可下载的 AI 工作流包继续由 Skill 市场管理。</p>
+        <p>本页负责外部应用账号能力接入；可下载的 AI 工作流包由 Skill 市场管理。</p>
       </div>
       <RouterLink class="market-link" to="/wao/skills">
         浏览 Skill 市场<i class="ri-arrow-right-line" aria-hidden="true"></i>
@@ -62,35 +60,26 @@ import { RouterLink } from 'vue-router'
 .connections-page {
   width: min(1040px, calc(100% - 40px));
   margin: 0 auto;
-  padding: 42px 0 70px;
+  padding: 28px 0 56px;
   color: var(--wao-text);
 }
 .connections-hero {
   display: flex;
   align-items: center;
-  gap: 20px;
-  margin-bottom: 28px;
+  gap: 16px;
+  margin-bottom: 20px;
 }
 .hero-icon {
-  width: 64px;
-  height: 64px;
+  width: 48px;
+  height: 48px;
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  border-radius: 20px;
-  color: #fff;
-  font-size: 28px;
-  background: linear-gradient(145deg, var(--wao-primary), #7584e8);
-  box-shadow: var(--wao-shadow-pop);
-}
-.eyebrow,
-.section-kicker {
-  display: block;
-  color: var(--wao-primary-text);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 1.6px;
-  margin-bottom: 8px;
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-title);
 }
 h1,
 h2,
@@ -99,76 +88,78 @@ p {
   margin-top: 0;
 }
 h1 {
-  margin-bottom: 8px;
-  font-size: 30px;
-  letter-spacing: -0.5px;
+  margin-bottom: 4px;
+  font-size: var(--wao-font-title);
+  letter-spacing: -0.4px;
 }
 .connections-hero p,
-.boundary-card p {
+.boundary-card p,
+.connection-copy p {
   margin-bottom: 0;
   color: var(--wao-text-3);
-  line-height: 1.7;
+  font-size: var(--wao-font-help);
+  line-height: 1.65;
 }
 .connection-card,
 .boundary-card,
 .requirements article {
   background: var(--wao-bg-card);
   border: 1px solid var(--wao-line);
-  box-shadow: var(--wao-shadow-card-hover);
 }
 .connection-card {
-  border-radius: 20px;
-  padding: 58px 28px;
-  text-align: center;
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  border-radius: var(--wao-radius-card);
+  padding: 22px 24px;
 }
 .empty-icon {
-  width: 56px;
-  height: 56px;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
   display: grid;
   place-items: center;
-  margin: 0 auto 18px;
-  border-radius: 18px;
+  border-radius: var(--wao-radius-nav);
   background: var(--wao-bg-sub);
-  color: var(--wao-text-3);
-  font-size: 25px;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-title);
+}
+.connection-copy {
+  min-width: 0;
 }
 .connection-card h2 {
-  margin-bottom: 10px;
-  font-size: 20px;
-}
-.connection-card p {
-  max-width: 650px;
-  margin: 0 auto;
-  color: var(--wao-text-3);
-  line-height: 1.8;
+  margin-bottom: 6px;
+  font-size: var(--wao-font-card-title);
 }
 .boundary-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
-  margin-top: 18px;
-  padding: 24px 26px;
-  border-radius: 18px;
+  gap: 20px;
+  margin-top: 14px;
+  padding: 20px 24px;
+  border-radius: var(--wao-radius-card);
 }
 .boundary-card h2 {
-  margin-bottom: 8px;
-  font-size: 18px;
+  margin-bottom: 6px;
+  font-size: var(--wao-font-card-title);
 }
 .market-link {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   flex: 0 0 auto;
-  min-height: 42px;
+  min-height: 40px;
   padding: 0 16px;
-  border-radius: 11px;
+  border-radius: var(--wao-radius-nav);
   background: var(--wao-primary);
-  color: #fff;
-  font-weight: 700;
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+  text-decoration: none;
 }
 .market-link:hover {
-  color: #fff;
+  color: var(--wao-on-primary);
   text-decoration: none;
   background: var(--wao-primary-hover);
 }
@@ -176,52 +167,52 @@ h1 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
-  margin-top: 18px;
+  margin-top: 14px;
 }
 .requirements article {
   display: flex;
-  gap: 13px;
-  padding: 20px;
-  border-radius: 16px;
+  gap: 12px;
+  padding: 18px;
+  border-radius: var(--wao-radius-card);
 }
 .requirements article > i {
-  color: var(--wao-primary-text);
-  font-size: 22px;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-title);
 }
 .requirements h3 {
-  margin-bottom: 7px;
-  font-size: 15px;
+  margin-bottom: 6px;
+  font-size: var(--wao-font-body);
 }
 .requirements p {
   margin-bottom: 0;
   color: var(--wao-text-3);
-  font-size: 13px;
-  line-height: 1.65;
+  font-size: var(--wao-font-help);
+  line-height: 1.6;
 }
 @media (max-width: 760px) {
   .connections-page {
     width: calc(100% - 24px);
-    padding: 26px 0 46px;
+    padding: 20px 0 40px;
   }
   .connections-hero {
     align-items: flex-start;
   }
   .hero-icon {
-    width: 52px;
-    height: 52px;
-    border-radius: 16px;
-    font-size: 23px;
+    width: 42px;
+    height: 42px;
+    border-radius: var(--wao-radius-nav);
+    font-size: var(--wao-font-title);
   }
   h1 {
-    font-size: 24px;
+    font-size: var(--wao-font-title);
   }
   .connection-card {
-    padding: 42px 20px;
+    padding: 18px;
   }
   .boundary-card {
     align-items: flex-start;
     flex-direction: column;
-    padding: 22px;
+    padding: 18px;
   }
   .requirements {
     grid-template-columns: 1fr;
