@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { avatarMonogram } from '@/utils/avatarMonogram'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { avatarUrl, contacts, createRoom, inbox, send, type Room } from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
@@ -68,6 +68,15 @@ const loading = ref(false)
 const sending = ref(false)
 const error = ref('')
 
+const targetListRef = ref<HTMLElement | null>(null)
+const selectedListRef = ref<HTMLElement | null>(null)
+const previewTextRef = ref<HTMLElement | null>(null)
+const confirmSnapshotRef = ref<HTMLElement | null>(null)
+const targetListHasMoreBelow = ref(false)
+const selectedListHasMoreBelow = ref(false)
+const previewTextHasMoreBelow = ref(false)
+const confirmSnapshotHasMoreBelow = ref(false)
+
 let active = true
 
 const isConfirmMode = computed(() => props.roomTitle !== undefined)
@@ -98,6 +107,44 @@ const snapshotIcon = computed(() => {
   if (snapshot.value.kind === 'document') return 'ri-file-text-line'
   return 'ri-sticky-note-line'
 })
+
+const securityBoundaryHint = computed(() => {
+  if (!snapshot.value) return ''
+  if (snapshot.value.kind === 'drawing') {
+    return '发送已保存画布的 PNG 图片。会话成员可以查看和下载图片，无法通过图片访问原画布。'
+  }
+  return '以文字副本发送，不含草稿、图片和附件，不同步后续修改。'
+})
+
+const footerMetaNote = computed(() => {
+  if (!snapshot.value) return ''
+  if (isConfirmMode.value) {
+    return snapshot.value.kind === 'drawing'
+      ? `发送到「${props.roomTitle}」· PNG 只读副本`
+      : `发送到「${props.roomTitle}」· 只读文字副本`
+  }
+  return snapshot.value.kind === 'drawing'
+    ? '画布 PNG 只读副本 · 不暴露原画布'
+    : '只读文字副本 · 不同步后续修改'
+})
+
+const submitLabel = computed(() => {
+  if (sending.value) return '发送中'
+  if (hasRetryTargets.value) return '重试发送'
+  return selectedTargets.value.length > 1 ? `发送 (${selectedTargets.value.length})` : '发送'
+})
+
+function hasScrollableOverflow(el: HTMLElement | null): boolean {
+  if (!el) return false
+  return el.scrollHeight - el.scrollTop - el.clientHeight > 4
+}
+
+function syncScrollFades() {
+  targetListHasMoreBelow.value = hasScrollableOverflow(targetListRef.value)
+  selectedListHasMoreBelow.value = hasScrollableOverflow(selectedListRef.value)
+  previewTextHasMoreBelow.value = hasScrollableOverflow(previewTextRef.value)
+  confirmSnapshotHasMoreBelow.value = hasScrollableOverflow(confirmSnapshotRef.value)
+}
 
 function directAvatarSrc(target: Target): string | undefined {
   if (target.isGroup || !target.member || !target.avatarVersion) return undefined
@@ -143,8 +190,22 @@ watch(
   { flush: 'sync' },
 )
 
+watch(
+  [loading, snapshot, () => visible.value.length, () => selectedTargets.value.length, previewExpanded],
+  async () => {
+    await nextTick()
+    syncScrollFades()
+  },
+  { immediate: true },
+)
+
+function onWindowResize() {
+  syncScrollFades()
+}
+
 onBeforeUnmount(() => {
   active = false
+  window.removeEventListener('resize', onWindowResize)
 })
 
 async function load() {
@@ -223,10 +284,15 @@ async function load() {
       cause instanceof Error ? cause.message : '无法读取已保存的内容或会话，请检查网络和访问权限'
   } finally {
     loading.value = false
+    await nextTick()
+    syncScrollFades()
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  window.addEventListener('resize', onWindowResize)
+  void load()
+})
 
 function ensureDelivery(key: string): DeliveryState {
   let state = deliveryMap.get(key)
@@ -346,86 +412,87 @@ function onNoteKeydown(event: KeyboardEvent) {
 <template>
   <SettingsDialogShell
     v-if="isConfirmMode"
-    title="分享到聊天"
-    icon="ri-chat-forward-line"
-    width="540px"
-    height="min(560px, calc(100dvh - 48px))"
+    title="分享到会话"
+    appearance="compact"
+    :show-icon="false"
+    width="500px"
+    height="auto"
     :close-disabled="sending"
     @close="emit('close')"
   >
     <div class="confirm-body">
-      <p v-if="loading" role="status">正在读取已保存的内容…</p>
+      <p v-if="loading" class="share-state-text" role="status">
+        <i class="ri-loader-4-line share-spin" aria-hidden="true" />
+        正在读取已保存的内容…
+      </p>
       <template v-else-if="snapshot">
-        <template v-if="snapshot.kind === 'drawing'">
-          <strong>{{ snapshot.title }}</strong>
-          <img class="drawing-preview" :src="previewUrl" :alt="snapshot.title" />
-          <p class="confirm-hint">发送已保存画布的 PNG 图片。会话成员可以查看和下载图片，无法通过图片访问原画布。</p>
-        </template>
-        <template v-else>
-          <details open class="confirm-details">
-            <summary>
-              <i :class="snapshotIcon" aria-hidden="true" />
-              <template v-if="snapshot.kind === 'note'"> 小记 · 预览正文</template>
-              <template v-else> {{ snapshot.title }} · 预览正文</template>
-            </summary>
-            <p class="confirm-snapshot">{{ snapshot.text }}</p>
-          </details>
-          <p class="confirm-hint">
-            发送到「{{ roomTitle }}」· 以文字副本发送，不含草稿、图片和附件，不同步后续修改。
+        <div v-if="snapshot.kind === 'drawing'" class="confirm-preview">
+          <div class="confirm-preview-head">
+            <strong class="confirm-preview-title">{{ snapshot.title }}</strong>
+            <span class="share-kind-pill">PNG 副本</span>
+          </div>
+          <img class="drawing-preview confirm-drawing-preview" :src="previewUrl" :alt="snapshot.title" />
+        </div>
+        <details v-else open class="confirm-details">
+          <summary>
+            <i :class="snapshotIcon" aria-hidden="true" />
+            <template v-if="snapshot.kind === 'note'"> 小记 · 预览正文</template>
+            <template v-else> {{ snapshot.title }} · 预览正文</template>
+          </summary>
+          <p
+            ref="confirmSnapshotRef"
+            class="confirm-snapshot"
+            :class="{ 'has-more-below': confirmSnapshotHasMoreBelow }"
+            @scroll="syncScrollFades"
+          >
+            {{ snapshot.text }}
           </p>
-        </template>
+        </details>
       </template>
       <p v-if="error" class="share-error" role="alert">{{ error }}</p>
     </div>
     <template #footer>
-      <div class="confirm-actions">
-        <WaoButton :disabled="sending" @click="emit('close')">关闭</WaoButton>
-        <WaoButton @click="emit('confirm', 'link')">只发链接</WaoButton>
-        <WaoButton v-if="snapshot" variant="primary" @click="emit('confirm', snapshot)">发送副本</WaoButton>
-        <WaoButton v-else-if="error" @click="load">重新加载</WaoButton>
+      <div class="confirm-footer">
+        <span v-if="footerMetaNote" class="share-footer-note" :title="securityBoundaryHint">
+          {{ footerMetaNote }}
+        </span>
+        <div class="confirm-actions">
+          <WaoButton :disabled="sending" @click="emit('close')">关闭</WaoButton>
+          <WaoButton @click="emit('confirm', 'link')">只发链接</WaoButton>
+          <WaoButton
+            v-if="snapshot"
+            variant="primary"
+            :title="securityBoundaryHint"
+            @click="emit('confirm', snapshot)"
+          >
+            发送副本
+          </WaoButton>
+          <WaoButton v-else-if="error" @click="load">重新加载</WaoButton>
+        </div>
       </div>
     </template>
   </SettingsDialogShell>
 
   <SettingsDialogShell
     v-else
-    title="分享到聊天"
-    appearance="frameless"
-    width="720px"
+    title="分享到会话"
+    appearance="compact"
+    :show-icon="false"
+    width="680px"
     height="min(560px, calc(100dvh - 48px))"
     :close-disabled="sending"
     @close="emit('close')"
   >
     <div class="share-shell">
-      <header class="share-mobile-head">
-        <h2>分享到聊天</h2>
-        <button
-          type="button"
-          class="share-mobile-close"
-          aria-label="关闭分享到聊天"
-          :disabled="sending"
-          @click="emit('close')"
-        >
-          <i class="ri-close-line" aria-hidden="true" />
-        </button>
-      </header>
-
       <div v-if="loading" class="share-dialog-state">
         <p class="share-state-text" role="status">
           <i class="ri-loader-4-line share-spin" aria-hidden="true" />
           正在读取已保存的内容…
         </p>
-        <div class="share-state-actions">
-          <WaoButton :disabled="sending" @click="emit('close')">取消</WaoButton>
-        </div>
       </div>
 
       <div v-else-if="!snapshot && error" class="share-dialog-state">
         <p class="share-error share-state-text" role="alert">{{ error }}</p>
-        <div class="share-state-actions">
-          <WaoButton @click="emit('close')">关闭</WaoButton>
-          <WaoButton variant="primary" @click="load">重新加载</WaoButton>
-        </div>
       </div>
 
       <div v-else-if="snapshot" class="share-split">
@@ -454,7 +521,14 @@ function onNoteKeydown(event: KeyboardEvent) {
 
           <div class="share-section-label">最近聊天</div>
 
-          <div class="share-target-list" role="group" aria-label="最近聊天">
+          <div
+            ref="targetListRef"
+            class="share-target-list"
+            :class="{ 'has-more-below': targetListHasMoreBelow }"
+            role="group"
+            aria-label="最近聊天"
+            @scroll="syncScrollFades"
+          >
             <button
               v-for="t in visible"
               :key="t.key"
@@ -510,9 +584,14 @@ function onNoteKeydown(event: KeyboardEvent) {
             <span class="share-right-count">已选择 {{ selectedTargets.length }} 个聊天</span>
           </div>
 
-          <div class="share-selected-list">
+          <div
+            ref="selectedListRef"
+            class="share-selected-list"
+            :class="{ 'has-more-below': selectedListHasMoreBelow }"
+            @scroll="syncScrollFades"
+          >
             <p v-if="!selectedTargets.length" class="share-selected-empty">
-              请从左侧选择联系人或群聊
+              从左侧选择联系人或群聊
             </p>
             <div
               v-for="t in selectedTargets"
@@ -542,7 +621,7 @@ function onNoteKeydown(event: KeyboardEvent) {
                 v-if="failedKeys.has(t.key)"
                 class="share-target-badge share-target-badge--failed"
               >
-                发送失败
+                失败
               </span>
 
               <button
@@ -565,14 +644,17 @@ function onNoteKeydown(event: KeyboardEvent) {
                   <img class="drawing-preview" :src="previewUrl" :alt="snapshot.title" />
                   <div class="share-preview-drawing-meta">
                     <strong class="share-preview-title" :title="snapshot.title">{{ snapshot.title }}</strong>
-                    <p class="share-preview-hint">画布 PNG 副本 · 仅展示当前已保存画面</p>
+                    <span class="share-kind-pill">PNG 副本</span>
                   </div>
                 </div>
               </template>
               <template v-else>
                 <div class="share-preview-head">
                   <i :class="snapshotIcon" class="share-preview-icon" aria-hidden="true" />
-                  <strong class="share-preview-title" :title="snapshot.kind === 'note' ? '小记' : snapshot.title">
+                  <strong
+                    class="share-preview-title"
+                    :title="snapshot.kind === 'note' ? '小记' : snapshot.title"
+                  >
                     {{ snapshot.kind === 'note' ? '小记' : snapshot.title }}
                   </strong>
                   <button
@@ -588,8 +670,13 @@ function onNoteKeydown(event: KeyboardEvent) {
                     />
                   </button>
                 </div>
-                <pre v-if="previewExpanded" class="share-preview-text">{{ snapshot.text }}</pre>
-                <p class="share-preview-hint">文字副本 · 不含图片附件，不同步后续修改</p>
+                <pre
+                  v-if="previewExpanded"
+                  ref="previewTextRef"
+                  class="share-preview-text"
+                  :class="{ 'has-more-below': previewTextHasMoreBelow }"
+                  @scroll="syncScrollFades"
+                >{{ snapshot.text }}</pre>
               </template>
             </div>
 
@@ -598,7 +685,7 @@ function onNoteKeydown(event: KeyboardEvent) {
               class="share-note-input"
               rows="2"
               maxlength="4000"
-              placeholder="留言..."
+              placeholder="附言（可选）"
               aria-label="留言"
               :disabled="sending"
               @compositionstart="noteComposing = true"
@@ -607,22 +694,37 @@ function onNoteKeydown(event: KeyboardEvent) {
             />
 
             <p v-if="error" class="share-error" role="alert">{{ error }}</p>
-
-            <div class="share-footer-actions">
-              <WaoButton :disabled="sending" @click="emit('close')">取消</WaoButton>
-              <WaoButton
-                variant="primary"
-                :disabled="!selectedTargets.length || sending"
-                :loading="sending"
-                @click="share"
-              >
-                {{ sending ? '发送中' : hasRetryTargets ? '重试发送' : '发送' }}
-              </WaoButton>
-            </div>
           </div>
         </section>
       </div>
     </div>
+
+    <template #footer>
+      <div v-if="loading" class="share-footer share-footer--end">
+        <WaoButton :disabled="sending" @click="emit('close')">取消</WaoButton>
+      </div>
+      <div v-else-if="!snapshot && error" class="share-footer share-footer--end">
+        <WaoButton @click="emit('close')">关闭</WaoButton>
+        <WaoButton variant="primary" @click="load">重新加载</WaoButton>
+      </div>
+      <div v-else class="share-footer">
+        <span class="share-footer-note" :title="securityBoundaryHint">
+          {{ footerMetaNote }}
+        </span>
+        <div class="share-footer-actions">
+          <WaoButton :disabled="sending" @click="emit('close')">取消</WaoButton>
+          <WaoButton
+            variant="primary"
+            :title="securityBoundaryHint"
+            :disabled="!selectedTargets.length || sending"
+            :loading="sending"
+            @click="share"
+          >
+            {{ submitLabel }}
+          </WaoButton>
+        </div>
+      </div>
+    </template>
   </SettingsDialogShell>
 </template>
 
@@ -634,43 +736,6 @@ function onNoteKeydown(event: KeyboardEvent) {
   min-height: 0;
   color: var(--wao-text);
   overflow: hidden;
-}
-
-.share-mobile-head {
-  display: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--wao-space-1);
-  padding: max(12px, env(safe-area-inset-top)) var(--wao-space-2) 12px;
-  border-bottom: 1px solid var(--wao-divider);
-  background: var(--wao-bg-card);
-  flex-shrink: 0;
-}
-
-.share-mobile-head h2 {
-  margin: 0;
-  font-size: var(--wao-font-section);
-  font-weight: var(--wao-weight-heading);
-  line-height: var(--wao-line-heading);
-}
-
-.share-mobile-close {
-  display: inline-grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-3);
-  cursor: pointer;
-  font-size: var(--wao-font-section);
-}
-
-.share-mobile-close:disabled {
-  opacity: 0.5;
-  cursor: wait;
 }
 
 .share-dialog-state {
@@ -690,12 +755,7 @@ function onNoteKeydown(event: KeyboardEvent) {
   align-items: center;
   gap: var(--wao-space-1);
   color: var(--wao-text-2);
-}
-
-.share-state-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--wao-space-1);
+  font-size: var(--wao-font-body);
 }
 
 .share-spin {
@@ -715,15 +775,15 @@ function onNoteKeydown(event: KeyboardEvent) {
   min-width: 0;
 }
 
+/* 左侧主角：搜索与目标会话选择列表 */
 .share-pane-left {
-  flex: 0 0 310px;
+  flex: 1.32 1 0;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--wao-bg-sub);
-  border-right: 1px solid var(--wao-divider);
-  padding: var(--wao-space-2) 12px 12px;
+  background: var(--wao-bg-card);
+  padding: 4px var(--wao-space-2) 0 var(--wao-space-3);
   gap: 10px;
 }
 
@@ -733,14 +793,20 @@ function onNoteKeydown(event: KeyboardEvent) {
   gap: 6px;
   padding: 0 10px;
   min-height: 36px;
-  background: var(--wao-bg-card);
+  background: var(--wao-bg-sub);
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   flex-shrink: 0;
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
 }
 
 .share-search-box:focus-within {
+  background: var(--wao-bg-card);
   border-color: var(--wao-primary);
+  box-shadow: var(--wao-focus-ring);
 }
 
 .share-search-icon {
@@ -765,7 +831,7 @@ function onNoteKeydown(event: KeyboardEvent) {
 }
 
 .share-search-input::placeholder {
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
 }
 
 .share-search-input::-webkit-search-cancel-button {
@@ -778,17 +844,17 @@ function onNoteKeydown(event: KeyboardEvent) {
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   cursor: pointer;
   font-size: var(--wao-font-body);
 }
 
 .share-search-clear:hover {
-  color: var(--wao-text-2);
+  color: var(--wao-text);
 }
 
 .share-section-label {
-  padding: 0 4px;
+  padding: 0 2px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
   flex-shrink: 0;
@@ -800,8 +866,15 @@ function onNoteKeydown(event: KeyboardEvent) {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-right: 2px;
+  gap: 2px;
+  padding: 0 2px 22px 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
+}
+
+.share-target-list.has-more-below {
+  -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - 26px), transparent);
+  mask-image: linear-gradient(to bottom, currentColor calc(100% - 26px), transparent);
 }
 
 .share-target-row {
@@ -811,13 +884,14 @@ function onNoteKeydown(event: KeyboardEvent) {
   width: 100%;
   min-width: 0;
   padding: 8px 10px;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
   color: var(--wao-text);
   font: inherit;
   text-align: start;
   cursor: pointer;
+  transition: background-color 0.12s ease;
 }
 
 .share-target-row:hover:not(:disabled) {
@@ -826,7 +900,6 @@ function onNoteKeydown(event: KeyboardEvent) {
 
 .share-target-row.selected {
   background: var(--wao-primary-soft);
-  border-color: var(--wao-primary-line);
 }
 
 .share-target-row.sent {
@@ -848,6 +921,9 @@ function onNoteKeydown(event: KeyboardEvent) {
   background: var(--wao-bg-card);
   color: var(--wao-on-primary);
   font-size: var(--wao-font-caption);
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease;
 }
 
 .share-checkbox.checked {
@@ -865,7 +941,7 @@ function onNoteKeydown(event: KeyboardEvent) {
   overflow: hidden;
   font-size: var(--wao-font-body);
   font-weight: var(--wao-weight-heading);
-  border: 1px solid transparent;
+  border: 0;
   box-sizing: border-box;
 }
 
@@ -873,7 +949,6 @@ function onNoteKeydown(event: KeyboardEvent) {
   border-radius: 50%;
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
-  border-color: var(--wao-primary-line);
 }
 
 .share-split :deep(.im-avatar.im-group) {
@@ -900,8 +975,8 @@ function onNoteKeydown(event: KeyboardEvent) {
 
 .share-avatar--sm,
 .share-split :deep(.im-avatar.share-avatar--sm) {
-  width: 28px;
-  height: 28px;
+  width: 22px;
+  height: 22px;
   font-size: var(--wao-font-caption);
 }
 
@@ -925,7 +1000,8 @@ function onNoteKeydown(event: KeyboardEvent) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
+  font-weight: var(--wao-weight-heading);
+  font-size: var(--wao-font-body);
 }
 
 .share-target-count,
@@ -945,7 +1021,7 @@ function onNoteKeydown(event: KeyboardEvent) {
 
 .share-target-badge {
   flex-shrink: 0;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: var(--wao-radius-pill);
   font-size: var(--wao-font-caption);
   line-height: 1.3;
@@ -954,13 +1030,11 @@ function onNoteKeydown(event: KeyboardEvent) {
 .share-target-badge--sent {
   background: var(--wao-success-bg);
   color: var(--wao-success-strong);
-  border: 1px solid var(--wao-success-line);
 }
 
 .share-target-badge--failed {
   background: var(--wao-danger-bg);
   color: var(--wao-danger-strong);
-  border: 1px solid var(--wao-danger-line);
 }
 
 .share-empty {
@@ -970,13 +1044,17 @@ function onNoteKeydown(event: KeyboardEvent) {
   font-size: var(--wao-font-help);
 }
 
+/* 右侧副栏：已选芯片 + 1 层浅底预览 + 附言 */
 .share-pane-right {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  padding: 4px var(--wao-space-3) var(--wao-space-2) var(--wao-space-2);
+  border-left: 1px solid var(--wao-divider);
   background: var(--wao-bg-card);
+  gap: 10px;
 }
 
 .share-right-header {
@@ -984,18 +1062,17 @@ function onNoteKeydown(event: KeyboardEvent) {
   align-items: baseline;
   justify-content: space-between;
   gap: var(--wao-space-1);
-  padding: var(--wao-space-2) var(--wao-space-2) 10px;
   flex-shrink: 0;
 }
 
 .share-right-title {
-  font-size: var(--wao-font-section);
+  font-size: var(--wao-font-help);
   font-weight: var(--wao-weight-heading);
-  line-height: var(--wao-line-heading);
+  color: var(--wao-text-2);
 }
 
 .share-right-count {
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
 }
 
@@ -1003,13 +1080,22 @@ function onNoteKeydown(event: KeyboardEvent) {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 var(--wao-space-2) 10px;
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-content: flex-start;
   gap: 6px;
+  padding-bottom: 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
+}
+
+.share-selected-list.has-more-below {
+  -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to bottom, currentColor calc(100% - 20px), transparent);
 }
 
 .share-selected-empty {
+  width: 100%;
   margin: auto 0;
   padding: var(--wao-space-2) 0;
   text-align: center;
@@ -1018,50 +1104,53 @@ function onNoteKeydown(event: KeyboardEvent) {
 }
 
 .share-selected-item {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
-  border: 1px solid transparent;
-  border-radius: var(--wao-radius-control);
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 6px 4px 5px;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-sub);
   min-width: 0;
 }
 
 .share-selected-item.failed {
-  border-color: var(--wao-danger-line);
   background: var(--wao-danger-bg);
 }
 
 .share-selected-name-wrap {
-  flex: 1;
   min-width: 0;
-  display: flex;
+  display: inline-flex;
   align-items: baseline;
-  gap: 4px;
+  gap: 3px;
 }
 
 .share-selected-name {
-  min-width: 0;
+  max-width: 136px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--wao-font-body);
+  font-size: var(--wao-font-help);
+  color: var(--wao-text);
 }
 
 .share-remove-btn {
   flex-shrink: 0;
   display: inline-grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 0;
-  border-radius: var(--wao-radius-control);
+  border-radius: 50%;
   background: transparent;
   color: var(--wao-text-3);
   cursor: pointer;
-  font-size: var(--wao-font-body);
+  font-size: var(--wao-font-help);
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
 }
 
 .share-remove-btn:hover:not(:disabled) {
@@ -1079,17 +1168,16 @@ function onNoteKeydown(event: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px var(--wao-space-2) var(--wao-space-2);
-  border-top: 1px solid var(--wao-divider);
 }
 
+/* 扁平 1 层柔和浅底预览轻卡（无边框套娃） */
 .share-preview-card {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 10px 12px;
-  border: 1px solid var(--wao-line);
-  border-radius: var(--wao-radius-control);
+  border: 0;
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-sub);
   min-width: 0;
 }
@@ -1104,7 +1192,7 @@ function onNoteKeydown(event: KeyboardEvent) {
 .share-preview-icon {
   flex-shrink: 0;
   color: var(--wao-primary-text);
-  font-size: var(--wao-font-section);
+  font-size: var(--wao-font-body);
 }
 
 .share-preview-title {
@@ -1113,8 +1201,20 @@ function onNoteKeydown(event: KeyboardEvent) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--wao-font-body);
+  font-size: var(--wao-font-help);
   font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+
+.share-kind-pill {
+  flex-shrink: 0;
+  align-self: flex-start;
+  padding: 1px 7px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  line-height: 1.45;
 }
 
 .share-preview-toggle {
@@ -1138,18 +1238,24 @@ function onNoteKeydown(event: KeyboardEvent) {
 
 .share-preview-text {
   margin: 0;
-  padding: 8px;
-  max-height: 112px;
-  overflow: auto;
+  padding: 4px 0 12px;
+  max-height: 104px;
+  overflow-y: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: inherit;
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
   line-height: 1.55;
   color: var(--wao-text-2);
-  background: var(--wao-bg-card);
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-control);
+  background: transparent;
+  border: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
+}
+
+.share-preview-text.has-more-below {
+  -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - 18px), transparent);
+  mask-image: linear-gradient(to bottom, currentColor calc(100% - 18px), transparent);
 }
 
 .share-preview-drawing-row {
@@ -1160,12 +1266,12 @@ function onNoteKeydown(event: KeyboardEvent) {
 }
 
 .drawing-preview {
-  max-width: 112px;
-  max-height: 72px;
+  max-width: 96px;
+  max-height: 64px;
   object-fit: contain;
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
-  border: 1px solid var(--wao-divider);
+  background: transparent;
+  border: 0;
   flex-shrink: 0;
 }
 
@@ -1177,35 +1283,33 @@ function onNoteKeydown(event: KeyboardEvent) {
   gap: 4px;
 }
 
-.share-preview-hint {
-  margin: 0;
-  font-size: var(--wao-font-caption);
-  line-height: 1.45;
-  color: var(--wao-text-3);
-}
-
 .share-note-input {
   box-sizing: border-box;
   width: 100%;
-  min-height: 58px;
-  max-height: 120px;
+  min-height: 54px;
+  max-height: 112px;
   padding: 8px 10px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text);
   font: inherit;
+  font-size: var(--wao-font-help);
   line-height: 1.5;
   resize: none;
   outline: none;
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
 }
 
 .share-note-input:focus {
   border-color: var(--wao-primary);
+  box-shadow: var(--wao-focus-ring);
 }
 
 .share-note-input::placeholder {
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
 }
 
 .share-error {
@@ -1215,17 +1319,44 @@ function onNoteKeydown(event: KeyboardEvent) {
   color: var(--wao-danger-strong);
 }
 
-.share-footer-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
+/* 极简底栏 */
+.share-footer,
+.confirm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-2);
+  width: 100%;
 }
 
-/* 确认模式（RoomThread 内发送站内链接副本确认） */
+.share-footer--end {
+  justify-content: flex-end;
+}
+
+.share-footer-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+
+.share-footer-actions,
+.confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--wao-space-1);
+  flex-shrink: 0;
+}
+
+/* 确认模式（RoomThread 内发送站内链接副本确认 · 1 层轻卡） */
 .confirm-body {
-  display: grid;
-  gap: var(--wao-space-2);
-  padding: var(--wao-space-3);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px var(--wao-space-3) var(--wao-space-2);
   color: var(--wao-text);
   overflow-wrap: anywhere;
   min-width: 0;
@@ -1236,22 +1367,39 @@ function onNoteKeydown(event: KeyboardEvent) {
   line-height: 1.6;
 }
 
-.confirm-hint {
-  font-size: var(--wao-font-help);
-  color: var(--wao-text-3);
-}
-
+.confirm-preview,
 .confirm-details {
-  padding: var(--wao-space-2);
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-sub);
   min-width: 0;
 }
 
+.confirm-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+}
+
+.confirm-preview-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+}
+
 .confirm-details summary {
   cursor: pointer;
+  font-size: var(--wao-font-help);
   font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
 }
 
 .confirm-details summary i {
@@ -1261,22 +1409,23 @@ function onNoteKeydown(event: KeyboardEvent) {
 .confirm-snapshot {
   white-space: pre-wrap;
   max-height: 30vh;
-  overflow: auto;
-  padding-top: var(--wao-space-1);
+  overflow-y: auto;
+  padding: 6px 0 12px;
+  font-size: var(--wao-font-help);
   color: var(--wao-text-2);
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
 }
 
-.confirm-body .drawing-preview {
+.confirm-snapshot.has-more-below {
+  -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to bottom, currentColor calc(100% - 20px), transparent);
+}
+
+.confirm-drawing-preview {
   max-width: 100%;
-  max-height: min(24dvh, 180px);
-}
-
-.confirm-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--wao-space-1);
-  width: 100%;
+  max-height: min(28dvh, 210px);
+  align-self: flex-start;
 }
 
 :focus-visible {
@@ -1285,53 +1434,51 @@ function onNoteKeydown(event: KeyboardEvent) {
 }
 
 @media (max-width: 650px) {
-  .share-mobile-head {
-    display: flex;
-  }
-
   .share-split {
     flex-direction: column;
   }
 
   .share-pane-left {
-    flex: 1 1 46%;
-    border-right: 0;
-    border-bottom: 1px solid var(--wao-divider);
-    padding: 10px var(--wao-space-2);
+    flex: 1 1 52%;
+    padding: 4px var(--wao-space-2) 0;
   }
 
   .share-pane-right {
-    flex: 0 1 54%;
-  }
-
-  .share-right-header {
-    padding: 10px var(--wao-space-2) 6px;
+    flex: 0 1 48%;
+    border-left: 0;
+    border-top: 1px solid var(--wao-divider);
+    padding: 10px var(--wao-space-2);
   }
 
   .share-selected-list {
-    max-height: 112px;
-    padding: 0 var(--wao-space-2) 8px;
+    max-height: 84px;
+    padding-bottom: 8px;
   }
 
-  .share-compose-stack {
-    padding: 10px var(--wao-space-2) max(12px, env(safe-area-inset-bottom));
-    gap: 8px;
+  .share-footer,
+  .confirm-footer {
+    flex-wrap: wrap;
+    gap: var(--wao-space-1);
+  }
+
+  .share-footer-note {
+    flex-basis: 100%;
+  }
+
+  .share-footer-actions,
+  .confirm-actions {
+    width: 100%;
   }
 }
 
 @media (pointer: coarse) {
-  .share-target-row,
-  .share-mobile-close {
+  .share-target-row {
     min-height: 44px;
   }
 
-  .share-mobile-close {
-    min-width: 44px;
-  }
-
   .share-remove-btn {
-    min-width: 36px;
-    min-height: 36px;
+    min-width: 32px;
+    min-height: 32px;
   }
 }
 
