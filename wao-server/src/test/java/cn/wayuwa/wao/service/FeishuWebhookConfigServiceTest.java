@@ -371,6 +371,63 @@ class FeishuWebhookConfigServiceTest {
                 .hasMessageContaining("不能直接取消");
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void queryPathsUseExplicitMinimalColumnProjectionsAndLimitOne() throws Exception {
+        FeishuWebhookConfigEntity bot = entity("fw-proj", true, true, URL);
+        bot.setName("默认通知");
+        bot.setCaptureKind("TASK");
+        bot.setMentionId("ou_proj");
+        bot.setMentionName("任务待办");
+        bot.setAppId("cli_app");
+        bot.setChatId("oc_chat");
+        when(mapper.selectCount(null)).thenReturn(1L);
+        when(mapper.selectList(any())).thenReturn(List.of(bot));
+        when(mapper.selectOne(any())).thenReturn(bot);
+        when(settings.get(SettingService.CHAT_SYNC_APP_ID, "")).thenReturn("cli_app");
+        when(settings.get(SettingService.CHAT_SYNC_CHAT_ID, "")).thenReturn("oc_chat");
+
+        var listResult = service.list();
+        assertThat(listResult).singleElement().satisfies(dto -> {
+            assertThat(dto.id()).isEqualTo("fw-proj");
+            assertThat(dto.systemDefault()).isTrue();
+            assertThat(dto.urlMask()).endsWith("••••1234");
+        });
+
+        var target = service.defaultTarget();
+        assertThat(target).isPresent().get().satisfies(t -> {
+            assertThat(t.id()).isEqualTo("fw-proj");
+            assertThat(t.url()).isEqualTo(URL);
+            assertThat(t.enabled()).isTrue();
+        });
+
+        var mentions = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree("[{\"name\":\"任务待办\",\"id\":{\"open_id\":\"ou_proj\"}}]");
+        assertThat(service.captureRoute(mentions))
+                .isEqualTo(new FeishuWebhookConfigService.CaptureRoute("fw-proj", "TASK"));
+
+        ArgumentCaptor<QueryWrapper<FeishuWebhookConfigEntity>> listCaptor =
+                ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(mapper, times(2)).selectList(listCaptor.capture());
+        QueryWrapper<FeishuWebhookConfigEntity> listWrapper = listCaptor.getAllValues().get(0);
+        assertThat(listWrapper.getSqlSelect()).contains(
+                "id", "name", "description", "webhook_ciphertext", "webhook_nonce", "enabled", "default_marker");
+
+        QueryWrapper<FeishuWebhookConfigEntity> captureWrapper = listCaptor.getAllValues().get(1);
+        assertThat(List.of(captureWrapper.getSqlSelect().split(",")))
+                .containsExactly("id", "name", "enabled", "capture_kind", "mention_id", "mention_name", "chat_id", "app_id")
+                .doesNotContain("webhook_ciphertext", "webhook_nonce", "description");
+
+        ArgumentCaptor<QueryWrapper<FeishuWebhookConfigEntity>> oneCaptor =
+                ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(mapper).selectOne(oneCaptor.capture());
+        QueryWrapper<FeishuWebhookConfigEntity> targetWrapper = oneCaptor.getValue();
+        assertThat(List.of(targetWrapper.getSqlSelect().split(",")))
+                .containsExactly("id", "name", "webhook_ciphertext", "webhook_nonce", "enabled")
+                .doesNotContain("description", "capture_kind", "mention_id", "revision");
+        assertThat(targetWrapper.getSqlSegment()).contains("LIMIT 1");
+    }
+
     private SaveFeishuWebhookEndpointRequest request(
             String name, String url, boolean enabled, boolean systemDefault) {
         return new SaveFeishuWebhookEndpointRequest(name, " 用途 ", url, enabled, systemDefault);

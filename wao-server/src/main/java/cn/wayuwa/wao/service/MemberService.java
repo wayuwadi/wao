@@ -9,6 +9,7 @@ import cn.wayuwa.wao.dto.MemberDto;
 import cn.wayuwa.wao.dto.OrgDto;
 import cn.wayuwa.wao.mapper.MemberMapper;
 import cn.wayuwa.wao.mapper.OrgMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.springframework.stereotype.Service;
 
 /** 组织与成员读取服务。 */
@@ -41,8 +42,12 @@ public class MemberService {
      * @throws NotFoundException 组织未初始化时
      */
     public OrgDto org() {
-        OrgEntity e = orgMapper.selectList(null).stream().findFirst()
-                .orElseThrow(() -> new NotFoundException("组织不存在"));
+        OrgEntity e = orgMapper.selectOne(new LambdaQueryWrapper<OrgEntity>()
+                .select(OrgEntity::getId, OrgEntity::getName)
+                .last("LIMIT 1"));
+        if (e == null) {
+            throw new NotFoundException("组织不存在");
+        }
         return new OrgDto(e.getId(), e.getName(), memberMapper.directory().size());
     }
 

@@ -13,6 +13,8 @@ import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.domain.FileBlobEntity;
 import cn.wayuwa.wao.dto.FileSettingsDto;
 import cn.wayuwa.wao.mapper.FileBlobMapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockMultipartFile;
 
@@ -127,7 +129,7 @@ class FileServiceTest {
         FileBlobEntity retained = new FileBlobEntity();
         retained.setId("f-stream");
         retained.setContent("retained".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        when(mapper.selectById("f-stream")).thenReturn(retained);
+        when(mapper.selectOne(any())).thenReturn(retained);
         when(objects.openStream(metadata.getObjectKey())).thenThrow(new IllegalStateException("offline"));
 
         var resource = s3.openResource(metadata);
@@ -139,6 +141,7 @@ class FileServiceTest {
         assertThatThrownBy(() -> s3.openResource(metadata))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
                 .hasMessageContaining("503");
+        verify(mapper, never()).selectById("f-stream");
     }
 
     @Test
@@ -202,7 +205,7 @@ class FileServiceTest {
         retained.setId("f1");
         retained.setContent("retained".getBytes());
         when(mapper.findMeta("f1")).thenReturn(metadata);
-        when(mapper.selectById("f1")).thenReturn(retained);
+        when(mapper.selectOne(any())).thenReturn(retained);
         when(objects.get(metadata.getObjectKey())).thenThrow(new IllegalStateException("offline"));
 
         assertThat(s3.raw("f1").getContent()).isEqualTo("retained".getBytes());
@@ -210,6 +213,7 @@ class FileServiceTest {
         assertThatThrownBy(() -> s3.raw("f1"))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
                 .hasMessageContaining("503");
+        verify(mapper, never()).selectById("f1");
     }
 
     @Test
@@ -242,12 +246,13 @@ class FileServiceTest {
         stored.setByteSize(5L);
         stored.setObjectKey(metadata.getObjectKey());
         stored.setContent("12345".getBytes());
-        when(mapper.findMeta("f1")).thenReturn(metadata);
-        when(mapper.selectById("f1")).thenReturn(stored);
+        when(mapper.selectOne(any())).thenReturn(stored);
         when(objects.getRange(metadata.getObjectKey(), 1, 3)).thenThrow(new IllegalStateException("offline"));
         when(objects.get(metadata.getObjectKey())).thenThrow(new IllegalStateException("offline"));
 
         assertThat(s3.readRange(metadata, 1, 3)).isEqualTo("234".getBytes());
+        verify(mapper, never()).findMeta("f1");
+        verify(mapper, never()).selectById("f1");
     }
 
     @Test
@@ -402,6 +407,35 @@ class FileServiceTest {
         when(mapper.findMeta("gone")).thenReturn(new FileBlobEntity());
         assertThatThrownBy(() -> service.replace("gone", file))
                 .isInstanceOf(cn.wayuwa.wao.common.NotFoundException.class);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void previewAndRawProjectOnlyContentColumnWithLimitOneAndAvoidDuplicateMetaLookup() {
+        FileBlobEntity meta = new FileBlobEntity();
+        meta.setId("f-md");
+        meta.setName("guide.md");
+        meta.setContentType("text/markdown");
+        meta.setByteSize(9L);
+        FileBlobEntity contentRow = new FileBlobEntity();
+        contentRow.setContent("# hi\nbody".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(mapper.findMeta("f-md")).thenReturn(meta);
+        when(mapper.selectOne(any())).thenReturn(contentRow);
+
+        var preview = service.preview("f-md");
+
+        assertThat(preview.id()).isEqualTo("f-md");
+        assertThat(preview.content()).isEqualTo("# hi\nbody");
+        verify(mapper, org.mockito.Mockito.times(1)).findMeta("f-md");
+        verify(mapper, never()).selectById("f-md");
+
+        ArgumentCaptor<QueryWrapper<FileBlobEntity>> captor =
+                ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(mapper).selectOne(captor.capture());
+        QueryWrapper<FileBlobEntity> wrapper = captor.getValue();
+        assertThat(wrapper.getSqlSelect()).isEqualTo("content");
+        assertThat(List.of(wrapper.getSqlSelect().split(","))).doesNotContain("name", "display_name", "object_key");
+        assertThat(wrapper.getSqlSegment()).contains("LIMIT 1");
     }
 
 }

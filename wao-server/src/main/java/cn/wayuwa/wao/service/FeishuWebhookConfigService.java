@@ -46,6 +46,26 @@ public class FeishuWebhookConfigService {
     private static final int MAX_STORED_PLAINTEXT_BYTES = 2048 - 16;
     private static final String INVALID_URL_MASK = "需替换（请重新填写地址）";
     private static final String UNREADABLE_URL_MASK = "无法读取（请重新填写地址）";
+    private static final String[] SUMMARY_COLUMNS = {
+            "id", "name", "description", "webhook_ciphertext", "webhook_nonce", "enabled",
+            "default_marker", "created_at", "updated_at", "capture_kind",
+            "mention_id", "mention_name", "chat_id", "app_id", "revision"
+    };
+    private static final String[] TARGET_COLUMNS = {
+            "id", "name", "webhook_ciphertext", "webhook_nonce", "enabled"
+    };
+    private static final String[] CAPTURE_ROUTE_COLUMNS = {
+            "id", "name", "enabled", "capture_kind", "mention_id", "mention_name", "chat_id", "app_id"
+    };
+    private static final String[] CAPTURE_CONFLICT_COLUMNS = {
+            "id", "capture_kind", "mention_id", "mention_name"
+    };
+    private static final String[] RECORD_SEND_COLUMNS = {
+            "id", "webhook_ciphertext", "webhook_nonce"
+    };
+    private static final String[] LEGACY_DEFAULT_COLUMNS = {
+            "id", "name", "description", "enabled"
+    };
 
     private final FeishuWebhookConfigMapper mapper;
     private final VaultCryptoService crypto;
@@ -204,7 +224,7 @@ public class FeishuWebhookConfigService {
     @Transactional
     public Optional<NotificationTarget> defaultTarget() {
         importLegacyDefaultIfNecessary();
-        return defaultEntity().map(entity -> {
+        return defaultEntity(TARGET_COLUMNS).map(entity -> {
             Credential credential = credential(entity);
             return new NotificationTarget(entity.getId(), entity.getName(),
                     credential.usable() ? credential.url() : "",
@@ -258,7 +278,7 @@ public class FeishuWebhookConfigService {
     @Transactional
     public Optional<FeishuWebhookEndpointDto> saveLegacyDefault(String url, Boolean enabled) {
         importLegacyDefaultIfNecessary();
-        Optional<FeishuWebhookConfigEntity> current = defaultEntity();
+        Optional<FeishuWebhookConfigEntity> current = defaultEntity(LEGACY_DEFAULT_COLUMNS);
         if (current.isPresent()) {
             FeishuWebhookConfigEntity entity = current.get();
             return Optional.of(update(entity.getId(), new SaveFeishuWebhookEndpointRequest(
@@ -277,14 +297,24 @@ public class FeishuWebhookConfigService {
     }
 
     private List<FeishuWebhookConfigEntity> entities() {
+        return entities(SUMMARY_COLUMNS);
+    }
+
+    private List<FeishuWebhookConfigEntity> entities(String... columns) {
         return mapper.selectList(new QueryWrapper<FeishuWebhookConfigEntity>()
+                .select(columns)
                 .orderByDesc("default_marker")
                 .orderByDesc("updated_at")
                 .orderByAsc("id"));
     }
 
     private Optional<FeishuWebhookConfigEntity> defaultEntity() {
+        return defaultEntity(SUMMARY_COLUMNS);
+    }
+
+    private Optional<FeishuWebhookConfigEntity> defaultEntity(String... columns) {
         return Optional.ofNullable(mapper.selectOne(new QueryWrapper<FeishuWebhookConfigEntity>()
+                .select(columns)
                 .eq("default_marker", SYSTEM_DEFAULT)
                 .last("LIMIT 1")));
     }
@@ -374,7 +404,7 @@ public class FeishuWebhookConfigService {
     /** 根据精确 @ 元数据选择唯一启用路由；未知 @、冲突和已停用路由一律拒绝。 */
     @Transactional(readOnly = true)
     public CaptureRoute captureRoute(JsonNode mentions) {
-        List<FeishuWebhookConfigEntity> all = entities();
+        List<FeishuWebhookConfigEntity> all = entities(CAPTURE_ROUTE_COLUMNS);
         CaptureRoute matched = null;
         for (JsonNode mention : mentions) {
             String mentionId = mention.path("id").path("open_id").asText("");
@@ -428,7 +458,7 @@ public class FeishuWebhookConfigService {
                     || request.chatId() != null && !request.chatId().equals(chat))
                 throw new ConflictException("飞书应用或目标群已改变，请重新加载后关联");
             entity.setAppId(app); entity.setChatId(chat);
-            for (FeishuWebhookConfigEntity other : entities()) {
+            for (FeishuWebhookConfigEntity other : entities(CAPTURE_CONFLICT_COLUMNS)) {
                 if (entity.getId().equals(other.getId()) || "NONE".equals(kind(other))) continue;
                 if (!mentionId.isEmpty() && mentionId.equals(other.getMentionId())
                         || !mentionName.isEmpty() && mentionName.equals(other.getMentionName()))
@@ -458,7 +488,7 @@ public class FeishuWebhookConfigService {
     /** 根据真正使用的地址记发送结果；地址明文只在本方法内比较，不保留。 */
     public void recordSend(String url, String kind, boolean success) {
         if (activity == null || trim(url).isEmpty()) return;
-        for (FeishuWebhookConfigEntity entity : entities()) {
+        for (FeishuWebhookConfigEntity entity : entities(RECORD_SEND_COLUMNS)) {
             Credential candidate = credential(entity);
             if (candidate.usable() && candidate.url().equals(url)) {
                 activity.recordSend(entity.getId(), kind, success);

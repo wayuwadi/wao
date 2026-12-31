@@ -31,6 +31,7 @@ import cn.wayuwa.wao.domain.FileBlobEntity;
 import cn.wayuwa.wao.dto.FileItemDto;
 import cn.wayuwa.wao.dto.FilePreviewDto;
 import cn.wayuwa.wao.mapper.FileBlobMapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -375,11 +376,19 @@ public class FileService {
                 throw new IllegalStateException("读取文件内容失败", ex);
             }
         }
-        FileBlobEntity retained = mapper.selectById(id);
-        if (retained == null || retained.getContent() == null) {
+        byte[] content = loadMysqlContent(id);
+        if (content == null) {
             return null;
         }
-        return new ByteArrayResource(retained.getContent());
+        return new ByteArrayResource(content);
+    }
+
+    private byte[] loadMysqlContent(String id) {
+        FileBlobEntity row = mapper.selectOne(new QueryWrapper<FileBlobEntity>()
+                .select("content")
+                .eq("id", id)
+                .last("LIMIT 1"));
+        return row == null ? null : row.getContent();
     }
 
     private static void closeQuietly(AutoCloseable... resources) {
@@ -417,29 +426,35 @@ public class FileService {
 
     /** 读取文件正文用于需要完整字节数组的内部场景（如 2MB 内 Markdown 预览）；不再在读取期重算 SHA-256。 */
     public FileBlobEntity raw(String id) {
-        requireKnowledgeAsset(id);
-        FileBlobEntity entity = mapper.findMeta(id);
-        if (entity == null) throw new NotFoundException("文件不存在：" + id);
+        FileBlobEntity entity = metadata(id);
+        entity.setContent(readContentBytes(entity));
+        return entity;
+    }
+
+    private byte[] readContentBytes(FileBlobEntity entity) {
         if (entity.getObjectKey() != null && !entity.getObjectKey().isBlank()) {
             try {
                 byte[] fetched = objects.get(entity.getObjectKey());
                 if (entity.getByteSize() != null && fetched.length != entity.getByteSize()) {
                     throw new IllegalStateException("Object bytes differ from file metadata");
                 }
-                entity.setContent(fetched);
-                return entity;
-            }
-            catch (RuntimeException exception) {
-                FileBlobEntity retained = mapper.selectById(id);
-                if (retained == null || retained.getContent() == null) {
+                return fetched;
+            } catch (RuntimeException exception) {
+                byte[] retained = loadMysqlContent(entity.getId());
+                if (retained == null) {
                     throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "文件存储暂不可用", exception);
                 }
                 return retained;
             }
         }
-        entity = mapper.selectById(id);
-        if (entity == null || entity.getContent() == null) throw new NotFoundException("文件不存在：" + id);
-        return entity;
+        byte[] content = loadMysqlContent(entity.getId());
+        if (content == null) {
+            content = entity.getContent();
+        }
+        if (content == null) {
+            throw new NotFoundException("文件不存在：" + entity.getId());
+        }
+        return content;
     }
 
     /** Read an inclusive media range from S3 without downloading the full object on each seek. */
@@ -458,7 +473,8 @@ public class FileService {
                 // A retained MySQL copy, or a full S3 read, can still serve this request.
             }
         }
-        byte[] full = raw(metadata.getId()).getContent();
+        requireKnowledgeAsset(metadata.getId());
+        byte[] full = readContentBytes(metadata);
         if (full.length != size) throw new IllegalStateException("File length changed during range read");
         return Arrays.copyOfRange(full, Math.toIntExact(start), Math.toIntExact(end + 1));
     }
@@ -524,14 +540,14 @@ public class FileService {
         if (entity.getByteSize() != null && entity.getByteSize() > MAX_PREVIEW_BYTES) {
             throw new BadRequestException("Markdown 文件超过 2MB，请下载后查看");
         }
-        entity = raw(id);
-        if (entity.getContent().length > MAX_PREVIEW_BYTES)
+        byte[] bytes = readContentBytes(entity);
+        if (bytes.length > MAX_PREVIEW_BYTES)
             throw new BadRequestException("Markdown 文件超过 2MB，请下载后查看");
         try {
             String content = StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(entity.getContent())).toString();
+                    .decode(ByteBuffer.wrap(bytes)).toString();
             return new FilePreviewDto(entity.getId(), entity.getName(), entity.getContentType(), content);
         } catch (CharacterCodingException exception) {
             throw new BadRequestException("Markdown 文件必须使用 UTF-8 编码");
