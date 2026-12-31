@@ -270,7 +270,18 @@ public final class OrcaRelayDtos {
         }
     }
 
-    public record ReceiptRequest(String status, String summary, String errorCode) {}
+    public record ReceiptRequest(
+            String status,
+            String summary,
+            String errorCode,
+            Boolean autoNotify,
+            String prUrl,
+            Integer botItem,
+            String source) {
+        public ReceiptRequest(String status, String summary, String errorCode) {
+            this(status, summary, errorCode, null, null, null, null);
+        }
+    }
 
     public record RelayTokenDto(
             String id,

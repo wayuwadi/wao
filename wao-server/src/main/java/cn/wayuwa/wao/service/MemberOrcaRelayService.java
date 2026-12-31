@@ -843,7 +843,7 @@ public class MemberOrcaRelayService {
         return toDispatchDto(mapper.findByIdAndMember(dispatchId, actor), actor);
     }
 
-    /** 幂等写入 Orca 任务执行回执（needs_you / done / failed），并批量同步关联会话胶囊与 SSE。 */
+    /** 幂等写入 Orca 任务执行回执（queued / delivered / running / needs_you / done / failed），并批量同步关联会话胶囊、SSE 与可选自动回聊汇报。 */
     @Transactional
     public OrcaDispatchDto receipt(String actor, String dispatchId, ReceiptRequest req) {
         requireActor(actor);
@@ -852,8 +852,8 @@ public class MemberOrcaRelayService {
             throw new BadRequestException("回执状态不能为空");
         }
         String status = req.status().trim().toLowerCase(Locale.ROOT);
-        if (!Set.of("needs_you", "done", "failed").contains(status)) {
-            throw new BadRequestException("不支持的 Orca 回执状态，仅支持 needs_you、done 或 failed");
+        if (!Set.of("queued", "delivered", "running", "needs_you", "done", "failed").contains(status)) {
+            throw new BadRequestException("不支持的 Orca 回执状态");
         }
         DispatchRow existing = mapper.findByIdAndMember(dispatchId.trim(), actor);
         if (existing == null) throw new NotFoundException("派发记录不存在");
@@ -870,12 +870,23 @@ public class MemberOrcaRelayService {
         if (mapper.updateReceipt(existing.id(), actor, status, errorCode, finishedAt, now) != 1) {
             throw new ConflictException("该派发已取消，无法写入回执");
         }
-        String safeSummary = ConversionTableOrcaStatusSink.sanitizeSummary(req.summary());
         String doneAt = "done".equals(status)
                 ? DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS))
                 : null;
         if (!GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(existing.dispatchKind())) {
-            statusSink.onReceipt(existing.id(), status, existing.botName(), safeSummary, errorCode, doneAt);
+            boolean autoNotify = Boolean.TRUE.equals(req.autoNotify());
+            String source = StringUtils.hasText(req.source()) ? req.source().trim() : "relay";
+            statusSink.onReceipt(
+                    existing.id(),
+                    status,
+                    existing.botName(),
+                    req.summary(),
+                    errorCode,
+                    doneAt,
+                    autoNotify,
+                    req.prUrl(),
+                    req.botItem(),
+                    source);
         }
         return toDispatchDto(mapper.findByIdAndMember(existing.id(), actor), actor);
     }

@@ -947,4 +947,72 @@ class MemberOrcaRelayIntegrationTest {
                         .content(json.writeValueAsString(Map.of("status", "done"))))
                 .andExpect(status().isConflict());
     }
+
+    @Test
+    void dualChannelAutoReportBetweenRelayAndConversionEndpointStrictlyEmitsOnce() throws Exception {
+        relayService.heartbeat("a", sampleHeartbeat("win_dual_1111", true));
+        String relaySecretA = relayTokenService.createToken("a", "Win Dual A").secret();
+
+        // 创建多选 2 条消息的远程派发（r1 在 MemberOrcaRelayIntegrationTest 中为群聊/讨论房）
+        var batch = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_dual_auto_1", "win_dual_1111", "bot_dev_1", "研发负责人",
+                "home", "r1", List.of(2L, 3L), true, null, "双通道防重测试"));
+        String dispatchId = batch.dispatch().id();
+        String anchorConvId = batch.conversions().stream()
+                .filter(c -> c.seq() == 2L && "queued".equals(c.status()))
+                .findFirst()
+                .orElseThrow()
+                .id();
+        String secondConvId = batch.conversions().stream()
+                .filter(c -> c.seq() == 3L && "queued".equals(c.status()))
+                .findFirst()
+                .orElseThrow()
+                .id();
+
+        CurrentMember convCurrent = mock(CurrentMember.class);
+        when(convCurrent.id(any())).thenAnswer(inv -> actor.get());
+        ConversationController convController = new ConversationController(conversationService, convCurrent, null, null, null);
+        ReflectionTestUtils.setField(convController, "conversions", conversionService);
+        MockMvc convMvc = MockMvcBuilders.standaloneSetup(convController)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+
+        int msgsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM im_message WHERE room_id = 'r1'", Integer.class);
+
+        // 通道 1（wao relay）先到达：done + autoNotify=true -> 发出 1 条汇报，nonce 绑定锚点 anchorConvId
+        actor.set(null);
+        mvc.perform(post("/api/orca/dispatches/" + dispatchId + "/receipt")
+                        .header("Authorization", "Bearer " + relaySecretA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new ReceiptRequest(
+                                "done", "Relay 通道先到达完成汇报", null, true,
+                                "https://github.com/wayuwadi/wao/pull/490", 193, "relay"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("done"));
+
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_message WHERE room_id = 'r1'", Integer.class))
+                .isEqualTo(msgsBefore + 1);
+        String expectedNonce = "orca_report_" + anchorConvId + "_done";
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM im_message WHERE room_id = 'r1' AND nonce = ?", Integer.class, expectedNonce))
+                .isEqualTo(1);
+
+        // 通道 2（/conversions/{secondConvId}/receipt）后到达，即使传第 2 条消息的 conversionId 也严格防重不发第 2 条
+        actor.set("a");
+        convMvc.perform(post("/api/conversations/r1/messages/3/conversions/" + secondConvId + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "status", "done",
+                                "summary", "桌面通道后到达重复汇报",
+                                "autoNotify", true,
+                                "source", "auto"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("done"));
+
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_message WHERE room_id = 'r1'", Integer.class))
+                .isEqualTo(msgsBefore + 1);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM im_message WHERE room_id = 'r1' AND nonce = ?", Integer.class, expectedNonce))
+                .isEqualTo(1);
+    }
 }

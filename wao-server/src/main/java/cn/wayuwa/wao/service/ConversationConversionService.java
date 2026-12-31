@@ -17,6 +17,7 @@ import cn.wayuwa.wao.mapper.ConversationConversionMapper.TaskMeta;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper.UpsertRow;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
+import cn.wayuwa.wao.mapper.ConversationMapper.MessageBranchInfo;
 import cn.wayuwa.wao.mapper.KbMapper;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.DispatchRow;
@@ -67,9 +68,12 @@ public class ConversationConversionService {
     private static final Set<String> NOTE_KINDS = Set.of("note");
     private static final Set<String> ORCA_STATUSES =
             Set.of("queued", "running", "delivered", "needs_you", "done", "succeeded", "failed");
-    private static final Set<String> ORCA_RECEIPT_STATUSES = Set.of("needs_you", "done", "failed");
+    private static final Set<String> ORCA_RECEIPT_STATUSES =
+            Set.of("queued", "delivered", "running", "needs_you", "done", "failed");
+    private static final Set<String> ORCA_TERMINAL_REPORT_STATUSES = Set.of("needs_you", "done", "failed");
+    private static final Set<String> ORCA_RECEIPT_SOURCES = Set.of("auto", "relay", "manual");
     private static final Set<String> META_ALLOWED_KEYS =
-            Set.of("label", "errorCode", "summary", "doneAt", "batchCount", "sourceSeqs");
+            Set.of("label", "errorCode", "summary", "doneAt", "batchCount", "sourceSeqs", "notifiedStates");
     private static final Pattern SAFE_TARGET_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern SAFE_ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.-]{1,32}$");
     private static final Pattern SAFE_DONE_AT = Pattern.compile(
@@ -521,7 +525,7 @@ public class ConversationConversionService {
                 .orElseThrow(() -> new NotFoundException("转存记录不存在"));
     }
 
-    /** 幂等写入单条或整批 Orca 转换记录的完成/待确认/失败回执（仅主站本人创建记录）。 */
+    /** 幂等写入单条或整批 Orca 转换记录的回执（仅主站本人创建记录），向后兼容旧签名。 */
     @Transactional
     public MessageConversionDto receipt(
             String actor,
@@ -531,6 +535,23 @@ public class ConversationConversionService {
             String rawStatus,
             String rawSummary,
             String rawErrorCode) {
+        return receipt(actor, roomId, seq, conversionId, rawStatus, rawSummary, rawErrorCode, null, null, null, null);
+    }
+
+    /** 幂等写入单条或整批 Orca 转换记录回执，并在终态且 autoNotify=true 时幂等自动回聊汇报。 */
+    @Transactional
+    public MessageConversionDto receipt(
+            String actor,
+            String roomId,
+            long seq,
+            String conversionId,
+            String rawStatus,
+            String rawSummary,
+            String rawErrorCode,
+            Boolean rawAutoNotify,
+            String rawPrUrl,
+            Integer botItem,
+            String rawSource) {
         Access access = requireAccess(actor, roomId);
         if (seq <= access.joinedSeq() || seq > access.lastSeq()) throw new NotFoundException("消息不可见");
         Row existing = conversions.findById(roomId, seq, conversionId);
@@ -544,7 +565,8 @@ public class ConversationConversionService {
             throw new BadRequestException("仅 Orca 执行记录支持写入回执");
         }
         String status = normalizeOrcaReceiptStatus(rawStatus);
-        String safeSummary = ConversionTableOrcaStatusSink.sanitizeSummary(rawSummary);
+        String source = normalizeOrcaReceiptSource(rawSource);
+        boolean autoNotify = Boolean.TRUE.equals(rawAutoNotify) && !"manual".equals(source);
         String safeErrorCode = null;
         if ("failed".equals(status)) {
             safeErrorCode = ConversionTableOrcaStatusSink.sanitizeErrorCode(rawErrorCode);
@@ -554,13 +576,7 @@ public class ConversationConversionService {
                 ? DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS))
                 : null;
 
-        Map<String, Object> existingMeta = safeParseMeta(existing.metaJson());
-        Map<String, Object> nextMeta = new LinkedHashMap<>();
-        if (existingMeta != null && existingMeta.get("label") instanceof String existingLabel && !existingLabel.isBlank()) {
-            nextMeta.put("label", existingLabel);
-        }
-        copyOrcaBatchMeta(existingMeta, nextMeta);
-
+        String fallbackLabel = null;
         String targetId = existing.targetId();
         if (targetId != null && targetId.startsWith("orca_")) {
             String dispatchId = targetId.substring("orca_".length());
@@ -575,27 +591,290 @@ public class ConversationConversionService {
                     if (orcaRelayMapper.updateReceiptByParticipant(dispatchId, actor, status, safeErrorCode, finishedAt, now) != 1) {
                         throw new ConflictException("该派发已取消，无法写入回执");
                     }
-                    if (!nextMeta.containsKey("label")) {
-                        nextMeta.put("label", ConversionTableOrcaStatusSink.sanitizeLabel(dispatch.botName()));
-                    }
+                    fallbackLabel = ConversionTableOrcaStatusSink.sanitizeLabel(dispatch.botName());
                 }
             }
-            if (safeSummary != null) nextMeta.put("summary", safeSummary);
-            if (doneAt != null) nextMeta.put("doneAt", doneAt);
-            if (safeErrorCode != null) nextMeta.put("errorCode", safeErrorCode);
-            updateByTarget("orca", targetId, status, nextMeta.isEmpty() ? null : nextMeta);
-        } else {
-            if (safeSummary != null) nextMeta.put("summary", safeSummary);
-            if (doneAt != null) nextMeta.put("doneAt", doneAt);
-            if (safeErrorCode != null) nextMeta.put("errorCode", safeErrorCode);
-            conversions.updateStatusAndMeta(
-                    existing.id(), status, nextMeta.isEmpty() ? null : encodeSanitizedMeta(nextMeta));
-            publish(roomId, List.of(seq), "upsert", "orca");
         }
+
+        List<Row> batchRows = loadActiveOrcaBatchRows(roomId, existing);
+        applyRoomBatchReceipt(
+                roomId,
+                batchRows,
+                status,
+                fallbackLabel,
+                rawSummary,
+                safeErrorCode,
+                doneAt,
+                autoNotify,
+                rawPrUrl,
+                botItem);
+
         return hydrateForPage(actor, roomId, List.of(seq)).stream()
                 .filter(item -> item.id().equals(existing.id()))
                 .findFirst()
                 .orElseThrow(() -> new NotFoundException("转存记录不存在"));
+    }
+
+    /** 供 MemberOrcaRelayService（wao relay 通道）共用同一幂等回执与自动回聊闭环。 */
+    @Transactional
+    public void applyTargetReceipt(
+            String rawTargetId,
+            String rawStatus,
+            String fallbackLabel,
+            String rawSummary,
+            String rawErrorCode,
+            String doneAt,
+            boolean autoNotify,
+            String rawPrUrl,
+            Integer botItem,
+            String rawSource) {
+        String targetId = normalizeTargetId(rawTargetId);
+        String status = normalizeOrcaReceiptStatus(rawStatus);
+        String source = normalizeOrcaReceiptSource(rawSource);
+        boolean effectiveAutoNotify = autoNotify && !"manual".equals(source);
+        String safeErrorCode = null;
+        if ("failed".equals(status)) {
+            safeErrorCode = ConversionTableOrcaStatusSink.sanitizeErrorCode(rawErrorCode);
+            if (safeErrorCode == null) safeErrorCode = "FAILED";
+        }
+        List<RoomSeq> ordered = conversions.findOrderedRoomSeqsByKindsAndTarget(List.of("orca"), targetId);
+        if (ordered == null || ordered.isEmpty()) return;
+
+        Map<String, List<Long>> seqsByRoom = new LinkedHashMap<>();
+        for (RoomSeq rs : ordered) {
+            if (rs != null && StringUtils.hasText(rs.roomId()) && rs.seq() > 0) {
+                seqsByRoom.computeIfAbsent(rs.roomId(), ignored -> new ArrayList<>()).add(rs.seq());
+            }
+        }
+        for (Map.Entry<String, List<Long>> entry : seqsByRoom.entrySet()) {
+            String roomId = entry.getKey();
+            List<Long> roomSeqs = entry.getValue().stream().distinct().sorted().toList();
+            List<Row> rows = conversions.findByRoomSeqsKindsAndTarget(roomId, roomSeqs, List.of("orca"), targetId);
+            if (rows == null || rows.isEmpty()) continue;
+            List<Row> activeRows = rows.stream()
+                    .filter(r -> r != null && !REVOKED_STATUS.equals(r.status()))
+                    .sorted(java.util.Comparator.comparingLong(Row::seq).thenComparing(Row::id))
+                    .toList();
+            if (activeRows.isEmpty()) continue;
+            applyRoomBatchReceipt(
+                    roomId,
+                    activeRows,
+                    status,
+                    fallbackLabel,
+                    rawSummary,
+                    safeErrorCode,
+                    doneAt,
+                    effectiveAutoNotify,
+                    rawPrUrl,
+                    botItem);
+        }
+    }
+
+    private List<Row> loadActiveOrcaBatchRows(String roomId, Row existing) {
+        String targetId = existing.targetId();
+        if (!StringUtils.hasText(targetId)) {
+            return List.of(existing);
+        }
+        List<RoomSeq> ordered = conversions.findOrderedRoomSeqsByKindsAndTarget(List.of("orca"), targetId);
+        if (ordered == null || ordered.isEmpty()) {
+            return List.of(existing);
+        }
+        List<Long> roomSeqs = ordered.stream()
+                .filter(rs -> rs != null && roomId.equals(rs.roomId()) && rs.seq() > 0)
+                .map(RoomSeq::seq)
+                .distinct()
+                .sorted()
+                .toList();
+        if (roomSeqs.isEmpty()) {
+            return List.of(existing);
+        }
+        List<Row> rows = conversions.findByRoomSeqsKindsAndTarget(roomId, roomSeqs, List.of("orca"), targetId);
+        if (rows == null || rows.isEmpty()) {
+            return List.of(existing);
+        }
+        List<Row> active = rows.stream()
+                .filter(r -> r != null && !REVOKED_STATUS.equals(r.status()))
+                .sorted(java.util.Comparator.comparingLong(Row::seq).thenComparing(Row::id))
+                .toList();
+        return active.isEmpty() ? List.of(existing) : active;
+    }
+
+    private void applyRoomBatchReceipt(
+            String roomId,
+            List<Row> activeRows,
+            String status,
+            String fallbackLabel,
+            String rawSummary,
+            String safeErrorCode,
+            String doneAt,
+            boolean autoNotify,
+            String rawPrUrl,
+            Integer botItem) {
+        Row anchor = activeRows.get(0);
+        List<Long> affectedSeqs = activeRows.stream().map(Row::seq).distinct().sorted().toList();
+        String safeSummary = ConversionTableOrcaStatusSink.sanitizeSummary(rawSummary);
+
+        String resolvedLabel = null;
+        LinkedHashSet<String> notifiedStates = new LinkedHashSet<>();
+        Map<String, Object> anchorMeta = null;
+        for (Row row : activeRows) {
+            Map<String, Object> parsed = safeParseMeta(row.metaJson());
+            if (anchorMeta == null && parsed != null) {
+                anchorMeta = parsed;
+            }
+            if (parsed == null) continue;
+            if (resolvedLabel == null && parsed.get("label") instanceof String lbl && !lbl.isBlank()) {
+                resolvedLabel = lbl;
+            }
+            if (parsed.get("notifiedStates") instanceof Collection<?> col) {
+                for (Object item : col) {
+                    if (item instanceof String s && ORCA_TERMINAL_REPORT_STATUSES.contains(s)) {
+                        notifiedStates.add(s);
+                    }
+                }
+            }
+        }
+        if (resolvedLabel == null && StringUtils.hasText(fallbackLabel)) {
+            resolvedLabel = ConversionTableOrcaStatusSink.sanitizeLabel(fallbackLabel);
+        }
+
+        if (autoNotify && ORCA_TERMINAL_REPORT_STATUSES.contains(status) && !notifiedStates.contains(status)) {
+            boolean notified = emitAutoReportIfAbsent(
+                    roomId,
+                    anchor.creatorId(),
+                    anchor.seq(),
+                    anchor.id(),
+                    status,
+                    resolvedLabel,
+                    rawSummary,
+                    safeErrorCode,
+                    rawPrUrl,
+                    botItem);
+            if (notified) {
+                notifiedStates.add(status);
+            }
+        }
+
+        Map<String, Object> nextMeta = new LinkedHashMap<>();
+        if (resolvedLabel != null) nextMeta.put("label", resolvedLabel);
+        copyOrcaBatchMeta(anchorMeta, nextMeta);
+        if (!affectedSeqs.isEmpty()) {
+            nextMeta.put("batchCount", affectedSeqs.size());
+            nextMeta.put("sourceSeqs", affectedSeqs);
+        }
+        if (safeSummary != null) nextMeta.put("summary", safeSummary);
+        if ("done".equals(status) && StringUtils.hasText(doneAt)) nextMeta.put("doneAt", doneAt.trim());
+        if (safeErrorCode != null) nextMeta.put("errorCode", safeErrorCode);
+        if (!notifiedStates.isEmpty()) nextMeta.put("notifiedStates", new ArrayList<>(notifiedStates));
+
+        String encodedMeta = nextMeta.isEmpty() ? null : encodeSanitizedMeta(nextMeta);
+        for (Row row : activeRows) {
+            conversions.updateStatusAndMeta(row.id(), status, encodedMeta);
+        }
+        publish(roomId, affectedSeqs, "upsert", "orca");
+    }
+
+    private boolean emitAutoReportIfAbsent(
+            String roomId,
+            String senderId,
+            long primarySeq,
+            String anchorConversionId,
+            String status,
+            String label,
+            String rawSummary,
+            String safeErrorCode,
+            String rawPrUrl,
+            Integer botItem) {
+        if (!StringUtils.hasText(roomId) || !StringUtils.hasText(senderId) || !StringUtils.hasText(anchorConversionId)) {
+            return false;
+        }
+        String nonce = buildAutoReportNonce(anchorConversionId, status);
+        conversations.lock(roomId);
+        Access lockedAccess = conversations.access(roomId, senderId);
+        if (lockedAccess == null || lockedAccess.topic()) {
+            return false;
+        }
+        if (conversations.sent(roomId, senderId, nonce) != null) {
+            return true;
+        }
+        String body = buildAutoReportBody(status, label, rawSummary, safeErrorCode, rawPrUrl, botItem);
+        long nextSeq = lockedAccess.lastSeq() + 1;
+        boolean primaryVisible = primarySeq > lockedAccess.joinedSeq()
+                && primarySeq <= lockedAccess.lastSeq()
+                && !conversations.isMessageDeleted(roomId, primarySeq);
+        MessageBranchInfo branchInfo = primaryVisible ? conversations.messageBranchInfo(roomId, primarySeq) : null;
+        boolean primaryActive = primaryVisible && branchInfo != null && !branchInfo.recalled();
+        boolean directOrSelf = lockedAccess.direct() || lockedAccess.selfChat();
+
+        if (directOrSelf) {
+            Long replySeq = primaryActive ? primarySeq : null;
+            conversations.insert(roomId, nextSeq, senderId, nonce, body, replySeq, null, null);
+            conversations.advance(roomId, nextSeq);
+            if (events != null) {
+                events.publishEvent(new IPhonePushService.Message(roomId, nextSeq));
+                events.publishEvent(new ConversationMessageUpdatedEvent(
+                        roomId, List.of(nextSeq), "created", System.currentTimeMillis()));
+            }
+        } else if (primaryActive) {
+            long threadRootSeq = branchInfo.threadRootSeq() != null ? branchInfo.threadRootSeq() : primarySeq;
+            conversations.insertInThread(roomId, nextSeq, senderId, nonce, body, primarySeq, null, null, threadRootSeq);
+            conversations.advanceSeqOnly(roomId, nextSeq);
+            if (events != null) {
+                events.publishEvent(new ConversationThreadChangedEvent(
+                        roomId, threadRootSeq, nextSeq, "created", System.nanoTime()));
+            }
+        } else {
+            conversations.insert(roomId, nextSeq, senderId, nonce, body, null, null, null);
+            conversations.advance(roomId, nextSeq);
+            if (events != null) {
+                events.publishEvent(new ConversationMessageUpdatedEvent(
+                        roomId, List.of(nextSeq), "created", System.currentTimeMillis()));
+            }
+        }
+        return true;
+    }
+
+    static String buildAutoReportNonce(String anchorConversionId, String status) {
+        String raw = "orca_report_" + anchorConversionId + "_" + status;
+        if (raw.length() <= 64) return raw;
+        return raw.substring(0, 64);
+    }
+
+    static String buildAutoReportBody(
+            String status,
+            String label,
+            String rawSummary,
+            String safeErrorCode,
+            String rawPrUrl,
+            Integer botItem) {
+        String prefix = switch (status) {
+            case "done" -> "已完成";
+            case "needs_you" -> "需要你拍板";
+            case "failed" -> "执行失败";
+            default -> "已更新";
+        };
+        String detail = ConversionTableOrcaStatusSink.sanitizeReportSummary(rawSummary);
+        if (detail == null) {
+            if ("failed".equals(status) && StringUtils.hasText(safeErrorCode)) {
+                detail = safeErrorCode;
+            } else if ("needs_you".equals(status)) {
+                detail = "请在 Orca 确认下一步";
+            } else if (StringUtils.hasText(label)) {
+                detail = label + " 已处理完成";
+            } else {
+                detail = "Orca 任务已更新";
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(prefix).append(" · ").append(detail);
+        if (botItem != null && botItem > 0) {
+            sb.append("（Item #").append(botItem).append("）");
+        }
+        String safePrUrl = ConversionTableOrcaStatusSink.sanitizePrUrl(rawPrUrl);
+        if (safePrUrl != null) {
+            sb.append("\n").append(safePrUrl);
+        }
+        return sb.toString();
     }
 
     /** 撤销本人创建的转存标识（不删除目标小记/任务本身）。 */
@@ -817,9 +1096,20 @@ public class ConversationConversionService {
         }
         String status = rawStatus.trim().toLowerCase(Locale.ROOT);
         if (!ORCA_RECEIPT_STATUSES.contains(status)) {
-            throw new BadRequestException("不支持的 Orca 回执状态，仅支持 needs_you、done 或 failed");
+            throw new BadRequestException("不支持的 Orca 回执状态");
         }
         return status;
+    }
+
+    private static String normalizeOrcaReceiptSource(String rawSource) {
+        if (rawSource == null || rawSource.isBlank()) {
+            return null;
+        }
+        String source = rawSource.trim().toLowerCase(Locale.ROOT);
+        if (!ORCA_RECEIPT_SOURCES.contains(source)) {
+            throw new BadRequestException("不支持的 Orca 回执来源");
+        }
+        return source;
     }
 
     private static void rejectNonEmptyMeta(Map<String, Object> meta) {
@@ -854,6 +1144,7 @@ public class ConversationConversionService {
         if (source == null || source.isEmpty()) return;
         if (source.containsKey("batchCount")) target.put("batchCount", source.get("batchCount"));
         if (source.containsKey("sourceSeqs")) target.put("sourceSeqs", source.get("sourceSeqs"));
+        if (source.containsKey("notifiedStates")) target.put("notifiedStates", source.get("notifiedStates"));
     }
 
     private String encodeSanitizedMeta(Map<String, Object> rawMeta) {
@@ -895,6 +1186,25 @@ public class ConversationConversionService {
                 }
                 if (!normalizedSeqs.isEmpty()) {
                     sanitized.put("sourceSeqs", normalizedSeqs);
+                }
+                continue;
+            }
+            if ("notifiedStates".equals(key)) {
+                if (!(rawValue instanceof Collection<?> col)) {
+                    throw new BadRequestException("转存元数据通知状态格式无效");
+                }
+                LinkedHashSet<String> validStates = new LinkedHashSet<>();
+                for (Object item : col) {
+                    if (!(item instanceof String s)) {
+                        throw new BadRequestException("转存元数据通知状态格式无效");
+                    }
+                    String trimmedState = s.trim().toLowerCase(Locale.ROOT);
+                    if (ORCA_TERMINAL_REPORT_STATUSES.contains(trimmedState)) {
+                        validStates.add(trimmedState);
+                    }
+                }
+                if (!validStates.isEmpty()) {
+                    sanitized.put("notifiedStates", new ArrayList<>(validStates));
                 }
                 continue;
             }
@@ -964,6 +1274,23 @@ public class ConversationConversionService {
                         List<Long> normalizedSeqs = seqs.stream().distinct().sorted().limit(MAX_BATCH_SEQS).toList();
                         if (!normalizedSeqs.isEmpty()) {
                             filtered.put("sourceSeqs", Collections.unmodifiableList(normalizedSeqs));
+                        }
+                    }
+                    continue;
+                }
+                if ("notifiedStates".equals(key)) {
+                    if (val instanceof Collection<?> col) {
+                        LinkedHashSet<String> validStates = new LinkedHashSet<>();
+                        for (Object item : col) {
+                            if (item instanceof String s) {
+                                String trimmedState = s.trim().toLowerCase(Locale.ROOT);
+                                if (ORCA_TERMINAL_REPORT_STATUSES.contains(trimmedState)) {
+                                    validStates.add(trimmedState);
+                                }
+                            }
+                        }
+                        if (!validStates.isEmpty()) {
+                            filtered.put("notifiedStates", Collections.unmodifiableList(new ArrayList<>(validStates)));
                         }
                     }
                     continue;
