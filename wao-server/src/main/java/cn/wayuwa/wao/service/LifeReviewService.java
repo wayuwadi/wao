@@ -32,6 +32,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
 import java.time.temporal.WeekFields;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -58,6 +59,8 @@ public class LifeReviewService {
     private static final List<String> REPORT_FIELDS = List.of(
             "pastActions", "meaningfulTopics", "trajectory", "nextFocus");
     private static final Pattern SOURCE_REFERENCE = Pattern.compile("\\[S(\\d+)]");
+    static final int IN_BATCH_SIZE = 500;
+    private static final int MESSAGE_LIMIT = 1_000;
     private static final int SOURCE_LIMIT = 36;
     private static final int CONTEXT_LIMIT = 30_000;
     private static final int SECTION_LIMIT = 6_000;
@@ -132,6 +135,9 @@ public class LifeReviewService {
     /** 返回当前成员最近 60 份周期存档，不读取原始聊天正文。 */
     public List<LifeReviewHistoryDto> history(String memberId) {
         return reviewMapper.selectList(new LambdaQueryWrapper<LifeReviewEntity>()
+                        .select(LifeReviewEntity::getPeriodType, LifeReviewEntity::getPeriodKey,
+                                LifeReviewEntity::getPeriodStart, LifeReviewEntity::getPeriodEnd,
+                                LifeReviewEntity::getGeneratedAt, LifeReviewEntity::getReportJson)
                         .eq(LifeReviewEntity::getMemberId, memberId)
                         .orderByDesc(LifeReviewEntity::getGeneratedAt)
                         .last("LIMIT 60"))
@@ -147,7 +153,8 @@ public class LifeReviewService {
     /** 为每位真实成员补齐最近一个已结束的自然周、月和年；已有存档或无资料时跳过。 */
     public BatchResult prepareClosedPeriods() {
         LocalDate today = LocalDate.now(BUSINESS_ZONE);
-        List<MemberEntity> members = memberMapper.selectList(null);
+        List<MemberEntity> members = memberMapper.selectList(new LambdaQueryWrapper<MemberEntity>()
+                .select(MemberEntity::getId));
         List<Scope> due = List.of(
                 scope(PeriodType.WEEK, today.minusWeeks(1)),
                 scope(PeriodType.MONTH, today.withDayOfMonth(1).minusDays(1)),
@@ -158,7 +165,7 @@ public class LifeReviewService {
         String lastError = null;
         for (MemberEntity member : members) {
             for (Scope item : due) {
-                if (stored(member.getId(), item.type(), item.key()) != null) {
+                if (exists(member.getId(), item.type(), item.key())) {
                     skipped++;
                     continue;
                 }
@@ -213,6 +220,8 @@ public class LifeReviewService {
         List<RawSource> all = new ArrayList<>();
 
         List<TaskEntity> tasks = taskMapper.selectList(new LambdaQueryWrapper<TaskEntity>()
+                .select(TaskEntity::getId, TaskEntity::getTitle, TaskEntity::getProjectId,
+                        TaskEntity::getDescription, TaskEntity::getCompletedAt)
                 .eq(TaskEntity::getOwnerId, memberId)
                 .ge(TaskEntity::getCompletedAt, from)
                 .lt(TaskEntity::getCompletedAt, to)
@@ -220,10 +229,7 @@ public class LifeReviewService {
                 .last("LIMIT 500"));
         Set<String> projectIds = new LinkedHashSet<>();
         tasks.stream().map(TaskEntity::getProjectId).filter(StringUtils::hasText).forEach(projectIds::add);
-        Map<String, ProjectEntity> projects = new HashMap<>();
-        if (!projectIds.isEmpty()) {
-            projectMapper.selectBatchIds(projectIds).forEach(project -> projects.put(project.getId(), project));
-        }
+        Map<String, ProjectEntity> projects = loadProjectsByIds(projectIds);
         for (TaskEntity task : tasks) {
             ProjectEntity project = projects.get(task.getProjectId());
             String body = "任务：" + text(task.getTitle(), "未命名任务")
@@ -239,18 +245,13 @@ public class LifeReviewService {
 
         List<AiAssistantConversationEntity> conversations = conversationMapper.selectList(
                 new LambdaQueryWrapper<AiAssistantConversationEntity>()
+                        .select(AiAssistantConversationEntity::getId, AiAssistantConversationEntity::getTitle)
                         .eq(AiAssistantConversationEntity::getMemberId, memberId)
                         .orderByDesc(AiAssistantConversationEntity::getUpdatedAt)
                         .last("LIMIT 500"));
         Map<String, AiAssistantConversationEntity> conversationById = new LinkedHashMap<>();
         conversations.forEach(item -> conversationById.put(item.getId(), item));
-        List<AiAssistantMessageEntity> messages = conversationById.isEmpty() ? List.of()
-                : messageMapper.selectList(new LambdaQueryWrapper<AiAssistantMessageEntity>()
-                        .in(AiAssistantMessageEntity::getConversationId, conversationById.keySet())
-                        .ge(AiAssistantMessageEntity::getCreatedAt, from)
-                        .lt(AiAssistantMessageEntity::getCreatedAt, to)
-                        .orderByDesc(AiAssistantMessageEntity::getCreatedAt)
-                        .last("LIMIT 1000"));
+        List<AiAssistantMessageEntity> messages = loadMessagesByConversationIds(conversationById.keySet(), from, to);
         Map<String, List<AiAssistantMessageEntity>> byConversation = new LinkedHashMap<>();
         for (AiAssistantMessageEntity message : messages) {
             byConversation.computeIfAbsent(message.getConversationId(), ignored -> new ArrayList<>()).add(message);
@@ -275,6 +276,8 @@ public class LifeReviewService {
         String chatKbId = settings.get(SettingService.CHAT_SYNC_KB_ID, "");
         List<DocEntity> chatDocs = StringUtils.hasText(chatKbId)
                 ? docMapper.selectList(new LambdaQueryWrapper<DocEntity>()
+                        .select(DocEntity::getId, DocEntity::getKbId, DocEntity::getAuthorId,
+                                DocEntity::getTitle, DocEntity::getBlocksJson)
                         .eq(DocEntity::getKbId, chatKbId)
                         .eq(DocEntity::getAuto, true)
                         .isNull(DocEntity::getDeletedAt)
@@ -349,6 +352,62 @@ public class LifeReviewService {
                 .eq(LifeReviewEntity::getPeriodType, type.name())
                 .eq(LifeReviewEntity::getPeriodKey, key)
                 .last("LIMIT 1"));
+    }
+
+    private boolean exists(String memberId, PeriodType type, String key) {
+        return reviewMapper.selectOne(new LambdaQueryWrapper<LifeReviewEntity>()
+                .select(LifeReviewEntity::getId)
+                .eq(LifeReviewEntity::getMemberId, memberId)
+                .eq(LifeReviewEntity::getPeriodType, type.name())
+                .eq(LifeReviewEntity::getPeriodKey, key)
+                .last("LIMIT 1")) != null;
+    }
+
+    private Map<String, ProjectEntity> loadProjectsByIds(Set<String> projectIds) {
+        if (projectIds == null || projectIds.isEmpty()) return Map.of();
+        Map<String, ProjectEntity> projects = new HashMap<>();
+        for (List<String> chunk : partition(projectIds, IN_BATCH_SIZE)) {
+            projectMapper.selectList(new LambdaQueryWrapper<ProjectEntity>()
+                            .select(ProjectEntity::getId, ProjectEntity::getName)
+                            .in(ProjectEntity::getId, chunk))
+                    .forEach(project -> projects.put(project.getId(), project));
+        }
+        return projects;
+    }
+
+    private List<AiAssistantMessageEntity> loadMessagesByConversationIds(
+            Set<String> conversationIds, LocalDateTime from, LocalDateTime to) {
+        if (conversationIds == null || conversationIds.isEmpty()) return List.of();
+        List<List<String>> chunks = partition(conversationIds, IN_BATCH_SIZE);
+        List<AiAssistantMessageEntity> result = new ArrayList<>();
+        for (List<String> chunk : chunks) {
+            result.addAll(messageMapper.selectList(new LambdaQueryWrapper<AiAssistantMessageEntity>()
+                    .select(AiAssistantMessageEntity::getConversationId, AiAssistantMessageEntity::getRole,
+                            AiAssistantMessageEntity::getContent, AiAssistantMessageEntity::getCreatedAt)
+                    .in(AiAssistantMessageEntity::getConversationId, chunk)
+                    .ge(AiAssistantMessageEntity::getCreatedAt, from)
+                    .lt(AiAssistantMessageEntity::getCreatedAt, to)
+                    .orderByDesc(AiAssistantMessageEntity::getCreatedAt)
+                    .last("LIMIT " + MESSAGE_LIMIT)));
+        }
+        if (chunks.size() > 1) {
+            result.sort(Comparator.comparing(AiAssistantMessageEntity::getCreatedAt,
+                    Comparator.nullsLast(Comparator.reverseOrder())));
+            if (result.size() > MESSAGE_LIMIT) {
+                return new ArrayList<>(result.subList(0, MESSAGE_LIMIT));
+            }
+        }
+        return result;
+    }
+
+    private static List<List<String>> partition(Collection<String> values, int batchSize) {
+        if (values == null || values.isEmpty()) return List.of();
+        List<String> list = values instanceof List<String> existing ? existing : new ArrayList<>(values);
+        List<List<String>> chunks = new ArrayList<>((list.size() + batchSize - 1) / batchSize);
+        for (int offset = 0; offset < list.size(); offset += batchSize) {
+            chunks.add(list.subList(offset, Math.min(offset + batchSize, list.size())));
+        }
+        return chunks;
     }
 
     private Scope scope(PeriodType type, LocalDate requestedAnchor) {
