@@ -3032,11 +3032,11 @@ describe('聊天发送与阅读', () => {
       expect(openBot).toHaveBeenCalledWith({ botId: 'bot-1', botName: 'Demo Bot' })
       expect(w.findAll('[data-seq="1"] .im-conv-chip.is-orca')).toHaveLength(1)
 
-      // 验证多选纯图消息时底部「转任务 (1)」按钮可用
+      // 验证多选纯图消息时底部「转待办 (1)」按钮可用
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [1]
       await flushPromises()
-      const multiTaskBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转任务 (1)'))!
+      const multiTaskBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转待办 (1)'))!
       expect(multiTaskBtn.attributes('disabled')).toBeUndefined()
       await multiTaskBtn.trigger('click')
       await flushPromises()
@@ -3349,11 +3349,11 @@ describe('聊天发送与阅读', () => {
         }),
       )
 
-      // 多选混排点击底栏「转小记 (3)」：物化全部图片并保留 PDF 附件链接
+      // 多选混排点击底栏「存小记 (3)」：物化全部图片并保留 PDF 附件链接
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [3658, 3659, 3660]
       await flushPromises()
-      const multiNoteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转小记 (3)'))!
+      const multiNoteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('存小记 (3)'))!
       await multiNoteBtn.trigger('click')
       await flushPromises()
       expect(materializeSpy).toHaveBeenLastCalledWith('r', {
@@ -3463,11 +3463,14 @@ describe('聊天发送与阅读', () => {
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [103, 101, 102]
       await flushPromises()
-      const chooseButtons = w.findAll('footer.im-choose-bar button').map((b) => b.text().trim())
-      expect(chooseButtons).toEqual(['转小记 (3)', '转任务 (3)', '转到 Orca (3)', 'AI 整理 (2)', '删除 (3)', '取消'])
+      const chooseButtons = w
+        .findAll('footer.im-choose-bar button')
+        .map((b) => b.text().trim())
+        .filter((label) => label && label !== '更多')
+      expect(chooseButtons).toEqual(['存小记 (3)', '复制纪要', '转待办 (3)', '转到 Orca (3)', 'AI 整理 (2)', '删除 (3)', '取消'])
 
-      // 连点「转小记 (3)」仅提交一次，且不打开右侧 AI 整理面板
-      const noteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转小记 (3)'))!
+      // 连点「存小记 (3)」仅提交一次，且不打开右侧 AI 整理面板
+      const noteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('存小记 (3)'))!
       await noteBtn.trigger('click')
       await noteBtn.trigger('click')
       await flushPromises()
@@ -3504,7 +3507,7 @@ describe('聊天发送与阅读', () => {
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [103, 102, 101]
       await flushPromises()
-      const taskBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转任务 (3)'))!
+      const taskBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转待办 (3)'))!
       await taskBtn.trigger('click')
       await taskBtn.trigger('click')
       await flushPromises()
@@ -3582,13 +3585,13 @@ describe('聊天发送与阅读', () => {
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [202, 201]
       await flushPromises()
 
-      const taskBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转任务 (2)'))!
+      const taskBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转待办 (2)'))!
       await taskBtn.trigger('click')
       await flushPromises()
       expect(w.find('footer.im-choose-bar').exists()).toBe(true)
       expect(useToastHost().items.some((item) => item.text.includes('转任务失败：图床超限'))).toBe(true)
 
-      const noteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转小记 (2)'))!
+      const noteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('存小记 (2)'))!
       await noteBtn.trigger('click')
       await flushPromises()
       expect(addNote).toHaveBeenCalledTimes(1)
