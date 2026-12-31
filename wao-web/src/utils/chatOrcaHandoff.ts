@@ -17,6 +17,102 @@ const ONE_WAY_NOTE =
 
 export type OrcaConversionStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'revoked'
 
+export type OrcaReceiptState = 'queued' | 'delivered' | 'running' | 'needs_you' | 'done' | 'failed'
+
+export interface OrcaBatchMeta {
+  batchCount: number
+  sourceSeqs: number[]
+}
+
+const ORCA_RECEIPT_PRIORITY: Record<OrcaReceiptState, number> = {
+  needs_you: 6,
+  failed: 5,
+  running: 4,
+  queued: 3,
+  delivered: 2,
+  done: 1,
+}
+
+export const ORCA_RECEIPT_LABELS: Record<OrcaReceiptState, string> = {
+  queued: '排队中',
+  delivered: '已送达',
+  running: '执行中',
+  needs_you: '待拍板',
+  done: '已完成',
+  failed: '失败',
+}
+
+export function resolveOrcaReceiptState(status?: string | null): OrcaReceiptState {
+  switch ((status ?? '').trim().toLowerCase()) {
+    case 'queued':
+      return 'queued'
+    case 'running':
+      return 'running'
+    case 'needs_you':
+      return 'needs_you'
+    case 'done':
+      return 'done'
+    case 'failed':
+      return 'failed'
+    case 'delivered':
+    case 'succeeded':
+    default:
+      return 'delivered'
+  }
+}
+
+export function pickPrimaryOrcaConversion<T extends Pick<MessageConversion, 'status'>>(items: readonly T[]): T | null {
+  if (!items.length) return null
+  let best = items[0]!
+  let bestRank = ORCA_RECEIPT_PRIORITY[resolveOrcaReceiptState(best.status)]
+  for (let i = 1; i < items.length; i += 1) {
+    const candidate = items[i]!
+    const rank = ORCA_RECEIPT_PRIORITY[resolveOrcaReceiptState(candidate.status)]
+    if (rank >= bestRank) {
+      best = candidate
+      bestRank = rank
+    }
+  }
+  return best
+}
+
+export function parseOrcaBatchMeta(meta?: Record<string, unknown> | null): OrcaBatchMeta {
+  const rawSeqs = meta?.sourceSeqs
+  const seqSet = new Set<number>()
+  if (Array.isArray(rawSeqs)) {
+    for (const item of rawSeqs) {
+      const n = typeof item === 'number' ? item : typeof item === 'string' && /^\d+$/.test(item) ? Number(item) : NaN
+      if (Number.isInteger(n) && n > 0) seqSet.add(n)
+    }
+  }
+  const sourceSeqs = Array.from(seqSet).sort((a, b) => a - b)
+
+  const rawCount = meta?.batchCount
+  let batchCount = 1
+  if (typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 1) {
+    batchCount = Math.floor(rawCount)
+  } else if (typeof rawCount === 'string' && /^\d+$/.test(rawCount.trim())) {
+    batchCount = Math.max(1, Number(rawCount.trim()))
+  } else if (sourceSeqs.length > 0) {
+    batchCount = sourceSeqs.length
+  }
+  if (sourceSeqs.length > batchCount) {
+    batchCount = sourceSeqs.length
+  }
+  return { batchCount, sourceSeqs }
+}
+
+export function formatOrcaBatchRange(meta?: Record<string, unknown> | null): string {
+  const { batchCount, sourceSeqs } = parseOrcaBatchMeta(meta)
+  if (batchCount <= 1) return ''
+  if (sourceSeqs.length >= 2) {
+    const first = sourceSeqs[0]!
+    const last = sourceSeqs[sourceSeqs.length - 1]!
+    return `合并转交 ${batchCount} 条消息（#${first}–#${last}）`
+  }
+  return `合并转交 ${batchCount} 条消息`
+}
+
 export interface ChatOrcaAttachmentItem {
   id: string
   seq: number
