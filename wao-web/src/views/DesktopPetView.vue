@@ -163,20 +163,22 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <main class="desktop-pet">
-    <button v-if="!session.authed" class="pet-login" @click="nativeAction('workspace')">
+    <button v-if="!session.authed" type="button" class="pet-login" @click="nativeAction('workspace')">
       打开 WAO 登录
     </button>
     <PetMessenger v-else @open="nativeAction('open-chat')" @visible="resize" />
     <button
       v-if="taskNotice && !noticeVisible"
+      type="button"
       class="pet-login"
       @click="openTaskNotice"
     >
       {{ taskNotice.label }}
     </button>
     <div class="pet-body">
-    <button v-if="native" class="pet-close" aria-label="隐藏桌面宠物" title="隐藏宠物，可从客户端或托盘恢复" @click="nativeAction('hide')">×</button>
+    <button v-if="native" type="button" class="pet-close" aria-label="隐藏桌面宠物" title="隐藏宠物，可从客户端或托盘恢复" @click="nativeAction('hide')">×</button>
     <button
+      type="button"
       class="pet-avatar"
       aria-label="宠物：点击打开或收起 WAO，右键打开聊天，拖动调整位置"
       title="点击打开或收起 WAO，右键打开聊天，拖动调整位置"
@@ -213,7 +215,26 @@ html.desktop-pet-surface #app {
   overflow: hidden;
 }
 .pet-body { position: relative; flex-shrink: 0; }
-.pet-close { position: absolute; z-index: 1; right: 0; top: 0; width: 24px; height: 24px; border: 1px solid var(--wao-line); border-radius: 50%; background: var(--wao-bg-card); color: var(--wao-text); opacity: 0; cursor: pointer; }
+.pet-close {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--wao-line-strong);
+  border-radius: 50%;
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
+  line-height: 1;
+  opacity: 0;
+  cursor: pointer;
+}
+.pet-close:hover { background: var(--wao-bg-hover); }
 .pet-body:hover .pet-close, .pet-body:focus-within .pet-close { opacity: 1; }
 .pet-avatar {
   width: 90px;
@@ -221,14 +242,29 @@ html.desktop-pet-surface #app {
   background: transparent;
   border: 0;
   padding: 0;
+  border-radius: 12px;
   cursor: grab;
   touch-action: none;
 }
 .pet-login {
+  max-width: 100%;
   background: var(--wao-bg-card);
-  color: var(--wao-text-2);
-  border: 1px solid var(--wao-line);
-  padding: 10px;
-  border-radius: 12px;
+  color: var(--wao-text);
+  border: 1px solid var(--wao-line-strong);
+  padding: 8px 12px;
+  border-radius: var(--wao-radius-nav);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.pet-login:hover {
+  background: var(--wao-bg-hover);
+}
+.pet-login:focus-visible,
+.pet-close:focus-visible,
+.pet-avatar:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
 }
 </style>

@@ -102,26 +102,51 @@ onBeforeUnmount(() => { disposed = true; generation++; stopPolling(); releaseIma
     <header><span><i class="ri-image-2-line" aria-hidden="true"></i> 卦意配图</span><small>变与不变，一眼照见</small></header>
     <button v-if="imageUrl && !interpreting" class="image-button" type="button" aria-label="放大查看卦意配图" @click="openZoom">
       <img :src="imageUrl" :alt="visual?.title || '当日卦意配图'" @error="imageFailed" />
-      <span class="zoom-hint"><i class="ri-zoom-in-line"></i> 放大</span>
+      <span class="zoom-hint"><i class="ri-zoom-in-line" aria-hidden="true"></i> 放大</span>
     </button>
-    <div v-else class="image-placeholder" role="status"><i :class="active || interpreting || loading ? 'ri-loader-4-line spin' : 'ri-landscape-line'"></i><span>{{ imageError || error || stateMessage }}</span><small v-if="active">关闭页面后仍会继续，重新打开可查看结果</small></div>
+    <div v-else class="image-placeholder" role="status">
+      <i :class="active || interpreting || loading ? 'ri-time-line' : 'ri-landscape-line'" aria-hidden="true"></i>
+      <span>{{ imageError || error || stateMessage }}</span>
+      <div v-if="active || interpreting || loading" class="visual-progress" aria-hidden="true"><span class="visual-progress-bar"></span></div>
+      <small v-if="active">关闭页面后仍会继续，重新打开可查看结果</small>
+    </div>
     <div v-if="visual?.title && !interpreting" class="visual-title">{{ visual.title }}</div>
     <div v-if="visual?.change && visual?.keep && !interpreting" class="meaning">
       <div><strong>变 · 调整行动</strong><p>{{ visual.change }}</p></div><div class="keep"><strong>不变 · 保持原则</strong><p>{{ visual.keep }}</p></div>
     </div>
-    <footer><span role="status">{{ submitting ? '正在提交配图请求' : imageLoading ? '正在读取图片' : stateMessage }}</span><button v-if="canGenerate" type="button" @click="generate">{{ visual?.state === 'FAILED' ? '仅重试配图' : visual?.imageAttemptId ? '重新配图' : '生成配图' }}</button></footer>
+    <footer><span role="status">{{ submitting ? '正在提交配图请求' : imageLoading ? '正在读取图片' : stateMessage }}</span><button v-if="canGenerate" type="button" class="visual-action" @click="generate">{{ visual?.state === 'FAILED' ? '仅重试配图' : visual?.imageAttemptId ? '重新配图' : '生成配图' }}</button></footer>
     <div v-if="error || imageError" class="visual-error" role="alert"><span>{{ error || imageError }}</span><button v-if="imageError && visual?.imageAttemptId" type="button" :disabled="imageLoading" @click="loadImage(visual.imageAttemptId)">重新读取图片</button><button v-else type="button" :disabled="loading" @click="load">重新读取状态</button></div>
-    <Teleport to="body"><div v-if="zoomed && imageUrl" class="zoom-overlay" @click.self="closeZoom"><section ref="zoomDialog" class="zoom-dialog" role="dialog" aria-modal="true" aria-label="卦意配图大图" @keydown="trapZoom"><header><strong>{{ visual?.title || '卦意配图' }}</strong><button type="button" aria-label="关闭大图" @click="closeZoom"><i class="ri-close-line"></i></button></header><img :src="imageUrl" :alt="visual?.title || '当日卦意配图'" /><p>配图用于理解本次解读中的变与不变。</p></section></div></Teleport>
+    <Teleport to="body"><div v-if="zoomed && imageUrl" class="zoom-overlay" @click.self="closeZoom"><section ref="zoomDialog" class="zoom-dialog" role="dialog" aria-modal="true" aria-label="卦意配图大图" @keydown="trapZoom"><header><strong>{{ visual?.title || '卦意配图' }}</strong><button type="button" aria-label="关闭大图" @click="closeZoom"><i class="ri-close-line" aria-hidden="true"></i></button></header><img :src="imageUrl" :alt="visual?.title || '当日卦意配图'" /><p>配图用于理解本次解读中的变与不变。</p></section></div></Teleport>
   </section>
 </template>
 
 <style scoped>
-.visual-card { min-width: 0; overflow: hidden; border: 1px solid var(--wao-line); background: var(--wao-bg-sub); border-radius: 13px; }
-header, footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; font-size: 12px; } header small, footer { color: var(--wao-text-3); font-size: 11px; } footer { border-top: 1px solid var(--wao-line); flex-wrap: wrap; }
-button { cursor: pointer; color: var(--wao-text); background: var(--wao-bg-card); border: 1px solid var(--wao-line); border-radius: 7px; padding: 4px 7px; font: inherit; font-size: 11px; } button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
-.image-button { display: block; position: relative; border: 0; border-radius: 0; padding: 0; width: 100%; } .image-button img { display: block; width: 100%; aspect-ratio: 2 / 1; object-fit: contain; } .zoom-hint { position: absolute; bottom: 8px; right: 8px; padding: 3px 7px; background: var(--wao-bg-card); border-radius: 6px; }
-.image-placeholder { aspect-ratio: 2 / 1; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; color: var(--wao-text-3); font-size: 12px; text-align: center; } .image-placeholder i { font-size: 25px; color: var(--wao-primary); } .image-placeholder small { font-size: 11px; }
-.visual-title { font-weight: 600; font-size: 15px; padding: 10px 12px 0; overflow-wrap: anywhere; } .meaning { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px; font-size: 12px; line-height: 1.7; } .meaning strong { color: var(--wao-warning-strong); } .meaning .keep strong { color: var(--wao-success-strong, var(--wao-primary-text)); } .meaning p { margin: 4px 0 0; overflow-wrap: anywhere; } .visual-error { padding: 10px 12px; color: var(--wao-danger-strong); font-size: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
-.zoom-overlay { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 16px; background: #12223c70; } .zoom-dialog { width: min(100%, 1000px); max-height: calc(100dvh - 32px); overflow: auto; background: var(--wao-bg-card); color: var(--wao-text); border-radius: 14px; padding: 12px; box-sizing: border-box; } .zoom-dialog img { width: 100%; display: block; border-radius: 8px; } .zoom-dialog p { font-size: 12px; color: var(--wao-text-3); }
-.spin { animation: spin .9s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.visual-card { min-width: 0; overflow: hidden; border: 1px solid var(--wao-line); background: var(--wao-bg-card); color: var(--wao-text); border-radius: var(--wao-radius-card); }
+header, footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; font-size: var(--wao-font-caption); }
+header { border-bottom: 1px solid var(--wao-divider); color: var(--wao-text); font-weight: 500; }
+header small, footer { color: var(--wao-text-3); font-size: var(--wao-font-help); font-weight: 400; }
+footer { border-top: 1px solid var(--wao-divider); flex-wrap: wrap; }
+button { cursor: pointer; color: var(--wao-text); background: var(--wao-bg-sub); border: 1px solid var(--wao-line); border-radius: 7px; padding: 4px 10px; font: inherit; font-size: var(--wao-font-help); }
+button:hover { background: var(--wao-bg-hover); }
+button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
+.visual-action { background: var(--wao-primary); border-color: var(--wao-primary); color: var(--wao-on-primary); font-weight: 500; }
+.visual-action:hover { background: var(--wao-primary-hover); border-color: var(--wao-primary-hover); }
+.image-button { display: block; position: relative; border: 0; border-radius: 0; padding: 0; width: 100%; background: var(--wao-bg-sub); }
+.image-button img { display: block; width: 100%; aspect-ratio: 2 / 1; object-fit: contain; }
+.zoom-hint { position: absolute; bottom: 8px; right: 8px; padding: 3px 8px; background: var(--wao-bg-card); color: var(--wao-text); border: 1px solid var(--wao-line); border-radius: 6px; font-size: var(--wao-font-help); }
+.image-placeholder { aspect-ratio: 2 / 1; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; background: var(--wao-bg-sub); color: var(--wao-text-2); font-size: var(--wao-font-caption); text-align: center; }
+.image-placeholder i { font-size: var(--wao-font-stat); color: var(--wao-primary-text); }
+.image-placeholder small { font-size: var(--wao-font-help); color: var(--wao-text-3); }
+.visual-progress { width: 120px; height: 4px; border-radius: var(--wao-radius-pill); background: var(--wao-line); overflow: hidden; }
+.visual-progress-bar { display: block; width: 55%; height: 100%; border-radius: inherit; background: var(--wao-primary); }
+.visual-title { font-weight: 600; font-size: 15px; color: var(--wao-text); padding: 10px 12px 0; overflow-wrap: anywhere; }
+.meaning { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px; font-size: var(--wao-font-caption); line-height: 1.65; color: var(--wao-text-2); }
+.meaning strong { color: var(--wao-warning-strong); }
+.meaning .keep strong { color: var(--wao-success-strong, var(--wao-primary-text)); }
+.meaning p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.visual-error { padding: 10px 12px; color: var(--wao-danger-strong); background: var(--wao-danger-bg); font-size: var(--wao-font-caption); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.zoom-overlay { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--wao-mask-bg); }
+.zoom-dialog { width: min(100%, 1000px); max-height: calc(100dvh - 32px); overflow: auto; background: var(--wao-bg-card); color: var(--wao-text); border: 1px solid var(--wao-line); border-radius: 14px; padding: 12px; box-sizing: border-box; }
+.zoom-dialog img { width: 100%; display: block; border-radius: 8px; }
+.zoom-dialog p { font-size: var(--wao-font-caption); color: var(--wao-text-3); }
 </style>
