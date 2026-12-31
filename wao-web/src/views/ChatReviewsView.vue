@@ -77,6 +77,8 @@ const speakerTwo = ref('')
 
 const activeRun = ref<ChatReviewRunSummary | null>(null)
 const history = ref<ChatReviewRunSummary[]>([])
+const historyQuery = ref('')
+const historySearchInput = ref<HTMLInputElement | null>(null)
 const listLoading = ref(true)
 const listError = ref('')
 const selectedId = ref('')
@@ -118,6 +120,15 @@ const selectedReport = computed(() => {
   return REPORT_SECTIONS.every(({ key }) => typeof report[key] === 'string' && report[key].trim())
     ? report
     : null
+})
+const filteredHistory = computed(() => {
+  const keyword = historyQuery.value.trim().toLowerCase()
+  if (!keyword) return history.value
+  return history.value.filter((run) =>
+    [run.startDate, run.endDate, run.focus, run.createdByName, stageLabel(run.stage)]
+      .filter(Boolean)
+      .some((part) => String(part).toLowerCase().includes(keyword)),
+  )
 })
 
 function messageOf(cause: unknown, fallback: string) {
@@ -479,12 +490,40 @@ function copyReport() {
   }
 }
 
+function clearHistoryQuery() {
+  if (historyQuery.value) {
+    historyQuery.value = ''
+    return
+  }
+  historySearchInput.value?.blur()
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) {
+    return
+  }
+  const target = event.target as HTMLElement | null
+  if (
+    target &&
+    (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable)
+  ) {
+    return
+  }
+  if (!historySearchInput.value) return
+  event.preventDefault()
+  historySearchInput.value.focus()
+}
+
 onMounted(async () => {
   readDraft()
   // 先让草稿恢复引发的 watcher 走完，避免刚打开就把“已恢复”闪成“保存中”。
   await nextTick()
   draftReady = true
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('keydown', onKeydown)
   await Promise.allSettled([loadConfig(), loadOverview(true)])
 })
 
@@ -494,29 +533,21 @@ onBeforeUnmount(() => {
   stopPolling()
   if (draftTimer) persistDraft()
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('keydown', onKeydown)
 })
 </script>
 
 <template>
   <main class="chat-review-page">
     <header class="hero">
-      <div>
-        <span class="eyebrow"><i class="ri-chat-history-line"></i> SHARED CHAT REVIEW</span>
-        <h1>娃与娃聊天复盘</h1>
-        <p>飞书聊天同步已停用。历史报告仍可阅读；新的聊天复盘请在 WAO 原生聊天中发起。</p>
+      <div class="hero-main">
+        <h1>聊天复盘</h1>
+        <p class="hero-status">飞书聊天同步已停用，历史报告仍可阅读</p>
       </div>
       <button v-if="selectedReport" class="copy-button" type="button" @click="copyReport">
         <i class="ri-file-copy-line"></i><span>复制 Markdown</span>
       </button>
     </header>
-
-    <section class="guardrail">
-      <i class="ri-shield-check-line"></i>
-      <div>
-        <b>证据优先</b>
-        <span>图片、语音、视频和文件只按归档占位显示，不声称已做视觉识别或语音转写。</span>
-      </div>
-    </section>
 
     <section v-if="!feishuSyncRetired" class="config-card">
       <div v-if="configLoading" class="state-inline" aria-busy="true"></div>
@@ -871,11 +902,22 @@ onBeforeUnmount(() => {
       <aside class="history-panel">
         <header class="section-head">
           <div>
-            <span>04 · 共享历史</span>
+            <span>共享历史</span>
             <h2>过往复盘</h2>
           </div>
-          <em>{{ history.length }} 条</em>
+          <em>{{ historyQuery.trim() ? `${filteredHistory.length} / ${history.length} 条` : `${history.length} 条` }}</em>
         </header>
+        <label v-if="!listLoading && !listError && history.length" class="history-search">
+          <i class="ri-search-line" aria-hidden="true"></i>
+          <input
+            ref="historySearchInput"
+            v-model="historyQuery"
+            type="search"
+            placeholder="筛选日期、重点或创建人（按 / 聚焦）"
+            aria-label="筛选历史复盘"
+            @keydown.escape.prevent="clearHistoryQuery"
+          />
+        </label>
         <div v-if="listLoading" class="history-state" aria-busy="true"></div>
         <div v-else-if="listError" class="history-state error">
           <i class="ri-error-warning-line"></i><span>{{ listError }}</span
@@ -884,9 +926,12 @@ onBeforeUnmount(() => {
         <div v-else-if="!history.length" class="history-state">
           <i class="ri-inbox-2-line"></i>还没有已结束运行
         </div>
+        <div v-else-if="!filteredHistory.length" class="history-state">
+          <i class="ri-search-line"></i>没有匹配的复盘记录
+        </div>
         <div v-else class="history-list">
           <button
-            v-for="run in history"
+            v-for="run in filteredHistory"
             :key="run.id"
             type="button"
             :class="{ active: selectedId === run.id, failed: run.stage === 'FAILED' }"
@@ -921,31 +966,28 @@ onBeforeUnmount(() => {
 }
 .hero {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 18px;
+  gap: 16px;
 }
-.eyebrow {
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
-  font-weight: 750;
-  letter-spacing: 1.5px;
-}
-.eyebrow i {
-  margin-right: 5px;
+.hero-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
 }
 .hero h1 {
-  margin: 5px 0 3px;
+  margin: 0;
   font-size: var(--wao-font-title);
   font-weight: var(--wao-weight-heading);
   line-height: var(--wao-line-heading);
 }
-.hero p {
-  max-width: 720px;
+.hero-status {
   margin: 0;
-  color: var(--wao-text-weak);
-  font-size: var(--wao-font-body);
-  line-height: 1.65;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
 }
 button {
   font: inherit;
@@ -980,32 +1022,6 @@ button {
 }
 .primary-button.compact {
   min-height: 34px;
-}
-.guardrail {
-  margin-top: 17px;
-  padding: 12px 14px;
-  border: 1px solid var(--wao-primary-line);
-  border-radius: 11px;
-  background: var(--wao-primary-tint);
-  display: flex;
-  gap: 10px;
-}
-.guardrail > i {
-  color: var(--wao-primary-text);
-  font-size: 19px;
-}
-.guardrail b,
-.guardrail span {
-  display: block;
-}
-.guardrail b {
-  font-size: var(--wao-font-caption);
-}
-.guardrail span {
-  margin-top: 2px;
-  color: var(--wao-text-weak);
-  font-size: var(--wao-font-caption);
-  line-height: 1.55;
 }
 .config-card,
 .request-card,
@@ -1354,7 +1370,6 @@ button {
 .stage-list li.active .stage-dot {
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
-  animation: pulse 1.5s infinite;
 }
 .stage-list li.failed .stage-dot {
   background: var(--wao-danger-bg);
@@ -1624,6 +1639,32 @@ button {
   position: sticky;
   top: 12px;
 }
+.history-search {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+}
+.history-search:focus-within {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-card);
+}
+.history-search input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  outline: none;
+}
 .history-state {
   min-height: 130px;
   display: flex;
@@ -1654,10 +1695,13 @@ button {
   cursor: pointer;
   text-align: left;
 }
-.history-list > button:hover,
+.history-list > button:hover {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover);
+}
 .history-list > button.active {
-  border-color: var(--wao-primary-line);
-  background: var(--wao-primary-soft);
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover-2);
 }
 .history-list > button.failed {
   border-left: 3px solid var(--wao-danger);
@@ -1701,10 +1745,9 @@ button {
     transform: rotate(360deg);
   }
 }
-@keyframes pulse {
-  50% {
-    opacity: 0.4;
-    transform: scale(0.88);
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
   }
 }
 

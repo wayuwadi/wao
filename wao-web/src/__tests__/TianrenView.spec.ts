@@ -82,7 +82,7 @@ describe('TianrenView', () => {
     const wrapper = mount(TianrenView)
     await flushPromises()
     expect(wrapper.get('.hero-actions').findAll('button').map(button => button.text())).toEqual(['设置'])
-    expect(wrapper.get('.sync-pill').text()).toBe('已保存到账号')
+    expect(wrapper.find('.sync-pill').exists()).toBe(false)
     expect(wrapper.find('.notification-settings').exists()).toBe(false)
     const textarea = wrapper.get('textarea').element
     await wrapper.get('textarea').setValue('仍在编辑的关注点')

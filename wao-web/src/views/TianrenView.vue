@@ -292,8 +292,20 @@ function formatHistoryDate(value: string) {
   })
 }
 
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && settingsOpen.value && !event.defaultPrevented) {
+    event.preventDefault()
+    settingsOpen.value = false
+  }
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
   void Promise.all([loadPage(), loadAssistant()])
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
 })
 </script>
 
@@ -303,7 +315,7 @@ onMounted(() => {
       <div class="page-title"><span class="page-icon"><i class="ri-windy-line" aria-hidden="true"></i></span><div><h1>天人一卦</h1><p>观照当下，留下一点行动。</p></div></div>
       <div class="hero-actions">
         <button class="ai-settings-button" type="button" @click="settingsOpen = true"><i class="ri-settings-3-line" aria-hidden="true"></i> 设置</button>
-        <span class="sync-pill" :class="syncState" role="status">{{ syncText }}</span>
+        <span v-if="syncState !== 'saved'" class="sync-pill" :class="syncState" role="status">{{ syncText }}</span>
       </div>
     </header>
     <div v-if="loading" class="state-card" role="status"><span class="spinner"></span><strong>正在取回你的每日记录</strong></div>
@@ -317,7 +329,7 @@ onMounted(() => {
             </div>
             <span class="today-label">{{ formatHistoryDate(localDate) }}</span>
             <h2>今天还没有起卦</h2>
-            <p>服务端会模拟六次三枚硬币投掷，按初爻到上爻保存 6、7、8、9；今天再次打开仍是同一卦。</p>
+            <p>静下心起出今日一卦，今天再次打开仍是同一卦。</p>
             <button class="cast-button" type="button" :disabled="casting" @click="castToday">
               <i :class="casting ? 'ri-loader-4-line spin' : 'ri-copper-coin-line'"></i>
               {{ casting ? '正在起卦并保存' : '起出今日一卦' }}
@@ -364,7 +376,6 @@ onMounted(() => {
                 <span class="answer-avatar"><i class="ri-sparkling-2-fill"></i></span>
                 <div>
                   <strong>天人一卦 · 联合解读</strong>
-                  <small>卦象是服务端事实；经典观点与当日建议由 AI 分层标注</small>
                 </div>
               </div>
               <section class="reading-facts" aria-label="卦象事实">
@@ -490,7 +501,7 @@ onMounted(() => {
               <li>每枚硬币等概率记作 2 或 3。</li>
               <li>三枚相加得到 6、7、8、9。</li>
               <li>从初爻向上记录，6 与 9 为变爻。</li>
-              <li>服务端保存当天结果，不因刷新重新抽取。</li>
+              <li>当天结果会自动保存，不因刷新重新抽取。</li>
             </ol>
           </details>
 
@@ -554,15 +565,15 @@ h1 { margin: 0; font-size: 23px; font-weight: 650; }h2 { font-size: 22px; margin
 .hero-actions, .card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }.sync-pill, .once-pill { padding: 5px 9px; border-radius: 20px; background: var(--wao-bg-sub); color: var(--wao-text-3); font-size: 11px; }.sync-pill.error { color: var(--wao-danger-strong); }
 button { cursor: pointer; font: inherit; font-size: 12px; border: 1px solid var(--wao-line); border-radius: 7px; padding: 7px 10px; background: var(--wao-bg-card); color: var(--wao-text); }button:disabled { opacity: .5; cursor: default; }button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 3px; }
 .card { min-width: 0; }.cast-card { padding: 20px 24px; border: 1px solid var(--wao-line); border-radius: 12px; background: var(--wao-bg-card); }.card-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }.section-kicker { color: var(--wao-text-3); font-size: 12px; }.card-head p { font-size: 12px; margin: 0; color: var(--wao-text-3); }.card-head h2 { color: var(--wao-primary-text); }.share-feedback { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; font-size: 12px; color: var(--wao-text-3); }.share-feedback input { width: 100%; padding: 8px; border: 1px solid var(--wao-line); border-radius: 6px; background: var(--wao-bg-sub); color: var(--wao-text); }
-.content-tabs { display: flex; gap: 22px; margin: 20px 0 24px; border-bottom: 1px solid var(--wao-line); }.content-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 12px 0; background: transparent; color: var(--wao-text-3); }.content-tabs button[aria-pressed="true"] { color: var(--wao-primary-text); border-bottom-color: var(--wao-primary); }
-.reading-layout { min-width: 0; }.answer-head { display: flex; align-items: flex-start; gap: 8px; color: var(--wao-primary-text); font-size: 13px; }.answer-head small { display: block; color: var(--wao-text-3); margin-top: 4px; font-size: 11px; line-height: 1.7; }.answer-avatar { font-size: 20px; flex: none; }
+.content-tabs { display: flex; gap: 6px; margin: 20px 0 24px; border-bottom: 1px solid var(--wao-line); padding-bottom: 10px; }.content-tabs button { border: 1px solid transparent; border-radius: var(--wao-radius-control); padding: 7px 12px; background: transparent; color: var(--wao-text-3); }.content-tabs button:hover { background: var(--wao-bg-hover); color: var(--wao-text); }.content-tabs button[aria-pressed="true"] { background: var(--wao-bg-hover-2); border-color: var(--wao-line); color: var(--wao-text); font-weight: 600; }
+.reading-layout { min-width: 0; }.answer-head { display: flex; align-items: center; gap: 8px; color: var(--wao-primary-text); font-size: 13px; }.answer-avatar { font-size: 20px; flex: none; }
 .reflection-card { padding: 18px; border: 1px solid var(--wao-line); border-radius: 12px; background: var(--wao-bg-sub); }.reflection-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--wao-line); margin-top: 24px; padding-top: 18px; font-size: 12px; }.reflection-head span { display: block; color: var(--wao-text-3); font-size: 11px; }.reflection-head p { color: var(--wao-text-3); margin: 0; }.season-icon { font-size: 22px; color: var(--wao-primary-text); }
 .ai-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 14px 0; font-size: 12px; color: var(--wao-text-3); overflow-wrap: anywhere; }.ai-status.offline { color: var(--wao-warning-strong); }.ai-status button { font-size: 11px; padding: 4px 6px; }.status-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
 .focus-field { display: grid; gap: 8px; font-size: 12px; }.focus-field > span > small { margin-left: 8px; color: var(--wao-text-3); }.focus-field textarea { resize: vertical; width: 100%; box-sizing: border-box; min-height: 130px; padding: 12px; border: 1px solid var(--wao-line-control); border-radius: 8px; background: var(--wao-bg-card); color: var(--wao-text); font: inherit; line-height: 1.6; }.focus-field textarea:focus { outline-color: var(--wao-primary); }.focus-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--wao-text-3); font-size: 11px; }.focus-foot em { font-style: normal; }.focus-foot .error { color: var(--wao-danger-strong); }.interpret-button, .cast-button { background: var(--wao-primary); color: white; border-color: transparent; margin-top: 14px; line-height: 1.6; }.interpret-button { width: 100%; }.privacy-note { display: block; margin-top: 12px; color: var(--wao-text-3); line-height: 1.7; font-size: 11px; }
 .interpretation-legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 18px 0; font-size: 11px; color: var(--wao-text-3); }.markdown { font-size: 14px; line-height: 1.85; overflow-wrap: anywhere; }.markdown :deep(h1), .markdown :deep(h2), .markdown :deep(h3) { font-size: 18px; margin: 20px 0 10px; }.markdown :deep(p) { margin: 0 0 12px; }.markdown :deep(pre) { white-space: pre-wrap; }.markdown :deep(img) { max-width: 100%; }.markdown :deep(table) { display: block; max-width: 100%; overflow-x: auto; }.markdown :deep(blockquote) { border-left: 3px solid var(--wao-primary); margin: 12px 0; padding-left: 14px; color: var(--wao-text-3); }
 .empty-answer, .history-answer-empty, .answer-loading { padding: 24px 0; color: var(--wao-text-3); font-size: 13px; line-height: 1.8; }.history-answer-empty { display: grid; gap: 6px; }.answer-error, .inline-error { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 12px; margin: 12px 0; background: var(--wao-danger-bg); color: var(--wao-danger-strong); border-radius: 8px; font-size: 12px; }
 .cast-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; align-items: center; }.line-stack { padding: 24px; border-radius: 12px; background: var(--wao-bg-sub); display: grid; gap: 18px; }.yao-row { display: grid; grid-template-columns: 20px minmax(60px, 1fr) 68px 20px; align-items: center; gap: 10px; font-size: 12px; }.line-position, .line-value { color: var(--wao-text-3); }.yao-shape { display: flex; gap: 16%; }.yao-shape i { flex: 1; height: 8px; border-radius: 1px; background: var(--wao-primary); }.change-mark { color: var(--wao-warning-strong); }.hexagram-flow { display: flex; align-items: center; justify-content: center; gap: 16px; }.hex-card { flex: 1; display: grid; justify-items: center; gap: 6px; padding: 20px 8px; border: 1px solid var(--wao-line); border-radius: 10px; }.hex-card strong { font-size: 48px; line-height: 1.2; color: var(--wao-primary); }.hex-card span, .hex-card small, .flow-arrow { font-size: 11px; color: var(--wao-text-3); }.flow-arrow { display: grid; justify-items: center; gap: 5px; }.method-card { margin-top: 24px; font-size: 12px; color: var(--wao-text-3); line-height: 1.8; }.method-card summary { cursor: pointer; color: var(--wao-primary-text); }.method-card > span, .method-card > strong { display: none; }
-.history-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 16px; }.history-head span { display: none; }.history-head strong { font-size: 14px; }.history-list { display: grid; gap: 8px; }.history-row { width: 100%; display: flex; text-align: left; align-items: center; gap: 12px; padding: 12px; }.history-row.selected { border-color: var(--wao-primary); background: var(--wao-primary-soft); }.history-symbol { font-size: 30px; color: var(--wao-primary); }.history-main { flex: 1; min-width: 0; }.history-main strong, .history-main span { display: block; }.history-main span { font-size: 12px; color: var(--wao-text-3); margin-top: 4px; }.ai-mark { color: var(--wao-primary-text); }.history-empty { display: grid; justify-items: center; gap: 10px; padding: 32px; font-size: 13px; color: var(--wao-text-3); }
+.history-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 16px; }.history-head span { display: none; }.history-head strong { font-size: 14px; }.history-list { display: grid; gap: 8px; }.history-row { width: 100%; display: flex; text-align: left; align-items: center; gap: 12px; padding: 12px; }.history-row.selected { border-color: var(--wao-line-strong); background: var(--wao-bg-hover-2); }.history-symbol { font-size: 30px; color: var(--wao-primary); }.history-main { flex: 1; min-width: 0; }.history-main strong, .history-main span { display: block; }.history-main span { font-size: 12px; color: var(--wao-text-3); margin-top: 4px; }.ai-mark { color: var(--wao-primary-text); }.history-empty { display: grid; justify-items: center; gap: 10px; padding: 32px; font-size: 13px; color: var(--wao-text-3); }
 .boundary-note { margin-top: 28px; color: var(--wao-text-3); font-size: 11px; line-height: 1.7; }.state-card, .empty-cast { display: grid; justify-items: center; align-content: center; gap: 12px; padding: 36px 20px; text-align: center; }.empty-cast { border: 1px solid var(--wao-line); border-radius: 12px; }.empty-cast p { max-width: 540px; color: var(--wao-text-3); font-size: 13px; line-height: 1.8; }.empty-cast small { color: var(--wao-text-3); font-size: 11px; }.empty-orbit { font-size: 30px; color: var(--wao-primary); }.empty-orbit i { display: none; }.today-label { color: var(--wao-text-3); font-size: 12px; }
 .spin, .spinner { animation: spin .9s linear infinite; }.spinner { width: 20px; height: 20px; border: 2px solid var(--wao-line); border-top-color: var(--wao-primary); border-radius: 50%; }@keyframes spin { to { transform: rotate(360deg); } }
 @container (max-width: 1040px) { .reading-summary { grid-template-columns: minmax(220px, .75fr) minmax(0, 1.5fr); }.reflection-card { grid-column: 1 / -1; } }
