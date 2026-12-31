@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSessionStore } from '@/stores/session'
@@ -119,7 +121,7 @@ describe('DecisionsView', () => {
     vi.mocked(fetchMemory).mockResolvedValue(latest)
     vi.mocked(reviseMemory).mockRejectedValueOnce(Object.assign(new Error('冲突'), { status: 409 })).mockResolvedValueOnce(decision({ currentPublishedRevisionId: 'revision-3' }))
     const wrapper = view(); await flushPromises()
-    await wrapper.get('.decision-card footer button').trigger('click')
+    await wrapper.get('.decision-card button[data-action="edit"]').trigger('click')
     await wrapper.findAll('.editor textarea')[1]!.setValue('保留我的新决定')
     await wrapper.get('.editor footer .primary').trigger('click'); await flushPromises()
     expect(wrapper.get('.conflict-panel').text()).toContain('另一设备的新标题')
@@ -140,7 +142,7 @@ describe('DecisionsView', () => {
     vi.mocked(fetchMemory).mockRejectedValueOnce(new Error('暂时断网')).mockResolvedValue(decision({ currentPublishedRevisionId: 'revision-2' }))
     vi.mocked(reviseMemory).mockRejectedValue(Object.assign(new Error('冲突'), { response: { status: 409 } }))
     const wrapper = view(); await flushPromises()
-    await wrapper.get('.decision-card footer button').trigger('click')
+    await wrapper.get('.decision-card button[data-action="edit"]').trigger('click')
     await wrapper.get('.editor footer .primary').trigger('click'); await flushPromises()
     expect(wrapper.get('.conflict-error').text()).toContain('暂时断网')
     expect(wrapper.get('.conflict-actions button:last-child').attributes('disabled')).toBeDefined()
@@ -157,7 +159,7 @@ describe('DecisionsView', () => {
     vi.mocked(fetchMemory).mockResolvedValue(decision({ state: 'archived' }))
     vi.mocked(reviseMemory).mockRejectedValue(Object.assign(new Error('冲突'), { status: 409 }))
     const wrapper = view(); await flushPromises()
-    await wrapper.get('.decision-card footer button').trigger('click')
+    await wrapper.get('.decision-card button[data-action="edit"]').trigger('click')
     await wrapper.get('.editor footer .primary').trigger('click'); await flushPromises()
     expect(wrapper.get('.conflict-panel').text()).toContain('已不再有效')
     expect(wrapper.get('.conflict-actions button:last-child').attributes('disabled')).toBeDefined()
@@ -169,7 +171,7 @@ describe('DecisionsView', () => {
     vi.mocked(fetchMemory).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     vi.mocked(reviseMemory).mockRejectedValue(Object.assign(new Error('冲突'), { status: 409 }))
     const wrapper = view(); await flushPromises()
-    await wrapper.get('.decision-card footer button').trigger('click')
+    await wrapper.get('.decision-card button[data-action="edit"]').trigger('click')
     await wrapper.get('.editor footer .primary').trigger('click'); await flushPromises()
     Object.assign(useSessionStore(), { userId: 'member-2' }); await flushPromises()
     await wrapper.get('.hero .primary').trigger('click')
@@ -185,10 +187,10 @@ describe('DecisionsView', () => {
     vi.mocked(fetchMemory).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     vi.mocked(reviseMemory).mockRejectedValue(Object.assign(new Error('冲突'), { status: 409 }))
     const wrapper = view(); await flushPromises()
-    await wrapper.get('.decision-card footer button').trigger('click')
+    await wrapper.get('.decision-card button[data-action="edit"]').trigger('click')
     await wrapper.get('.editor footer .primary').trigger('click'); await flushPromises()
     await wrapper.get('.editor footer button').trigger('click')
-    await wrapper.get('.decision-card footer button').trigger('click')
+    await wrapper.get('.decision-card button[data-action="edit"]').trigger('click')
     await wrapper.get('.editor input').setValue('重新打开后的输入')
     finish(decision()); await flushPromises()
     expect(wrapper.find('.conflict-panel').exists()).toBe(false)
@@ -200,7 +202,7 @@ describe('DecisionsView', () => {
     vi.mocked(fetchMemory).mockResolvedValueOnce(decision({ scopeId: 'member-2' })).mockResolvedValueOnce(decision({ currentPublishedRevisionId: undefined }))
     vi.mocked(reviseMemory).mockRejectedValue(Object.assign(new Error('冲突'), { status: 409 }))
     const wrapper = view(); await flushPromises()
-    await wrapper.get('.decision-card footer button').trigger('click')
+    await wrapper.get('.decision-card button[data-action="edit"]').trigger('click')
     await wrapper.get('.editor footer .primary').trigger('click'); await flushPromises()
     expect(wrapper.get('.conflict-error').text()).toContain('无法用于比较')
     await wrapper.get('.conflict-actions button').trigger('click'); await flushPromises()
@@ -379,6 +381,83 @@ describe('DecisionsView', () => {
     expect(archiveMemory).toHaveBeenCalledTimes(1)
     finish(); await flushPromises()
     expect(wrapper.get('.archive-dialog').element).toHaveProperty('open', false)
+  })
+
+  it('静态性能红线：DecisionsView 全文件 0 backdrop-filter、0 will-change、0 无限动画', () => {
+    const src = readFileSync(resolve(__dirname, '../views/DecisionsView.vue'), 'utf8')
+    expect(src).not.toMatch(/backdrop-filter/i)
+    expect(src).not.toMatch(/will-change/i)
+    expect(src).not.toMatch(/@keyframes/i)
+    expect(src).not.toMatch(/animation\s*:[^;]*infinite/i)
+  })
+
+  it('顶栏精简减噪且编辑弹窗底栏无常驻本机草稿技术提示（底层草稿仍生效）', async () => {
+    vi.mocked(fetchMemories).mockResolvedValue([decision()])
+    const wrapper = view()
+    await flushPromises()
+
+    expect(wrapper.find('.eyebrow').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('个人选择原则')
+    expect(wrapper.text()).not.toContain('把一次经历沉淀成下次可直接复用的选择')
+    expect(wrapper.get('.count-badge').text()).toBe('1 条')
+
+    await wrapper.get('.hero .primary').trigger('click')
+    expect(wrapper.get('.editor footer').text()).not.toContain('本机草稿')
+    await wrapper.get('.editor input').setValue('静默草稿验证')
+    expect(wrapper.get('.editor footer').text()).not.toContain('本机草稿')
+    expect(localStorage.getItem('wao:decision-draft:member-1:new')).toContain('静默草稿验证')
+  })
+
+  it('卡片悬停操作支持一键复制结构化决策要点', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    vi.mocked(fetchMemories).mockResolvedValue([decision()])
+    const wrapper = view()
+    await flushPromises()
+
+    await wrapper.get('.decision-card button[data-action="copy"]').trigger('click')
+    await flushPromises()
+
+    expect(writeText).toHaveBeenCalledTimes(1)
+    const copied = writeText.mock.calls[0]![0] as string
+    expect(copied).toContain('决策：去武汉的出行方式')
+    expect(copied).toContain('何时适用：从当前城市去武汉，行程可安排在傍晚时')
+    expect(copied).toContain('具体决定：优先坐傍晚的高铁，到站后再坐地铁')
+    expect(copied).toContain('为什么：全程等待更少，避免消耗一整晚和第二天的精力')
+  })
+
+  it('支持 / 聚焦搜索、Esc 清空搜索与关闭弹窗、Ctrl/Meta+Enter 提交并在卸载时清理监听', async () => {
+    vi.mocked(fetchMemories).mockResolvedValue([decision()])
+    vi.mocked(createMemory).mockResolvedValue(decision())
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const wrapper = view()
+    await flushPromises()
+
+    const searchInput = wrapper.get('.search input').element as HTMLInputElement
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(searchInput)
+
+    await wrapper.get('.search input').setValue('武汉')
+    await wrapper.get('.search input').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(searchInput.value).toBe('')
+
+    await wrapper.get('.hero .primary').trigger('click')
+    expect(wrapper.find('.editor').exists()).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(wrapper.find('.editor').exists()).toBe(false)
+
+    await wrapper.get('.hero .primary').trigger('click')
+    await wrapper.get('.editor input').setValue('快捷键保存测试')
+    await wrapper.findAll('.editor textarea')[1]!.setValue('使用快捷键直接提交')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(createMemory).toHaveBeenCalledWith(expect.objectContaining({ title: '快捷键保存测试' }))
+    expect(wrapper.find('.editor').exists()).toBe(false)
+
+    mounted.splice(0).forEach(w => w.unmount())
+    expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
   })
 
 })
