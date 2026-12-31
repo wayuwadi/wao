@@ -903,6 +903,7 @@ struct ConversationView: View {
             h.combine(collectingQuote)
             h.combine(botVersions[message.senderId])
 
+            let fingerprint = h.finalize()
             let estimate = ChatRowHeightEstimator.estimateMessageHeight(
                 message: message,
                 files: files,
@@ -910,13 +911,55 @@ struct ConversationView: View {
                 conversionsCount: effectiveConvs.count,
                 containerWidth: estimatedWidth
             )
+            let rowKind: ChatTimelineRow.Kind
+            if ChatNativeEligibility.canUseNativeTextCell(
+                message: message,
+                files: files,
+                reactionsCount: reactions.count,
+                conversionsCount: effectiveConvs.count
+            ) {
+                let isBot = message.senderId.hasPrefix("bot:")
+                let person = isBot ? nil : space.person(in: chat.id, member: message.senderId)
+                let avatarSource = isBot ? String(message.senderId.dropFirst(4)) : message.senderId
+                let avatarVersion = isBot ? botVersions[message.senderId] : person?.avatarVersion
+                let avatarBotRoom = isBot ? chat.id : nil
+                let avatarKey = "\(avatarBotRoom ?? "")-false-\(avatarVersion ?? 0)-\(avatarSource)"
+                let props = ChatNativeMessageProps(
+                    seq: message.seq,
+                    mine: message.senderId == space.me,
+                    author: message.author,
+                    senderId: message.senderId,
+                    isBot: isBot,
+                    botVersion: botVersions[message.senderId],
+                    avatarSource: avatarSource,
+                    avatarVersion: avatarVersion,
+                    avatarBotRoom: avatarBotRoom,
+                    avatarKey: avatarKey,
+                    body: message.body,
+                    richBody: message.richBody,
+                    shortTime: message.createdAt.shortTime,
+                    revision: message.revision,
+                    quotePreview: message.quotePreview,
+                    isQuoteDeleted: message.isQuoteDeleted,
+                    receiptLabel: receipt?.label,
+                    receiptUnread: receipt?.unread ?? 0,
+                    selecting: selecting,
+                    isSelected: isSelected,
+                    isActionHighlighted: isActionHighlighted,
+                    isJumpHighlighted: isJumpHighlighted,
+                    fingerprint: fingerprint
+                )
+                rowKind = .nativeText(message, props)
+            } else {
+                rowKind = .richMessage(message, files)
+            }
             rows.append(
                 ChatTimelineRow(
                     id: .message(message.seq),
                     cacheRowId: "\(chat.id):m:\(message.seq)",
-                    fingerprint: h.finalize(),
+                    fingerprint: fingerprint,
                     estimatedHeight: estimate,
-                    kind: .message(message)
+                    kind: rowKind
                 )
             )
         }
@@ -957,6 +1000,18 @@ struct ConversationView: View {
                     focused = false
                 }
                 emojis = false
+            },
+            nativeCallbacks: { message in
+                ChatNativeMessageCallbacks(
+                    onOpenMenu: { openActionMenu(for: message) },
+                    onShowReactions: {
+                        focused = false
+                        emojis = false
+                        reactionTarget = message
+                    },
+                    onToggleSelect: { toggleSelection(message.seq) },
+                    onDeletedQuoteTap: { showToast("原消息已删除") }
+                )
             }
         ) { row in
             switch row.kind {
@@ -975,7 +1030,7 @@ struct ConversationView: View {
                     .disabled(loading)
                     Spacer(minLength: 0)
                 }
-            case .message(let message):
+            case .nativeText(let message, _), .richMessage(let message, _):
                 messageBubbleRow(message, current: current, botVersions: botVersions)
             case .pending(let entry):
                 PendingBubble(room: chat.id, entry: entry, retry: {

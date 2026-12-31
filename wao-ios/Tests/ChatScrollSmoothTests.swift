@@ -238,9 +238,139 @@ struct ChatScrollSmoothTests {
         #expect(hLong > 260)
     }
 
-    // MARK: - 5. Live UIKit UITableView Prepend & Background-Arrival Non-Stealing Verification
+    @Test func nativeEligibilityAndDeferredTableMutationRules() {
+        let plain = Self.makeMessage(seq: 10, body: "这是一条普通文本消息 https://example.com @娃哥")
+        #expect(ChatNativeEligibility.canUseNativeTextCell(message: plain, files: [], reactionsCount: 0, conversionsCount: 0))
+
+        // Recalled, reactions, conversions, and attachments route to isolated rich cell.
+        let recalled = Self.makeMessage(seq: 11, body: "", recalled: true)
+        #expect(!ChatNativeEligibility.canUseNativeTextCell(message: recalled, files: [], reactionsCount: 0, conversionsCount: 0))
+        #expect(!ChatNativeEligibility.canUseNativeTextCell(message: plain, files: [], reactionsCount: 1, conversionsCount: 0))
+        #expect(!ChatNativeEligibility.canUseNativeTextCell(message: plain, files: [], reactionsCount: 0, conversionsCount: 1))
+
+        let attachment = Attachment(seq: 12, idx: 0, fileName: "photo.jpg", mediaType: "image/jpeg")
+        #expect(!ChatNativeEligibility.canUseNativeTextCell(message: plain, files: [attachment], reactionsCount: 0, conversionsCount: 0))
+
+        // Deferral state machine blocks all table mutations during drag/deceleration.
+        var state = ChatScrollAnchorStateMachine()
+        #expect(!state.shouldDeferTableMutation)
+        state.beginDragging()
+        #expect(state.shouldDeferTableMutation)
+        state.endDragging(willDecelerate: true)
+        #expect(state.shouldDeferTableMutation)
+        state.endDecelerating()
+        #expect(!state.shouldDeferTableMutation)
+    }
+
+    @Test func twoHundredMixedMessagesParsingAndEstimationStaysWellUnder4msPerCell() {
+        let count = 240
+        let messages: [Message] = (1...count).map { idx in
+            switch idx % 4 {
+            case 0:
+                return Self.makeMessage(seq: idx, mine: true, body: "收到 #\(idx)，马上处理 @娃弟")
+            case 1:
+                return Self.makeMessage(seq: idx, mine: false, body: "请看文档 https://wao.example/docs/\(idx) 和进度同步")
+            case 2:
+                return Self.makeMessage(
+                    seq: idx,
+                    mine: false,
+                    body: "## 本周进展 #\(idx)\n- 完成核心模块压测\n- 优化 `ChatScrollEngine` 缓存命中\n> 保持 120Hz 零掉帧"
+                )
+            default:
+                return Self.makeMessage(seq: idx, mine: true, body: "第 \(idx) 条常规沟通消息，测试长文本换行和缓存性能表现。")
+            }
+        }
+
+        ChatParsedContentCache.shared.clear()
+        let coldStart = Date().timeIntervalSinceReferenceDate
+        for msg in messages {
+            _ = ChatRichTextMarkdown.parseDocument(body: msg.body, richBody: msg.richBody)
+            _ = TextLinkParser.segments(from: msg.body, richBody: msg.richBody)
+            _ = ChatRowHeightEstimator.estimateMessageHeight(
+                message: msg, files: [], reactionsCount: 0, conversionsCount: 0, containerWidth: 393
+            )
+        }
+        let coldElapsedMs = (Date().timeIntervalSinceReferenceDate - coldStart) * 1000.0
+        let coldPerCellMs = coldElapsedMs / Double(count)
+
+        let warmStart = Date().timeIntervalSinceReferenceDate
+        for msg in messages {
+            _ = ChatRichTextMarkdown.parseDocument(body: msg.body, richBody: msg.richBody)
+            _ = TextLinkParser.segments(from: msg.body, richBody: msg.richBody)
+        }
+        let warmElapsedMs = (Date().timeIntervalSinceReferenceDate - warmStart) * 1000.0
+        let warmPerCellMs = warmElapsedMs / Double(count)
+
+        #expect(coldPerCellMs < 4.0, "Cold parse+estimate must stay < 4ms/cell (got \(coldPerCellMs)ms/cell)")
+        #expect(warmPerCellMs < 0.25, "Warm cached parse must stay < 0.25ms/cell (got \(warmPerCellMs)ms/cell)")
+    }
+
+    // MARK: - 5. Live UIKit UITableView Prepend, Native Cell 120Hz Budget & Non-Stealing Verification
 
     #if os(iOS)
+    @MainActor @Test func nativeTextLayoutEngine220MixedMessagesMeets120Hz4msCellBudget() {
+        let engine = ChatNativeTextLayoutEngine(capacity: 400)
+        let count = 220
+        let propsList: [ChatNativeMessageProps] = (1...count).map { idx in
+            let body: String
+            switch idx % 4 {
+            case 0:
+                body = "好的，收到 #\(idx)"
+            case 1:
+                body = "详情见 https://wao.example/item/\(idx) 请 @娃弟 确认"
+            case 2:
+                body = "## 方案总结 #\(idx)\n- 原生 `UITableViewCell` 零 SwiftUI 重建\n- 预计算 `NSAttributedString` 与精确行高\n> 目标 120Hz 零卡顿"
+            default:
+                body = "第 \(idx) 条多行普通消息，用来模拟真实手机端上下快速滑动时的变高文本布局测量与缓存命中性能。"
+            }
+            return ChatNativeMessageProps(
+                seq: idx,
+                mine: idx % 2 == 0,
+                author: idx % 2 == 0 ? "阿林" : "娃弟",
+                senderId: idx % 2 == 0 ? "demo" : "peer",
+                isBot: false,
+                botVersion: nil,
+                avatarSource: idx % 2 == 0 ? "demo" : "peer",
+                avatarVersion: nil,
+                avatarBotRoom: nil,
+                avatarKey: "-false-0-demo",
+                body: body,
+                richBody: nil,
+                shortTime: "16:30",
+                revision: 0,
+                quotePreview: idx % 5 == 0 ? "引用上一条讨论要点 #\(idx - 1)" : nil,
+                isQuoteDeleted: false,
+                receiptLabel: idx % 2 == 0 ? "已读" : nil,
+                receiptUnread: 0,
+                selecting: false,
+                isSelected: false,
+                isActionHighlighted: false,
+                isJumpHighlighted: false,
+                fingerprint: idx
+            )
+        }
+
+        let coldStart = CFAbsoluteTimeGetCurrent()
+        for props in propsList {
+            let layout = engine.layout(for: props, containerWidth: 393, contentSizeCategory: "large")
+            #expect(layout.totalHeight >= 56)
+            #expect(layout.bubbleSize.height > 20)
+        }
+        let coldMsPerCell = ((CFAbsoluteTimeGetCurrent() - coldStart) * 1000.0) / Double(count)
+
+        #expect(engine.cachedCount == count)
+
+        let warmStart = CFAbsoluteTimeGetCurrent()
+        for props in propsList {
+            let layout = engine.layout(for: props, containerWidth: 393, contentSizeCategory: "large")
+            #expect(layout.totalHeight >= 56)
+        }
+        let warmMsPerCell = ((CFAbsoluteTimeGetCurrent() - warmStart) * 1000.0) / Double(count)
+
+        print("ChatNativeTextLayoutEngine 220-msg benchmark: cold=\(String(format: "%.3f", coldMsPerCell))ms/cell, warm=\(String(format: "%.4f", warmMsPerCell))ms/cell")
+        #expect(coldMsPerCell < 4.0, "Cold native cell layout must be < 4.0ms/cell (got \(coldMsPerCell)ms)")
+        #expect(warmMsPerCell < 0.1, "Warm cached native cell layout must be < 0.1ms/cell (got \(warmMsPerCell)ms)")
+    }
     final class ScrollSmoothProtocol: URLProtocol {
         nonisolated(unsafe) static var latestPageData: Data = Data()
         nonisolated(unsafe) static var earlierPageData: Data = Data()
@@ -370,6 +500,10 @@ struct ChatScrollSmoothTests {
 
         let tableView = try #require(Self.findChatTableView(in: window))
         #expect(tableView.numberOfRows(inSection: 0) >= 60)
+        #expect(tableView.prefetchDataSource != nil, "UITableView must wire UITableViewDataSourcePrefetching")
+        #expect(tableView.selfSizingInvalidation == .enabled, "Must not use .enabledIncludingConstraints cascading Auto Layout")
+        let visibleNativeCount = tableView.visibleCells.filter { $0 is ChatNativeTextMessageCell }.count
+        #expect(visibleNativeCount > 0, "Standard text messages must render via zero-SwiftUI ChatNativeTextMessageCell")
 
         // Scroll upward into history (away from bottom).
         let scrolledUpY = max(0, tableView.contentOffset.y - 900)
