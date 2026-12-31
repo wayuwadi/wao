@@ -184,4 +184,44 @@ describe('聊天附件预览', () => {
     wrappers.splice(wrappers.indexOf(wrapper), 1)
     expect(revokeSpy).toHaveBeenCalledWith('blob:received-video')
   })
+
+  it('ChatFilePreview 文本/代码附件默认折叠底部查找/跳行栏，按 Cmd+F 或 Esc 切换激活态且不双蓝高亮', async () => {
+    const file = new File(['line 1\nline 2\nconst answer = 42\n'], 'app.ts', { type: 'text/plain' })
+    const wrapper = mount(ChatFilePreview, {
+      props: { name: 'app.ts', kind: 'text', source: file, mediaType: 'text/plain' },
+      attachTo: document.body,
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+    await vi.waitFor(() => expect(document.body.querySelector('.file-reader')).not.toBeNull())
+    const previewEl = () => document.body.querySelector('.attachment-preview')!
+    expect(previewEl().classList.contains('search-panels-collapsed')).toBe(true)
+    expect(previewEl().classList.contains('search-panel-active')).toBe(false)
+
+    const searchBtn = Array.from(document.body.querySelectorAll('.reader-tools button')).find((b) =>
+      b.textContent?.includes('搜索'),
+    ) as HTMLButtonElement
+    searchBtn.click()
+    await flushPromises()
+    expect(previewEl().classList.contains('search-panels-collapsed')).toBe(false)
+    expect(previewEl().classList.contains('search-panel-active')).toBe(true)
+
+    const sourceBtn = Array.from(document.body.querySelectorAll('.reader-tools button')).find((b) =>
+      b.textContent?.includes('源码'),
+    ) as HTMLButtonElement
+    sourceBtn.click()
+    await flushPromises()
+    expect(previewEl().classList.contains('search-panels-collapsed')).toBe(true)
+    expect(previewEl().classList.contains('search-panel-active')).toBe(false)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true }))
+    await flushPromises()
+    expect(previewEl().classList.contains('search-panels-collapsed')).toBe(false)
+    expect(previewEl().classList.contains('search-panel-active')).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(previewEl().classList.contains('search-panels-collapsed')).toBe(true)
+    expect(previewEl().classList.contains('search-panel-active')).toBe(false)
+  })
 })

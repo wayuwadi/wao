@@ -113,19 +113,25 @@ const securityBoundaryHint = computed(() => {
   if (snapshot.value.kind === 'drawing') {
     return '发送已保存画布的 PNG 图片。会话成员可以查看和下载图片，无法通过图片访问原画布。'
   }
-  return '以文字副本发送，不含草稿、图片和附件，不同步后续修改。'
+  const imgCount = snapshot.value.images?.length ?? 0
+  return imgCount > 0
+    ? `以完整图文副本发送（含 ${imgCount} 张内嵌图），不含草稿和评论，不同步后续修改。`
+    : '以完整富文本副本发送，不含草稿和评论，不同步后续修改。'
 })
 
 const footerMetaNote = computed(() => {
   if (!snapshot.value) return ''
+  const imgCount = snapshot.value.kind === 'drawing' ? 0 : (snapshot.value.images?.length ?? 0)
   if (isConfirmMode.value) {
-    return snapshot.value.kind === 'drawing'
-      ? `发送到「${props.roomTitle}」· PNG 只读副本`
-      : `发送到「${props.roomTitle}」· 只读文字副本`
+    if (snapshot.value.kind === 'drawing') return `发送到「${props.roomTitle}」· PNG 只读副本`
+    return imgCount > 0
+      ? `发送到「${props.roomTitle}」· 图文副本（含 ${imgCount} 张图）`
+      : `发送到「${props.roomTitle}」· 只读副本`
   }
-  return snapshot.value.kind === 'drawing'
-    ? '画布 PNG 只读副本 · 不暴露原画布'
-    : '只读文字副本 · 不同步后续修改'
+  if (snapshot.value.kind === 'drawing') return '画布 PNG 只读副本 · 不暴露原画布'
+  return imgCount > 0
+    ? `图文副本（含 ${imgCount} 张图）· 不同步后续修改`
+    : '只读副本 · 不同步后续修改'
 })
 
 const submitLabel = computed(() => {
@@ -332,7 +338,8 @@ async function share() {
           target.room = roomId
         }
         if (!delivery.cardSent) {
-          await send(target.room, { nonce: delivery.cardNonce, body: copy.body }, copy.file)
+          const uploadFiles = copy.files && copy.files.length > 1 ? copy.files : copy.file
+          await send(target.room, { nonce: delivery.cardNonce, body: copy.body }, uploadFiles)
           if (!active) return
           delivery.cardSent = true
         }

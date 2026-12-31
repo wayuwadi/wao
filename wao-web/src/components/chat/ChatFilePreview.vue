@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { readConversationFile } from '@/api/conversations'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -33,14 +33,37 @@ function stripSnapshotPrefix(text: string, prefix?: string): string {
 const content = ref<ChatDocumentPreview>()
 const loading = ref(false)
 const expanded = ref(false)
+const searchPanelOpen = ref(false)
 const error = ref('')
 const size = ref<number>()
 const url = computed(() => typeof props.source === 'string' ? props.source : undefined)
 let request: AbortController | undefined
 
+function onPreviewClickCapture(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  const btn = target?.closest('.reader-tools button') as HTMLButtonElement | null
+  if (!btn) return
+  const title = btn.getAttribute('title') || ''
+  const label = btn.textContent || ''
+  if (title.includes('搜索') || title.includes('跳转到行') || label.includes('搜索') || label.includes('跳行')) {
+    searchPanelOpen.value = true
+  } else if (label.includes('源码') || label.includes('预览') || label.includes('格式化')) {
+    searchPanelOpen.value = false
+  }
+}
+
+function onPreviewKeydownCapture(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+    searchPanelOpen.value = true
+  } else if (event.key === 'Escape' && searchPanelOpen.value) {
+    searchPanelOpen.value = false
+  }
+}
+
 async function load() {
   request?.abort()
   expanded.value = false
+  searchPanelOpen.value = false
   content.value = undefined
   size.value = typeof props.source === 'string' ? undefined : props.source.size
   error.value = ''
@@ -70,12 +93,25 @@ async function load() {
   }
 }
 watch([() => props.source, () => props.kind], load, { immediate: true })
-onBeforeUnmount(() => request?.abort())
+onMounted(() => window.addEventListener('keydown', onPreviewKeydownCapture))
+onBeforeUnmount(() => {
+  request?.abort()
+  window.removeEventListener('keydown', onPreviewKeydownCapture)
+})
 </script>
 
 <template>
   <SettingsDialogShell :title="dialogTitle || name" :title-max-lines="2" :width="expanded ? '100%' : '980px'" :height="expanded ? '100%' : undefined" appearance="compact" @close="$emit('close')">
-    <div class="attachment-preview" :aria-busy="loading">
+    <div
+      class="attachment-preview"
+      :class="{
+        'search-panels-collapsed': !searchPanelOpen,
+        'search-panel-active': searchPanelOpen,
+      }"
+      :aria-busy="loading"
+      @click="onPreviewClickCapture"
+      @keydown="onPreviewKeydownCapture"
+    >
       <div v-if="loading" class="preview-state" role="status">正在读取文件…</div>
       <div v-else-if="error" class="preview-state" role="alert">
         <span>{{ error }}</span>
@@ -138,6 +174,19 @@ onBeforeUnmount(() => request?.abort())
 .preview-text { white-space: pre-wrap; line-height: var(--wao-line-body); }
 .preview-document :deep(pre) { overflow: auto; }
 .preview-document :deep(table) { display: block; overflow: auto; }
+.attachment-preview.search-panels-collapsed :deep(.cm-panels-bottom),
+.attachment-preview.search-panels-collapsed :deep(.cm-panel.cm-search),
+.attachment-preview.search-panels-collapsed :deep(.cm-panel.cm-gotoLine) {
+  display: none;
+}
+.attachment-preview.search-panel-active :deep(.reader-tools button[aria-pressed='true']) {
+  color: var(--wao-text-2);
+  background: transparent;
+}
+.attachment-preview.search-panel-active :deep(.reader-tools button[title*='搜索']) {
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+}
 .preview-download {
   display: inline-flex;
   align-items: center;
