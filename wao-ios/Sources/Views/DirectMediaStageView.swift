@@ -206,15 +206,12 @@ struct DirectMediaStageView: View {
                     }
                 }
                 emitDemo()
-                // Periodically refresh demo laser pointer pulse so simulator UI snapshot captures it clearly.
+                // Periodically refresh demo overlay packets so simulator UI snapshot captures both
+                // deduplicated author corner badges (before 2.5s auto-fade) and laser pointer pulse.
                 for _ in 0..<4 {
-                    try? await Task.sleep(for: .milliseconds(800))
+                    try? await Task.sleep(for: .milliseconds(900))
                     guard !Task.isCancelled, !isLeaving else { break }
-                    let now = DirectMediaSessionController.currentTimeMs()
-                    if let pointerPacket = DirectMediaOverlayState.demoPackets(nowMs: now)
-                        .first(where: { $0.topic == DirectMediaOverlayConstants.pointerTopic }) {
-                        controller.handleIncomingDataPacket(pointerPacket.data, topic: pointerPacket.topic, nowMs: now)
-                    }
+                    emitDemo()
                 }
             }
             #endif

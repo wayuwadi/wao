@@ -15,7 +15,7 @@ private enum KBPalette {
     static let mutedInk = Color(red: 71/255, green: 85/255, blue: 105/255)       // #475569
 
     static let brand = Color(red: 67/255, green: 88/255, blue: 214/255)          // #4358D6
-    static let brandSoft = Color(red: 238/255, green: 242/255, blue: 255/255)    // #EEF2FF
+    static let brandSoft = Color(red: 238/255, green: 240/255, blue: 253/255)    // #EEF0FD
     static let brandBorder = Color(red: 199/255, green: 210/255, blue: 254/255)  // #C7D2FE
 
     static let codeBg = Color(red: 241/255, green: 245/255, blue: 249/255)       // #F1F5F9
@@ -475,6 +475,9 @@ struct KnowledgeDocReaderView: View {
     @State private var sendingToWeRead = false
     @State private var toastMessage: String?
     @State private var errorToast: String?
+    @State private var linkedDocId: String?
+    @State private var linkedNoteId: String?
+    @State private var linkedTaskRoute: WikiTaskSheetRoute?
 
     private var activeDoc: KnowledgeDoc? {
         doc ?? initialDoc
@@ -483,6 +486,16 @@ struct KnowledgeDocReaderView: View {
     private var markdownBlocks: [KnowledgeMarkdownBlock] {
         guard let text = activeDoc?.markdownText, !text.isEmpty else { return [] }
         return KnowledgeMarkdownParser.parse(text)
+    }
+
+    private var wikiCatalog: WikiLinkTitleCatalog {
+        WikiLinkTitleCatalog(docs: space.knowledgeDocs, notes: space.notes)
+    }
+
+    private var backlinks: [WikiBacklinkItem] {
+        WikiLinkEngine
+            .buildBacklinkIndex(docs: space.knowledgeDocs, notes: space.notes)
+            .backlinks(for: .doc, targetId: docId)
     }
 
     var body: some View {
@@ -605,6 +618,13 @@ struct KnowledgeDocReaderView: View {
                     )
                     .textSelection(.enabled)
                 }
+
+                // Backlinks Light Section (Hidden completely when 0 backlinks)
+                if !backlinks.isEmpty {
+                    WikiBacklinksSectionView(backlinks: backlinks) { item in
+                        openBacklink(item)
+                    }
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -613,6 +633,31 @@ struct KnowledgeDocReaderView: View {
         .background(KBPalette.background)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             bottomActionBar
+        }
+        .navigationDestination(item: $linkedDocId) { targetId in
+            let targetDoc = space.knowledgeDocs.first { $0.id == targetId }
+            let targetKb = targetDoc?.kbId.flatMap { kbId in space.knowledgeBases.first { $0.id == kbId } }
+            KnowledgeDocReaderView(
+                docId: targetId,
+                initialDoc: targetDoc,
+                kbName: targetKb?.name,
+                folderName: nil
+            )
+        }
+        .navigationDestination(item: $linkedNoteId) { targetId in
+            NoteReader(id: targetId)
+        }
+        .sheet(item: $linkedTaskRoute) { route in
+            TodoDetailSheet(
+                draft: space.pendingTodoDraft(id: route.task.id) ?? TodoDraft(route.task),
+                task: route.task,
+                projects: [],
+                onSaved: {
+                    toastMessage = "待办已保存"
+                },
+                onDeleted: { _ in }
+            )
+            .preferredColorScheme(.light)
         }
         .overlay(alignment: .top) {
             if let toastMessage {
@@ -739,25 +784,41 @@ struct KnowledgeDocReaderView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
         case .paragraph(let text):
-            Text(inlineMarkdown(text))
-                .font(.body)
-                .foregroundStyle(KBPalette.secondaryInk)
-                .lineSpacing(5)
-                .fixedSize(horizontal: false, vertical: true)
+            let links = WikiLinkEngine.uniqueLinks(from: text, catalog: wikiCatalog)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(inlineMarkdown(links.isEmpty ? text : WikiLinkEngine.plainDisplayText(text)))
+                    .font(.body)
+                    .foregroundStyle(KBPalette.secondaryInk)
+                    .lineSpacing(5)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !links.isEmpty {
+                    WikiLinkCapsuleGroup(links: links) { link in
+                        openWikiLink(link)
+                    }
+                }
+            }
 
         case .unorderedList(let items):
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    let links = WikiLinkEngine.uniqueLinks(from: item, catalog: wikiCatalog)
                     HStack(alignment: .top, spacing: 8) {
                         Circle()
                             .fill(KBPalette.brand)
                             .frame(width: 5.5, height: 5.5)
                             .padding(.top, 8)
-                        Text(inlineMarkdown(item))
-                            .font(.body)
-                            .foregroundStyle(KBPalette.secondaryInk)
-                            .lineSpacing(4)
-                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(inlineMarkdown(links.isEmpty ? item : WikiLinkEngine.plainDisplayText(item)))
+                                .font(.body)
+                                .foregroundStyle(KBPalette.secondaryInk)
+                                .lineSpacing(4)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !links.isEmpty {
+                                WikiLinkCapsuleGroup(links: links) { link in
+                                    openWikiLink(link)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -765,17 +826,25 @@ struct KnowledgeDocReaderView: View {
         case .orderedList(let items):
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    let links = WikiLinkEngine.uniqueLinks(from: item.text, catalog: wikiCatalog)
                     HStack(alignment: .top, spacing: 8) {
                         Text("\(item.number).")
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(KBPalette.brand)
                             .frame(minWidth: 20, alignment: .trailing)
                             .padding(.top, 1)
-                        Text(inlineMarkdown(item.text))
-                            .font(.body)
-                            .foregroundStyle(KBPalette.secondaryInk)
-                            .lineSpacing(4)
-                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(inlineMarkdown(links.isEmpty ? item.text : WikiLinkEngine.plainDisplayText(item.text)))
+                                .font(.body)
+                                .foregroundStyle(KBPalette.secondaryInk)
+                                .lineSpacing(4)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !links.isEmpty {
+                                WikiLinkCapsuleGroup(links: links) { link in
+                                    openWikiLink(link)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -918,6 +987,57 @@ struct KnowledgeDocReaderView: View {
         }
     }
 
+    private func openWikiLink(_ link: WikiLinkMatch) {
+        guard let targetId = link.targetId?.trimmed, !targetId.isEmpty else {
+            errorToast = "未找到「\(link.label)」，可能尚未加载或已删除"
+            return
+        }
+        switch link.type {
+        case .doc:
+            if space.knowledgeDocs.contains(where: { $0.id == targetId }) {
+                linkedDocId = targetId
+            } else if space.notes.contains(where: { $0.id == targetId }) {
+                linkedNoteId = targetId
+            } else {
+                errorToast = "未找到关联文档「\(link.label)」"
+            }
+        case .note:
+            if space.notes.contains(where: { $0.id == targetId }) {
+                linkedNoteId = targetId
+            } else if space.knowledgeDocs.contains(where: { $0.id == targetId }) {
+                linkedDocId = targetId
+            } else {
+                errorToast = "未找到关联小记「\(link.label)」"
+            }
+        case .task:
+            if let task = space.todos.first(where: { $0.id == targetId }) {
+                linkedTaskRoute = WikiTaskSheetRoute(task: task)
+            } else {
+                errorToast = "未找到关联待办「\(link.label)」"
+            }
+        }
+    }
+
+    private func openBacklink(_ item: WikiBacklinkItem) {
+        if item.sourceType == .note {
+            if space.notes.contains(where: { $0.id == item.sourceId }) {
+                linkedNoteId = item.sourceId
+            } else if space.knowledgeDocs.contains(where: { $0.id == item.sourceId }) {
+                linkedDocId = item.sourceId
+            } else {
+                errorToast = "未找到来源小记「\(item.title)」"
+            }
+        } else {
+            if space.knowledgeDocs.contains(where: { $0.id == item.sourceId }) {
+                linkedDocId = item.sourceId
+            } else if space.notes.contains(where: { $0.id == item.sourceId }) {
+                linkedNoteId = item.sourceId
+            } else {
+                errorToast = "未找到来源文档「\(item.title)」"
+            }
+        }
+    }
+
     private func loadFullDoc() async {
         if let existing = activeDoc, existing.bodyLoaded == true, existing.hasBody {
             doc = existing
@@ -933,5 +1053,173 @@ struct KnowledgeDocReaderView: View {
                 loadError = error.localizedDescription
             }
         }
+    }
+}
+
+// MARK: - 4. Shared Wiki Link Capsules & Backlinks Light Section
+
+struct WikiTaskSheetRoute: Identifiable {
+    var id: String { task.id }
+    let task: PhoneTodo
+}
+
+struct WikiLinkFlowLayout: Layout {
+    var spacing: CGFloat = 7
+    var lineSpacing: CGFloat = 7
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + size.width > maxWidth {
+                currentX = 0
+                currentY += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            usedWidth = max(usedWidth, currentX + size.width)
+            currentX += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        return CGSize(width: usedWidth, height: currentY + lineHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
+                currentX = bounds.minX
+                currentY += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: currentX, y: currentY),
+                proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height)
+            )
+            currentX += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+    }
+}
+
+struct WikiLinkCapsuleGroup: View {
+    let links: [WikiLinkMatch]
+    let onTap: (WikiLinkMatch) -> Void
+
+    var body: some View {
+        WikiLinkFlowLayout(spacing: 7, lineSpacing: 7) {
+            ForEach(links) { link in
+                Button {
+                    onTap(link)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: link.type.symbolName)
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(link.label)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .opacity(0.78)
+                    }
+                    .foregroundStyle(KBPalette.brand)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
+                    .background(KBPalette.brandSoft, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(KBPalette.brandBorder, lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("wikiLinkCapsule-\(link.type.rawValue)-\(link.targetId ?? link.label)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wikiLinkCapsuleGroup")
+    }
+}
+
+struct WikiBacklinksSectionView: View {
+    let backlinks: [WikiBacklinkItem]
+    let onSelect: (WikiBacklinkItem) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.turn.down.left")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(KBPalette.brand)
+                Text("反向引用 · \(backlinks.count)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(KBPalette.ink)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 13)
+            .padding(.bottom, 10)
+
+            ForEach(Array(backlinks.enumerated()), id: \.element.id) { idx, item in
+                if idx > 0 {
+                    Divider()
+                        .overlay(KBPalette.divider)
+                        .padding(.leading, 40)
+                }
+                Button {
+                    onSelect(item)
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: item.sourceType.symbolName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(KBPalette.brand)
+                            .frame(width: 16, height: 18)
+                            .padding(.top, 1)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(KBPalette.ink)
+                                .lineLimit(1)
+                            if !item.snippet.isEmpty {
+                                Text(item.snippet)
+                                    .font(.caption)
+                                    .foregroundStyle(KBPalette.mutedInk)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                        }
+
+                        Spacer(minLength: 6)
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(KBPalette.mutedInk)
+                            .padding(.top, 4)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("wikiBacklinkRow-\(item.sourceId)")
+            }
+            .padding(.bottom, 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(KBPalette.surfaceSub, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(KBPalette.cardBorder, lineWidth: 0.9)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wikiBacklinksSection")
     }
 }

@@ -2711,5 +2711,125 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["directMediaHangupButton"])
         app.terminate()
     }
+
+    // MARK: - Wave 9C · PR #458 Polish, WikiLinks & Overdue Postpone Undo (4 Core 393pt PNGs)
+
+    func testWave9CWikiLinksAndPolishSnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_WAVE9C_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        // 1 & 2. Flashcard Flipped Polish + LiveKit Deduplicated Author Badges
+        let app = launch(
+            "-flashcardDemo",
+            "-wikiLinksDemo",
+            "-todoBatch2Fixture",
+            "-directCall",
+            "-directCallScene", "active",
+            "-directCallNowMs", "1798620192000",
+            "-presenceMultiDevice",
+            "-livekitStageDemo",
+            "-livekitAnnotationsDemo",
+            account: fixtureAccount + "-wave9c"
+        )
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+
+        // Open AI Lookup -> Flashcard Review -> Flip to verify P1-2 contrast + P2-1 progress bar start fill + P2-3 clean front
+        tap(app.tabBars.buttons["设置"])
+        let lookupEntry = app.buttons["aiLookupAndWordbook"]
+        XCTAssertTrue(lookupEntry.waitForExistence(timeout: 6))
+        tap(lookupEntry)
+
+        let flashcardBtn = app.buttons["aiLookupFlashcardEntryButton"]
+        XCTAssertTrue(flashcardBtn.waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.5)
+        tap(flashcardBtn)
+
+        XCTAssertTrue(app.descendants(matching: .any)["vocabFlashcardStage"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["flashcardFlipButton"].waitForExistence(timeout: 5))
+        tap(app.buttons["flashcardFlipButton"])
+        XCTAssertTrue(app.buttons["flashcardRateAgain"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["flashcardRateHard"].exists)
+        XCTAssertTrue(app.buttons["flashcardRateMastered"].exists)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("01-wave8c-polish-flashcard-flipped.png")
+
+        tap(app.buttons["flashcardCloseButton"])
+        XCTAssertTrue(flashcardBtn.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 2. LiveKit dark stage with deduplicated translucent corner author badges (zero code obstruction)
+        tap(app.tabBars.buttons["消息"])
+        tap(app.buttons["room-chat"])
+        let joinBannerBtn = app.buttons["directMediaActiveBannerJoinButton"]
+        XCTAssertTrue(joinBannerBtn.waitForExistence(timeout: 6))
+        tap(joinBannerBtn)
+        XCTAssertTrue(app.descendants(matching: .any)["directMediaStage"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["directMediaHangupButton"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("02-wave8c-polish-livekit-annotations.png")
+
+        tap(app.buttons["directMediaHangupButton"])
+        XCTAssertTrue(joinBannerBtn.waitForExistence(timeout: 6))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 3. Knowledge Base Doc with Brand-Blue WikiLink Capsules + Single-Layer "反向引用 · 2"
+        tap(app.tabBars.buttons["小记"])
+        let kbEntry = app.buttons["notesKnowledgeBaseEntry"]
+        XCTAssertTrue(kbEntry.waitForExistence(timeout: 6))
+        tap(kbEntry)
+        let archDocRow = app.buttons["kbDocRow-kb-doc-wave4-arch"]
+        XCTAssertTrue(archDocRow.waitForExistence(timeout: 6))
+        tap(archDocRow)
+        XCTAssertTrue(app.descendants(matching: .any)["kbDocReaderView"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["wikiLinkCapsule-doc-kb-doc-sync-protocol"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["wikiBacklinksSection"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("03-kb-wikilinks-and-backlinks.png")
+
+        // Verify clicking a wiki link capsule navigates cleanly in-app
+        tap(app.buttons["wikiLinkCapsule-doc-kb-doc-sync-protocol"])
+        XCTAssertTrue(app.staticTexts["移动端离线草稿与幂等同步协议说明"].waitForExistence(timeout: 5))
+        app.terminate()
+
+        // 4. Todos Overdue "顺延 ▾" menu + real postpone-to-tomorrow + undo round-trip + final composite PNG
+        let todoApp = launch(
+            "-openTabTodos",
+            "-todoBatch2Fixture",
+            account: fixtureAccount + "-wave9c-todos-live"
+        )
+        XCTAssertEqual(todoApp.tabBars.buttons.count, 5)
+        let postponeMenu = todoApp.buttons["postponeOverdue"]
+        XCTAssertTrue(postponeMenu.waitForExistence(timeout: 6))
+        tap(postponeMenu)
+        let postponeTomorrow = todoApp.buttons["顺延到明天"]
+        XCTAssertTrue(postponeTomorrow.waitForExistence(timeout: 4))
+        tap(postponeTomorrow)
+        let undoBtn = todoApp.buttons["todoUndoButton"]
+        XCTAssertTrue(undoBtn.waitForExistence(timeout: 5))
+        tap(undoBtn)
+        // After undo, overdue section & postpone menu restore cleanly
+        XCTAssertTrue(postponeMenu.waitForExistence(timeout: 6))
+        todoApp.terminate()
+
+        let todoShotApp = launch(
+            "-openTabTodos",
+            "-todoBatch2Fixture",
+            "-todoPreviewPostponeUndo",
+            account: fixtureAccount + "-wave9c-todos-shot"
+        )
+        XCTAssertEqual(todoShotApp.tabBars.buttons.count, 5)
+        XCTAssertTrue(todoShotApp.buttons["postponeOverdue"].waitForExistence(timeout: 6))
+        XCTAssertTrue(todoShotApp.descendants(matching: .any)["todoUndoCapsule"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("04-todos-overdue-postpone-undo.png")
+        todoShotApp.terminate()
+    }
 }
 #endif

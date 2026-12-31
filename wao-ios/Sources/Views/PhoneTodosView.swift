@@ -1000,6 +1000,7 @@ struct PhoneTodosView: View {
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
                 )
                 .shadow(color: Color.black.opacity(0.22), radius: 12, y: 5)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("todoUndoCapsule")
 
                 Spacer().frame(width: 68) // 54pt '+' FAB + 14pt (>= 12pt) clean clearance
@@ -1630,18 +1631,29 @@ struct PhoneTodosView: View {
             .accessibilityIdentifier("sectionHeader-\(section.id)")
 
             if section.allowsPostponeToToday && !isBatchMode {
-                Button {
-                    Task { await postponeAllOverdue(section.tasks) }
+                Menu {
+                    Button {
+                        Task { await postponeAllOverdue(section.tasks, target: .today) }
+                    } label: {
+                        Label("顺延到今天", systemImage: "sun.max")
+                    }
+                    .accessibilityIdentifier("postponeOverdueToday")
+
+                    Button {
+                        Task { await postponeAllOverdue(section.tasks, target: .tomorrow) }
+                    } label: {
+                        Label("顺延到明天", systemImage: "sunrise")
+                    }
+                    .accessibilityIdentifier("postponeOverdueTomorrow")
                 } label: {
                     HStack(spacing: 4) {
                         if postponing {
                             ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.uturn.right")
-                                .font(.caption2.weight(.bold))
                         }
-                        Text("顺延到今天")
+                        Text("顺延")
                             .font(.caption.weight(.semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
                     }
                     .foregroundStyle(TodoTheme.overdueText)
                     .padding(.horizontal, 10)
@@ -1953,12 +1965,13 @@ struct PhoneTodosView: View {
         }
     }
 
-    private func postponeAllOverdue(_ overdueItems: [PhoneTodo]) async {
+    private func postponeAllOverdue(_ overdueItems: [PhoneTodo], target: TodoOverduePostponeTarget = .today) async {
         guard !postponing, !overdueItems.isEmpty else { return }
         postponing = true
         defer { postponing = false }
         let plan = TodoPresentation.postponeMainOverduePlan(
             overdueItems,
+            target: target,
             pendingLookup: { space.pendingTodoDraft(id: $0) },
             now: now
         )
@@ -1978,7 +1991,7 @@ struct PhoneTodosView: View {
         if !succeededSnapshots.isEmpty {
             TodoHaptics.success()
             triggerUndoBanner(
-                message: "已将 \(succeededSnapshots.count) 项逾期待办顺延到今天",
+                message: "已顺延 \(succeededSnapshots.count) 项到\(target.label)",
                 snapshots: succeededSnapshots
             )
         }
@@ -2026,6 +2039,17 @@ struct PhoneTodosView: View {
         if args.contains("-todoPreviewUndo"), undoBanner == nil {
             undoBanner = TodoUndoBanner(taskId: "t-done-preview", title: "确认 iOS 待办视觉走查清单", previousStatus: "待办", duration: 60)
             undoProgress = 0.65
+        }
+        if args.contains("-todoPreviewPostponeUndo"), undoBanner == nil {
+            undoBanner = TodoUndoBanner(
+                message: "已顺延 2 项到明天",
+                snapshots: [
+                    TodoUndoSnapshot(taskId: "b2-overdue-1", previousDue: WorkDate.day(now, offset: -2)),
+                    TodoUndoSnapshot(taskId: "b2-overdue-2", previousDue: WorkDate.day(now, offset: -1))
+                ],
+                duration: 60
+            )
+            undoProgress = 0.72
         }
         if args.contains("-todoOpenQuickAdd"), quickAddTarget == nil {
             quickAddTarget = QuickAddTarget(initial: TodoQuickAddDraft.make(for: destination, now: now))
