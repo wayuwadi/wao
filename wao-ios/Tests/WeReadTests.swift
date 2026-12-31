@@ -422,5 +422,167 @@ private final class WeReadStubProtocol: URLProtocol {
         #expect(quoteDraft.sourceSeq == 2)
         #expect(quoteDraft.text.contains("短评：共鸣"))
     }
+
+    // MARK: - 5. Peer Reading Co-Reading Card Contract, URL Whitelist & Quick Chat Draft
+
+    @Test func peerReadingBookDecodesNewOptionalFieldsAndBackwardCompatLegacyPayload() throws {
+        // Full new contract with bookId, cover, readerLink
+        let richJSON = #"""
+        {
+          "visible": true,
+          "book": {
+            "bookId": 33000123,
+            "title": "设计心理学",
+            "author": "唐纳德·诺曼",
+            "cover": "https://cdn.weread.qq.com/cover/33000123.jpg",
+            "progress": 68,
+            "readerLink": "https://weread.qq.com/web/reader/33000123",
+            "updatedAt": "2026-12-31T10:00:00+08:00"
+          }
+        }
+        """#
+        let rich = try JSONDecoder().decode(WeReadPeerReading.self, from: Data(richJSON.utf8))
+        let richBook = try #require(WeReadPresentation.visiblePeerBook(rich))
+        #expect(richBook.bookId == "33000123")
+        #expect(richBook.title == "设计心理学")
+        #expect(richBook.author == "唐纳德·诺曼")
+        #expect(richBook.cover == "https://cdn.weread.qq.com/cover/33000123.jpg")
+        #expect(richBook.progress == 68)
+        #expect(richBook.readerLink == "https://weread.qq.com/web/reader/33000123")
+        #expect(WeReadPresentation.peerBookCoverURL(for: richBook)?.absoluteString == "https://cdn.weread.qq.com/cover/33000123.jpg")
+
+        // Legacy payload missing bookId/cover/readerLink
+        let legacyJSON = #"""
+        {
+          "visible": true,
+          "book": {
+            "title": "人类简史",
+            "author": "尤瓦尔·赫拉利",
+            "progress": 42
+          }
+        }
+        """#
+        let legacy = try JSONDecoder().decode(WeReadPeerReading.self, from: Data(legacyJSON.utf8))
+        let legacyBook = try #require(WeReadPresentation.visiblePeerBook(legacy))
+        #expect(legacyBook.bookId == nil)
+        #expect(legacyBook.cover == nil)
+        #expect(legacyBook.readerLink == nil)
+        #expect(WeReadPresentation.peerBookCoverURL(for: legacyBook) == nil)
+
+        // Explicit nulls & blank strings normalize cleanly to nil
+        let nullJSON = #"""
+        {
+          "visible": true,
+          "book": {
+            "bookId": null,
+            "title": "  三体  ",
+            "author": "   ",
+            "cover": null,
+            "progress": null,
+            "readerLink": "   "
+          }
+        }
+        """#
+        let nulled = try JSONDecoder().decode(WeReadPeerReading.self, from: Data(nullJSON.utf8))
+        let nulledBook = try #require(WeReadPresentation.visiblePeerBook(nulled))
+        #expect(nulledBook.bookId == nil)
+        #expect(nulledBook.author == nil)
+        #expect(nulledBook.cover == nil)
+        #expect(nulledBook.readerLink == nil)
+        #expect(WeReadPresentation.peerBookCoverURL(for: nulledBook) == nil)
+
+        // Hidden or empty title returns nil from visiblePeerBook
+        #expect(WeReadPresentation.visiblePeerBook(WeReadPeerReading(visible: false, book: richBook)) == nil)
+        #expect(WeReadPresentation.visiblePeerBook(WeReadPeerReading(visible: true, book: WeReadPeerBook(title: "  "))) == nil)
+        #expect(WeReadPresentation.visiblePeerBook(WeReadPeerReading(visible: true, book: WeReadPeerBook(title: "《》"))) == nil)
+    }
+
+    @Test func peerBookReaderURLWhitelistAndSearchFallback() throws {
+        // Valid https://weread.qq.com/...
+        let webBook = WeReadPeerReading.Book(
+            bookId: "b1",
+            title: "设计心理学",
+            readerLink: "https://weread.qq.com/web/reader/b1"
+        )
+        #expect(WeReadPresentation.peerBookReaderURL(for: webBook)?.absoluteString == "https://weread.qq.com/web/reader/b1")
+
+        // Valid subdomain https://i.weread.qq.com/...
+        let subBook = WeReadPeerBook(
+            title: "设计心理学",
+            readerLink: "https://i.weread.qq.com/book/b1"
+        )
+        #expect(WeReadPresentation.peerBookReaderURL(for: subBook)?.absoluteString == "https://i.weread.qq.com/book/b1")
+
+        // Valid weread:// deep link
+        let deepBook = WeReadPeerBook(
+            title: "设计心理学",
+            readerLink: "weread://book/b1"
+        )
+        #expect(WeReadPresentation.peerBookReaderURL(for: deepBook)?.absoluteString == "weread://book/b1")
+
+        // Missing readerLink falls back to encoded search URL
+        let fallbackBook = WeReadPeerBook(title: "设计心理学")
+        let fallbackURL = try #require(WeReadPresentation.peerBookReaderURL(for: fallbackBook))
+        #expect(fallbackURL.scheme == "https")
+        #expect(fallbackURL.host == "weread.qq.com")
+        #expect(fallbackURL.path == "/web/search/books")
+        let comps = try #require(URLComponents(url: fallbackURL, resolvingAgainstBaseURL: false))
+        #expect(comps.queryItems?.first(where: { $0.name == "keyword" })?.value == "设计心理学")
+        #expect(fallbackURL.absoluteString.hasPrefix("https://weread.qq.com/web/search/books?keyword="))
+
+        // Invalid schemes & untrusted hosts MUST be rejected and fall back to search URL
+        let rejectedLinks = [
+            "javascript:alert(1)",
+            "http://weread.qq.com/web/reader/b1",
+            "https://evil.example/weread.qq.com",
+            "https://weread.qq.com.evil.example/web/reader/b1",
+            "https://user:pass@weread.qq.com/web/reader/b1",
+            "file:///etc/passwd",
+            "tel:10086",
+            "weread://"
+        ]
+        for bad in rejectedLinks {
+            #expect(WeReadPresentation.safeWeReadReaderURL(bad) == nil)
+            let book = WeReadPeerBook(title: "设计心理学", readerLink: bad)
+            let resolved = try #require(WeReadPresentation.peerBookReaderURL(for: book))
+            #expect(resolved.absoluteString.hasPrefix("https://weread.qq.com/web/search/books?keyword="))
+        }
+
+        // Empty title with no valid link yields nil
+        #expect(WeReadPresentation.peerBookReaderURL(for: WeReadPeerBook(title: "   ")) == nil)
+    }
+
+    @Test func peerReadingOpeningDraftAndQuickChatMergeNeverAutoSends() {
+        #expect(
+            WeReadPresentation.peerReadingOpeningDraft(title: "设计心理学")
+            == "看你在读《设计心理学》，这本怎么样？"
+        )
+        #expect(
+            WeReadPresentation.peerReadingOpeningDraft(title: "  《设计心理学》 ")
+            == "看你在读《设计心理学》，这本怎么样？"
+        )
+        #expect(
+            WeReadPresentation.peerReadingOpeningDraft(title: "《《三体》》")
+            == "看你在读《三体》，这本怎么样？"
+        )
+        #expect(
+            WeReadPresentation.peerReadingOpeningDraft(title: "")
+            == "看你最近在读书，这本怎么样？"
+        )
+        #expect(
+            WeReadPresentation.peerReadingOpeningDraft(title: "  《》 ")
+            == "看你最近在读书，这本怎么样？"
+        )
+
+        // Draft merge preserves existing text, avoids duplicate prefill, and only mutates local draft text
+        let opening = WeReadPresentation.peerReadingOpeningDraft(for: WeReadPeerBook(title: "设计心理学"))
+        #expect(WeReadPresentation.mergeQuickChatDraft(existing: "", opening: opening) == opening)
+        #expect(WeReadPresentation.mergeQuickChatDraft(existing: "   ", opening: opening) == opening)
+        #expect(WeReadPresentation.mergeQuickChatDraft(existing: opening, opening: opening) == opening)
+        #expect(
+            WeReadPresentation.mergeQuickChatDraft(existing: "晚上好", opening: opening)
+            == "晚上好\n\(opening)"
+        )
+    }
 }
 #endif

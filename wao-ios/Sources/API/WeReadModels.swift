@@ -427,28 +427,57 @@ struct WeReadImportFileResponse: Codable, Equatable {
 }
 
 struct WeReadPeerBook: Codable, Equatable {
+    let bookId: String?
     let title: String
     let author: String?
+    let cover: String?
     let progress: Int?
+    let readerLink: String?
     let updatedAt: String?
 
-    init(title: String, author: String? = nil, progress: Int? = nil, updatedAt: String? = nil) {
+    init(
+        bookId: String? = nil,
+        title: String,
+        author: String? = nil,
+        cover: String? = nil,
+        progress: Int? = nil,
+        readerLink: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        let normalizedBookId = bookId?.trimmed
+        self.bookId = (normalizedBookId?.isEmpty == false) ? normalizedBookId : nil
         self.title = title
-        self.author = author
+        let normalizedAuthor = author?.trimmed
+        self.author = (normalizedAuthor?.isEmpty == false) ? normalizedAuthor : nil
+        let normalizedCover = cover?.trimmed
+        self.cover = (normalizedCover?.isEmpty == false) ? normalizedCover : nil
         self.progress = WeReadPresentation.clampedProgress(progress)
-        self.updatedAt = updatedAt
+        let normalizedReaderLink = readerLink?.trimmed
+        self.readerLink = (normalizedReaderLink?.isEmpty == false) ? normalizedReaderLink : nil
+        let normalizedUpdatedAt = updatedAt?.trimmed
+        self.updatedAt = (normalizedUpdatedAt?.isEmpty == false) ? normalizedUpdatedAt : nil
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawBookId = WeReadDecoding.decodeFlexibleString(c, forKey: .bookId)?.trimmed
+        bookId = (rawBookId?.isEmpty == false) ? rawBookId : nil
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        author = try c.decodeIfPresent(String.self, forKey: .author)
+        let rawAuthor = try c.decodeIfPresent(String.self, forKey: .author)?.trimmed
+        author = (rawAuthor?.isEmpty == false) ? rawAuthor : nil
+        let rawCover = try c.decodeIfPresent(String.self, forKey: .cover)?.trimmed
+        cover = (rawCover?.isEmpty == false) ? rawCover : nil
         progress = WeReadPresentation.clampedProgress(WeReadDecoding.decodeInt(c, forKey: .progress))
-        updatedAt = WeReadDecoding.decodeFlexibleString(c, forKey: .updatedAt)
+        let rawReaderLink = try c.decodeIfPresent(String.self, forKey: .readerLink)?.trimmed
+        readerLink = (rawReaderLink?.isEmpty == false) ? rawReaderLink : nil
+        let rawUpdatedAt = WeReadDecoding.decodeFlexibleString(c, forKey: .updatedAt)?.trimmed
+        updatedAt = (rawUpdatedAt?.isEmpty == false) ? rawUpdatedAt : nil
     }
 }
 
 struct WeReadPeerReading: Codable, Equatable {
+    typealias Book = WeReadPeerBook
+
     let visible: Bool
     let book: WeReadPeerBook?
 
@@ -770,14 +799,97 @@ enum WeReadPresentation {
         !book.secret
     }
 
-    static func peerReadingText(_ reading: WeReadPeerReading?) -> String? {
+    static func visiblePeerBook(_ reading: WeReadPeerReading?) -> WeReadPeerBook? {
         guard let reading, reading.visible, let book = reading.book else { return nil }
-        let title = book.title.trimmed
-        guard !title.isEmpty else { return nil }
+        guard !normalizedPeerBookTitle(book.title).isEmpty else { return nil }
+        return book
+    }
+
+    static func normalizedPeerBookTitle(_ raw: String) -> String {
+        var title = raw.trimmed
+        while title.hasPrefix("《") && title.hasSuffix("》") && title.count >= 2 {
+            title = String(title.dropFirst().dropLast()).trimmed
+        }
+        return title
+    }
+
+    static func peerReadingText(_ reading: WeReadPeerReading?) -> String? {
+        guard let book = visiblePeerBook(reading) else { return nil }
+        let title = normalizedPeerBookTitle(book.title)
         if let progress = formatProgress(book.progress) {
             return "最近在读《\(title)》· \(progress)"
         }
         return "最近在读《\(title)》"
+    }
+
+    /// Strict whitelist validator for WeRead reader links (`https://weread.qq.com/...` or `weread://...`).
+    static func safeWeReadReaderURL(_ raw: String?) -> URL? {
+        guard let raw = raw?.trimmed, !raw.isEmpty,
+              !raw.contains(where: \.isWhitespace),
+              !raw.contains(where: \.isNewline),
+              let components = URLComponents(string: raw),
+              let scheme = components.scheme?.lowercased() else {
+            return nil
+        }
+        if scheme == "https" {
+            guard components.user == nil, components.password == nil,
+                  let host = components.host?.lowercased(), !host.isEmpty else {
+                return nil
+            }
+            let allowedHost = host == "weread.qq.com" || host.hasSuffix(".weread.qq.com")
+            guard allowedHost else { return nil }
+            return components.url
+        }
+        if scheme == "weread" {
+            let hasHost = components.host?.isEmpty == false
+            let hasPath = !components.path.trimmed.isEmpty
+            guard hasHost || hasPath else { return nil }
+            return components.url
+        }
+        return nil
+    }
+
+    /// Resolves peer book jump URL: valid `readerLink` first, otherwise falls back to WeRead web search by encoded title.
+    static func peerBookReaderURL(for book: WeReadPeerBook) -> URL? {
+        if let direct = safeWeReadReaderURL(book.readerLink) {
+            return direct
+        }
+        let title = normalizedPeerBookTitle(book.title)
+        guard !title.isEmpty else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "weread.qq.com"
+        components.path = "/web/search/books"
+        components.queryItems = [URLQueryItem(name: "keyword", value: title)]
+        return components.url
+    }
+
+    static func peerBookCoverURL(for book: WeReadPeerBook) -> URL? {
+        safeExternalURL(book.cover)
+    }
+
+    static func peerReadingOpeningDraft(title: String) -> String {
+        let cleanTitle = normalizedPeerBookTitle(title)
+        guard !cleanTitle.isEmpty else {
+            return "看你最近在读书，这本怎么样？"
+        }
+        return "看你在读《\(cleanTitle)》，这本怎么样？"
+    }
+
+    static func peerReadingOpeningDraft(for book: WeReadPeerBook) -> String {
+        peerReadingOpeningDraft(title: book.title)
+    }
+
+    static func mergeQuickChatDraft(existing: String, opening: String) -> String {
+        let cleanOpening = opening.trimmed
+        guard !cleanOpening.isEmpty else { return existing }
+        if existing.trimmed.isEmpty {
+            return cleanOpening
+        }
+        if existing.contains(cleanOpening) {
+            return existing
+        }
+        return existing + (existing.hasSuffix("\n") ? "" : "\n") + cleanOpening
     }
 
     static func formatTimestamp(_ raw: String?, timeZone: TimeZone = .current) -> String? {
