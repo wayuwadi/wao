@@ -18,6 +18,7 @@ case "${1:-status}" in
     done
     source_repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
     mkdir -p "$root" "$(dirname "$plist")"
+    touch "$root/.metadata_never_index"
     if [[ ! -d "$checkout/.git" ]]; then
       git clone --no-tags --branch main --reference-if-able "$source_repo" --dissociate "$origin" "$checkout"
     fi
@@ -51,9 +52,26 @@ PY
   run)
     cd "$checkout"
     [[ "$(git remote get-url origin)" == "$origin" ]] || { echo '后台构建必须使用 WAO 官方仓库'; exit 1; }
+    touch "$root/.metadata_never_index"
     lock="$root/watch.lock"
     /usr/bin/shlock -f "$lock" -p "$$" || exit 0
-    trap 'rm -f "$lock"' EXIT
+    LSREGISTER='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
+    cleanup_watch_run() {
+      local bundle_dir="$checkout/wao-client/src-tauri/target/release/bundle/macos"
+      if [[ -d "$bundle_dir" ]]; then
+        local candidate
+        shopt -s nullglob
+        for candidate in "$bundle_dir"/*.app; do
+          if [[ -x "$LSREGISTER" ]]; then
+            "$LSREGISTER" -u "$candidate" >/dev/null 2>&1 || true
+          fi
+          rm -rf "$candidate" || true
+        done
+        shopt -u nullglob
+      fi
+      rm -f "$lock"
+    }
+    trap cleanup_watch_run EXIT
     node wao-client/scripts/main-monitor.mjs
     ;;
   status)

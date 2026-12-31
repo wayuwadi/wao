@@ -5,6 +5,45 @@ cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Darwin ]] || { echo '需要 macOS' >&2; exit 1; }
 mode=${1:-local}
 unset WAO_LOCAL_UPDATE_PIN WAO_MAIN_COMMIT
+LSREGISTER='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
+main_build_root="$HOME/Library/Application Support/WAO-Main-Build"
+if [[ -d "$main_build_root" ]]; then
+  touch "$main_build_root/.metadata_never_index" 2>/dev/null || true
+fi
+update_lock=''
+owns_update_lock=0
+stage=''
+cleanup_macos_bundles=0
+unregister_app_bundle() {
+  local bundle="$1"
+  if [[ -d "$bundle" && -x "$LSREGISTER" ]]; then
+    "$LSREGISTER" -u "$bundle" >/dev/null 2>&1 || true
+  fi
+}
+cleanup_bundled_macos_apps() {
+  local bundle_dir="$PWD/src-tauri/target/release/bundle/macos"
+  [[ -d "$bundle_dir" ]] || return 0
+  local candidate
+  shopt -s nullglob
+  for candidate in "$bundle_dir"/*.app; do
+    unregister_app_bundle "$candidate"
+    rm -rf "$candidate" || true
+  done
+  shopt -u nullglob
+}
+cleanup_exit() {
+  if [[ -n "$stage" && -d "$stage" ]]; then
+    unregister_app_bundle "$stage/WAO.app"
+    rm -rf "$stage" || true
+  fi
+  if [[ "$cleanup_macos_bundles" == 1 ]]; then
+    cleanup_bundled_macos_apps
+  fi
+  if [[ "$owns_update_lock" == 1 && -n "$update_lock" ]]; then
+    rm -f "$update_lock" || true
+  fi
+}
+trap cleanup_exit EXIT
 # Report only stages for the active LaunchAgent request, never manual packages.
 report_stage() {
   [[ "$mode" == main-update && "${WAO_MAC_SYNC_DEPS:-}" == 1 ]] || return 0
@@ -62,7 +101,7 @@ case "$mode" in
       if [[ -z "${waiting:-}" ]]; then report_stage waiting; echo '正在等待已有任务完成，随后复用已验签的更新包'; waiting=1; fi
       sleep 2
     done
-    trap 'rm -f "$update_lock"' EXIT
+    owns_update_lock=1
     if [[ "$mode" == main-update && -n "${waiting:-}" ]]; then verify_main; fi
     config='{}'
     if [[ "$mode" == main-update ]]; then
@@ -118,6 +157,7 @@ echo "客户端验证耗时 $((SECONDS - phase)) 秒"
 phase=$SECONDS
 config=$(node -p 'JSON.stringify({...JSON.parse(process.argv[1]), build:{beforeBuildCommand:null}})' "$config")
 report_stage package
+cleanup_macos_bundles=1
 (umask 022 && npm run tauri build -- --bundles app --config "$config")
 echo "Mac 打包耗时 $((SECONDS - phase)) 秒"
 out=src-tauri/target/release/bundle
@@ -179,7 +219,10 @@ stage_local_update() {
   else
     node scripts/local-mac-update.mjs stage "$staged_app" "$ver" "$notes" || status=$?
   fi
-  if [[ -n "$compat_dir" ]]; then rm -rf "$compat_dir"; fi
+  if [[ -n "$compat_dir" ]]; then
+    unregister_app_bundle "$staged_app"
+    rm -rf "$compat_dir"
+  fi
   return "$status"
 }
 if [[ "$mode" == local-update || "$mode" == main-update ]]; then
@@ -202,13 +245,13 @@ if [[ "$mode" == main-update ]]; then
   verify_main
   stage_local_update "$app" "$version" "${2:-$(git log -1 --format=%s "$commit")}" "$commit"
   node scripts/local-mac-update.mjs ready "$version" "$commit"
-  echo "Mac 应用包：$PWD/$app"
+  cleanup_bundled_macos_apps
+  echo "本机更新已就绪：Mac ${version}（${commit}）"
   exit 0
 fi
 arch=$(uname -m)
 mkdir -p "$out/dmg"
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"; if [[ -n "${update_lock:-}" ]]; then rm -f "$update_lock"; fi' EXIT
 ditto "$app" "$stage/WAO.app"
 ln -s /Applications "$stage/Applications"
 dmg="$out/dmg/WAO-$version-$arch-$mode.dmg"

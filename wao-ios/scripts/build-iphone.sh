@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+action="${1:-package}"
+case "$action" in
+  test|package) ;;
+  *) echo '用法：bash scripts/build-iphone.sh test|package' >&2; exit 2 ;;
+esac
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 xcodebuild -checkFirstLaunchStatus || { echo '请在 Xcode 中完成首次启动和 iOS 组件安装。' >&2; exit 1; }
 # The exported project already contains generated assets and a shared scheme.
@@ -8,8 +13,34 @@ if [[ -f project.yml ]]; then
   bash scripts/prepare-app-icon.sh
   xcodegen generate
 fi
-args=(-project WAO.xcodeproj -scheme WAO -derivedDataPath "$PWD/DerivedData")
-case "${1:-package}" in
+LSREGISTER='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
+unregister_apps_under() {
+  local dir="$1"
+  [[ -d "$dir" ]] || return 0
+  if [[ -x "$LSREGISTER" ]]; then
+    while IFS= read -r -d '' bundle; do
+      "$LSREGISTER" -u "$bundle" >/dev/null 2>&1 || true
+    done < <(find "$dir" -name '*.app' -type d -print0 2>/dev/null)
+  fi
+}
+work_dir=$(mktemp -d /tmp/wao-ios-build.XXXXXXXX)
+derived_data="$work_dir/DerivedData.noindex"
+mkdir -p "$derived_data"
+touch "$work_dir/.metadata_never_index" "$derived_data/.metadata_never_index"
+stage=''
+cleanup_exit() {
+  if [[ -n "$stage" && -d "$stage" ]]; then
+    unregister_apps_under "$stage"
+    rm -rf "$stage" || true
+  fi
+  if [[ -n "$work_dir" && -d "$work_dir" ]]; then
+    unregister_apps_under "$work_dir"
+    rm -rf "$work_dir" || true
+  fi
+}
+trap cleanup_exit EXIT
+args=(-project WAO.xcodeproj -scheme WAO -derivedDataPath "$derived_data")
+case "$action" in
   test)
     xcodebuild "${args[@]}" -destination "${WAO_IOS_DESTINATION:-platform=iOS Simulator,name=iPhone 16 Pro}" \
       -parallel-testing-enabled NO test
@@ -17,7 +48,7 @@ case "${1:-package}" in
   package)
     xcodebuild "${args[@]}" -configuration Release -destination 'generic/platform=iOS' \
       CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
-    app="$PWD/DerivedData/Build/Products/Release-iphoneos/WAO.app"
+    app="$derived_data/Build/Products/Release-iphoneos/WAO.app"
     plist="$app/Info.plist"
     [[ "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$plist")" == iPhoneOS ]]
     [[ -x "$app/WAO" && -f "$app/Assets.car" ]]
@@ -47,8 +78,8 @@ if missing:
     [[ ! -e "$app/embedded.mobileprovision" && ! -d "$app/_CodeSignature" ]]
     version=$(plutil -extract CFBundleShortVersionString raw "$plist")
     mkdir -p build
-    stage=$(mktemp -d "$PWD/build/ipa.XXXXXXXX")
-    trap 'rm -rf "$stage"' EXIT
+    stage=$(mktemp -d "$work_dir/ipa.XXXXXXXX")
+    touch "$stage/.metadata_never_index"
     mkdir "$stage/Payload"
     ditto --norsrc "$app" "$stage/Payload/WAO.app"
     file="WAO-iPhone-$version-unsigned.ipa"
@@ -58,5 +89,4 @@ if missing:
     mv "$stage/$file" "build/$file"
     (cd build && shasum -a 256 "$file" | tee "$file.sha256")
     ;;
-  *) echo '用法：bash scripts/build-iphone.sh test|package' >&2; exit 2 ;;
 esac

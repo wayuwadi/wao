@@ -59,6 +59,11 @@ test("macOS 正式版显示名为 WAO 且保留原 Bundle ID 与开发版隔离"
   assert.match(buildScript, /\(umask 022 && npm run tauri build/);
   assert.match(buildScript, /normalize_bundle_permissions/);
   assert.match(buildScript, /verify_bundle_display_name/);
+  assert.match(buildScript, /cleanup_bundled_macos_apps/);
+  assert.match(buildScript, /lsregister/);
+  const watchScript = readFileSync(new URL("./mac-main-watch.sh", import.meta.url), "utf8");
+  assert.match(watchScript, /\.metadata_never_index/);
+  assert.match(watchScript, /lsregister/);
 });
 
 test("JavaScript and Rust Tauri plugins keep matching major and minor versions", () => {

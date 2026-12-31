@@ -15,6 +15,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home() / "Library/Application Support/WAO-iPhone"
+LSREGISTER = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
 AGENT = "cn.wayuwa.wao.iphone-build"
 PLIST = Path.home() / "Library/LaunchAgents" / (AGENT + ".plist")
 DOMAIN = f"gui/{os.getuid()}"
@@ -24,6 +25,15 @@ os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + os.envi
 
 def output(*args, cwd=ROOT):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
+
+
+def unregister_apps(directory):
+    if not LSREGISTER.is_file() or not directory.is_dir():
+        return
+    for bundle in directory.rglob("*.app"):
+        if bundle.is_dir():
+            subprocess.run([str(LSREGISTER), "-u", str(bundle)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 def version(root, ref=MAIN):
@@ -149,46 +159,54 @@ def install(ref):
     if any(n not in [str(i + 1) for i in range(len(phones))] for n in selection):
         raise ValueError("设备编号无效，未安装。")
     with tempfile.TemporaryDirectory(dir=HOME) as tmp:
-        app = prepare(Path(tmp), ref)
-        push = os.environ.get("WAO_IPHONE_PUSH") == "1"
-        signing = ["CODE_SIGN_ENTITLEMENTS=Push.entitlements"] if push else []
-        for n in dict.fromkeys(selection):
-            phone = phones[int(n) - 1]
-            dest = phone["hardwareProperties"]["udid"]
-            derived = Path(tmp) / ("Build" + n)
-            subprocess.run(["xcodebuild", "-quiet", "-project", "WAO.xcodeproj", "-scheme", "WAO",
-                            "-configuration", "Debug", "-destination", "platform=iOS,id=" + dest,
-                            "-derivedDataPath", derived, "-allowProvisioningUpdates",
-                            "-allowProvisioningDeviceRegistration", "DEVELOPMENT_TEAM=" + team,
-                            "CODE_SIGN_STYLE=Automatic", *signing, "build"], cwd=app, check=True)
-            product = derived / "Build/Products/Debug-iphoneos/WAO.app"
-            info = plistlib.loads((product / "Info.plist").read_bytes())
-            if (info["CFBundleIdentifier"] != bundle() or
-                (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != version(ROOT, ref)):
-                raise ValueError("应用标识或版本核验失败，已取消安装。")
-            subprocess.run(["codesign", "--verify", "--strict", product], check=True)
-            profile = plistlib.loads(subprocess.check_output(
-                ["security", "cms", "-D", "-i", product / "embedded.mobileprovision"]))
-            if push:
-                rights = plistlib.loads(subprocess.check_output(
-                    ["codesign", "-d", "--entitlements", "-", "--xml", product], stderr=subprocess.DEVNULL))
-                if (rights.get("aps-environment") != "development" or
-                        profile["Entitlements"].get("aps-environment") != "development"):
-                    raise ValueError("未取得开发推送权限，已取消安装。")
-            expires = profile["ExpirationDate"]
-            if (team not in profile["TeamIdentifier"] or dest not in profile.get("ProvisionedDevices", [])
-                    or expires <= datetime.utcnow()):
-                raise ValueError("签名团队、设备或有效期不匹配，已取消安装。")
-            if ref != output("git", "rev-parse", MAIN):
-                raise ValueError("本机 main 已更新，请重新运行。")
-            subprocess.run(["xcrun", "devicectl", "device", "install", "app", "--device",
-                            phone["identifier"], product], check=True)
-            print("设备", n, "已安装 WAO 开发版", *version(ROOT, ref))
-            print("描述文件到期时间（UTC）", expires)
+        tmp_path = Path(tmp)
+        (tmp_path / ".metadata_never_index").touch(exist_ok=True)
+        try:
+            app = prepare(tmp_path, ref)
+            push = os.environ.get("WAO_IPHONE_PUSH") == "1"
+            signing = ["CODE_SIGN_ENTITLEMENTS=Push.entitlements"] if push else []
+            for n in dict.fromkeys(selection):
+                phone = phones[int(n) - 1]
+                dest = phone["hardwareProperties"]["udid"]
+                derived = tmp_path / ("Build" + n + ".noindex")
+                derived.mkdir(parents=True, exist_ok=True)
+                (derived / ".metadata_never_index").touch(exist_ok=True)
+                subprocess.run(["xcodebuild", "-quiet", "-project", "WAO.xcodeproj", "-scheme", "WAO",
+                                "-configuration", "Debug", "-destination", "platform=iOS,id=" + dest,
+                                "-derivedDataPath", derived, "-allowProvisioningUpdates",
+                                "-allowProvisioningDeviceRegistration", "DEVELOPMENT_TEAM=" + team,
+                                "CODE_SIGN_STYLE=Automatic", *signing, "build"], cwd=app, check=True)
+                product = derived / "Build/Products/Debug-iphoneos/WAO.app"
+                info = plistlib.loads((product / "Info.plist").read_bytes())
+                if (info["CFBundleIdentifier"] != bundle() or
+                    (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != version(ROOT, ref)):
+                    raise ValueError("应用标识或版本核验失败，已取消安装。")
+                subprocess.run(["codesign", "--verify", "--strict", product], check=True)
+                profile = plistlib.loads(subprocess.check_output(
+                    ["security", "cms", "-D", "-i", product / "embedded.mobileprovision"]))
+                if push:
+                    rights = plistlib.loads(subprocess.check_output(
+                        ["codesign", "-d", "--entitlements", "-", "--xml", product], stderr=subprocess.DEVNULL))
+                    if (rights.get("aps-environment") != "development" or
+                            profile["Entitlements"].get("aps-environment") != "development"):
+                        raise ValueError("未取得开发推送权限，已取消安装。")
+                expires = profile["ExpirationDate"]
+                if (team not in profile["TeamIdentifier"] or dest not in profile.get("ProvisionedDevices", [])
+                        or expires <= datetime.utcnow()):
+                    raise ValueError("签名团队、设备或有效期不匹配，已取消安装。")
+                if ref != output("git", "rev-parse", MAIN):
+                    raise ValueError("本机 main 已更新，请重新运行。")
+                subprocess.run(["xcrun", "devicectl", "device", "install", "app", "--device",
+                                phone["identifier"], product], check=True)
+                print("设备", n, "已安装 WAO 开发版", *version(ROOT, ref))
+                print("描述文件到期时间（UTC）", expires)
+        finally:
+            unregister_apps(tmp_path)
 
 
 def main():
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (HOME / ".metadata_never_index").touch(exist_ok=True)
     command = sys.argv[1] if len(sys.argv) > 1 else "install"
     if command == "watch":
         return watch(Path(sys.argv[2]))

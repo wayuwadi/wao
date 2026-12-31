@@ -110,7 +110,7 @@ bash scripts/build-iphone.sh test
 bash scripts/build-iphone.sh package
 ```
 
-模拟器默认选 iPhone 16 Pro。可通过 WAO_IOS_DESTINATION 传入其他可用模拟器目标。界面测试仅在 Debug 模拟器注入本机虚构数据，不会向真实成员发消息。设备产物和 SHA-256 校验文件在 build/ 中。构建不上传到任何发布渠道，不包含个人签名。
+模拟器默认选 iPhone 16 Pro。可通过 WAO_IOS_DESTINATION 传入其他可用模拟器目标。界面测试仅在 Debug 模拟器注入本机虚构数据，不会向真实成员发消息。设备产物和 SHA-256 校验文件在 build/ 中。构建不上传到任何发布渠道，不包含个人签名。手动运行 `xcodebuild` 时请将 `-derivedDataPath` 指定到 `/tmp` 下的临时目录，并在退出前对产物 `.app` 执行 `lsregister -u` 后清理。
 
 ## 两台 iPhone 免费开发测试
 

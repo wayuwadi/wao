@@ -21,6 +21,16 @@ from iphone_source import checkout
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home() / "Library/Application Support/WAO-iPhone/OTA"
 BUNDLE = "cn.wayuwa.wao.iphone"
+LSREGISTER = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+
+
+def unregister_apps(directory):
+    if not LSREGISTER.is_file() or not directory.is_dir():
+        return
+    for bundle in directory.rglob("*.app"):
+        if bundle.is_dir():
+            subprocess.run([str(LSREGISTER), "-u", str(bundle)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 def run(*args, **kwargs):
@@ -77,7 +87,10 @@ def sign_main(tmp, path, bundle):
     project.write_text(project.read_text().replace("PRODUCT_BUNDLE_IDENTIFIER: " + BUNDLE,
                                                    "PRODUCT_BUNDLE_IDENTIFIER: " + bundle))
     subprocess.run(["bash", "scripts/build-iphone.sh", "package"], cwd=ios, check=True)
-    app = ios / "DerivedData/Build/Products/Release-iphoneos/WAO.app"
+    ipas = sorted((ios / "build").glob("WAO-iPhone-*-unsigned.ipa"))
+    if len(ipas) != 1:
+        raise ValueError("未找到唯一的未签名 iPhone 安装包。")
+    app = unpack(ipas[0], tmp)
     shutil.copyfile(path, app / "embedded.mobileprovision")
     entitlements = signing_rights(profile, team, app_id)
     rights = tmp / "rights.plist"
@@ -221,18 +234,22 @@ def main():
         return
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)
-        app = sign_main(tmp, args.profile, args.bundle) if args.profile else unpack(args.ipa, tmp)
-        item, team, app_id = verify(app, tmp, args.bundle)
-        print("核验通过", item["version"], item["build"], "最早到期日期", datetime.fromtimestamp(item["expires"]).date())
-        if not args.base:
-            return
-        item["notes"] = args.notes
-        root, address = stage(HOME, args.base, item, team, app_id, app,
-                              ROOT / "wao-web/public/brand/wao-soft-loop-512-v4.png")
-        link = root.parent.parent / "address.txt"
-        link.write_text(address + "\n")
-        print("仅生成本地文件。发布目录", root.parent)
-        print("私有更新地址保存在同级的 address.txt，请勿公开。")
+        (tmp / ".metadata_never_index").touch(exist_ok=True)
+        try:
+            app = sign_main(tmp, args.profile, args.bundle) if args.profile else unpack(args.ipa, tmp)
+            item, team, app_id = verify(app, tmp, args.bundle)
+            print("核验通过", item["version"], item["build"], "最早到期日期", datetime.fromtimestamp(item["expires"]).date())
+            if not args.base:
+                return
+            item["notes"] = args.notes
+            root, address = stage(HOME, args.base, item, team, app_id, app,
+                                  ROOT / "wao-web/public/brand/wao-soft-loop-512-v4.png")
+            link = root.parent.parent / "address.txt"
+            link.write_text(address + "\n")
+            print("仅生成本地文件。发布目录", root.parent)
+            print("私有更新地址保存在同级的 address.txt，请勿公开。")
+        finally:
+            unregister_apps(tmp)
 
 
 if __name__ == "__main__":
