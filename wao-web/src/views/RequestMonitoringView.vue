@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { confirmDialog } from '@/composables/confirmAction'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   clearRequestMetricHistory,
   fetchRequestMetricOverview,
@@ -30,6 +30,8 @@ const recentPage = ref(1)
 type EndpointSort = 'failedCount' | 'averageDurationMs' | 'p95DurationMs'
 const endpointSort = ref<EndpointSort>('failedCount')
 const endpointSection = ref<HTMLElement | null>(null)
+const endpointQuery = ref('')
+const endpointSearchInput = ref<HTMLInputElement | null>(null)
 let loadVersion = 0
 const attention = computed(() => {
   const value = overview.value
@@ -55,12 +57,6 @@ const cards = computed(() => {
     { label: '失败请求', value: value?.failedRequests ?? 0, unit: '次', tone: 'danger' },
   ]
 })
-const endpointPageCount = computed(() =>
-  Math.max(1, Math.ceil((overview.value?.endpoints.length ?? 0) / TABLE_PAGE_SIZE)),
-)
-const recentPageCount = computed(() =>
-  Math.max(1, Math.ceil((overview.value?.recentRequests.length ?? 0) / TABLE_PAGE_SIZE)),
-)
 const sortedEndpoints = computed(() =>
   [...(overview.value?.endpoints ?? [])].sort((left, right) => {
     const selected = right[endpointSort.value] - left[endpointSort.value]
@@ -73,8 +69,22 @@ const sortedEndpoints = computed(() =>
     return byP95 !== 0 ? byP95 : left.path.localeCompare(right.path)
   }),
 )
+const normalizedEndpointQuery = computed(() => endpointQuery.value.trim().toLowerCase())
+const filteredEndpoints = computed(() => {
+  const query = normalizedEndpointQuery.value
+  if (!query) return sortedEndpoints.value
+  return sortedEndpoints.value.filter((item) =>
+    `${item.method} ${item.path}`.toLowerCase().includes(query),
+  )
+})
+const endpointPageCount = computed(() =>
+  Math.max(1, Math.ceil(filteredEndpoints.value.length / TABLE_PAGE_SIZE)),
+)
+const recentPageCount = computed(() =>
+  Math.max(1, Math.ceil((overview.value?.recentRequests.length ?? 0) / TABLE_PAGE_SIZE)),
+)
 const visibleEndpoints = computed(() =>
-  sortedEndpoints.value.slice(
+  filteredEndpoints.value.slice(
     (endpointPage.value - 1) * TABLE_PAGE_SIZE,
     endpointPage.value * TABLE_PAGE_SIZE,
   ),
@@ -85,6 +95,55 @@ const visibleRecentRequests = computed(() =>
     recentPage.value * TABLE_PAGE_SIZE,
   ),
 )
+
+watch(endpointQuery, () => {
+  endpointPage.value = 1
+})
+
+function clearEndpointQuery() {
+  endpointQuery.value = ''
+  endpointSearchInput.value?.focus()
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+}
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (historyOpen.value) return
+  if (
+    event.key === '/' &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !isEditableTarget(event.target)
+  ) {
+    if (!endpointSearchInput.value) return
+    event.preventDefault()
+    endpointSearchInput.value.focus()
+    endpointSearchInput.value.select()
+    return
+  }
+  if (event.key === 'Escape' && endpointQuery.value) {
+    event.preventDefault()
+    endpointQuery.value = ''
+  }
+}
+
+function onSearchKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    if (endpointQuery.value) {
+      endpointQuery.value = ''
+    } else {
+      endpointSearchInput.value?.blur()
+    }
+  }
+}
 
 async function load() {
   const version = ++loadVersion
@@ -156,30 +215,33 @@ function statusText(status: number | null) {
 }
 
 function formatTime(raw: string) {
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return raw
   return new Intl.DateTimeFormat('zh-CN', {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-  }).format(new Date(raw))
+    hour12: false,
+  }).format(date)
 }
 
-onMounted(load)
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown)
+  void load()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
+})
 </script>
 
 <template>
   <main class="monitor-page wao-page-frame">
     <header class="hero">
-      <div>
-        <span>NETWORK EXPERIENCE</span>
-        <h1>HTTP 请求监控</h1>
-        <p>浏览器端到端实测，包含当前网络、网关与服务端的完整等待时间。</p>
-      </div>
+      <h1>HTTP 请求监控</h1>
       <div class="actions">
-        <button class="secondary-button history-button" @click="historyOpen = true">
-          <i class="ri-history-line"></i>巡检历史
-        </button>
         <select v-model.number="hours" :disabled="clearing" aria-label="统计时间范围" @change="load">
           <option :value="1">最近 1 小时</option>
           <option :value="6">最近 6 小时</option>
@@ -187,19 +249,22 @@ onMounted(load)
           <option :value="72">最近 3 天</option>
           <option :value="168">最近 7 天</option>
         </select>
-        <button :disabled="loading || clearing" @click="load">
-          <i :class="loading ? 'ri-loader-4-line spin' : 'ri-refresh-line'"></i>
+        <button type="button" class="secondary-button history-button" @click="historyOpen = true">
+          <i class="ri-history-line"></i>巡检历史
+        </button>
+        <button type="button" class="primary-button" :disabled="loading || clearing" @click="load">
+          <i :class="loading ? 'ri-loader-4-line' : 'ri-refresh-line'"></i>
           {{ loading ? '刷新中' : '刷新' }}
         </button>
-        <button class="clear-button" :disabled="loading || clearing" @click="clearHistory">
-          <i :class="clearing ? 'ri-loader-4-line spin' : 'ri-delete-bin-line'"></i>
+        <button type="button" class="clear-button" :disabled="loading || clearing" @click="clearHistory">
+          <i :class="clearing ? 'ri-loader-4-line' : 'ri-delete-bin-line'"></i>
           {{ clearing ? '清空中' : '清空历史' }}
         </button>
       </div>
     </header>
 
     <section v-if="loading && !overview" class="state-card">
-      <i class="ri-loader-4-line spin"></i><span>正在汇总真实请求记录…</span>
+      <i class="ri-loader-4-line"></i><span>正在汇总真实请求记录…</span>
     </section>
     <section v-else-if="error && !overview" class="state-card error-state">
       <i class="ri-wifi-off-line"></i><strong>监控数据暂时不可用</strong><span>{{ error }}</span>
@@ -241,14 +306,42 @@ onMounted(load)
         <div class="request-tables">
           <section ref="endpointSection" class="table-card" tabindex="-1" aria-label="优先关注的接口">
             <header>
-              <div>
-                <span>ENDPOINTS</span>
-                <h2>优先关注的接口</h2>
-              </div>
+              <h2>优先关注的接口</h2>
               <small>按所选指标倒序 · 慢请求 ≥ 1000 ms</small>
             </header>
+            <div class="endpoint-filter-bar">
+              <label class="endpoint-search" aria-label="筛选接口路径或方法">
+                <i class="ri-search-line" aria-hidden="true"></i>
+                <input
+                  ref="endpointSearchInput"
+                  v-model="endpointQuery"
+                  type="search"
+                  class="endpoint-search-input"
+                  placeholder="筛选接口路径或方法（按 / 聚焦）"
+                  aria-label="筛选接口路径或方法"
+                  @keydown="onSearchKeydown"
+                />
+                <button
+                  v-if="endpointQuery"
+                  type="button"
+                  class="endpoint-search-clear"
+                  aria-label="清空接口筛选"
+                  @click="clearEndpointQuery"
+                >
+                  <i class="ri-close-line"></i>
+                </button>
+                <kbd v-else class="search-kbd" aria-hidden="true">/</kbd>
+              </label>
+              <span v-if="normalizedEndpointQuery" class="endpoint-match-count">
+                匹配 {{ filteredEndpoints.length }} / {{ overview.endpoints.length }} 项
+              </span>
+            </div>
             <p class="endpoint-scope">接口列表最多展示 50 项；排序仅针对当前列表，失败总数以统计卡片为准。</p>
-            <div class="table-scroll">
+            <div v-if="filteredEndpoints.length === 0 && normalizedEndpointQuery" class="filter-empty">
+              <span>未找到匹配「{{ endpointQuery.trim() }}」的接口</span>
+              <button type="button" class="filter-reset-btn" @click="clearEndpointQuery">清空筛选</button>
+            </div>
+            <div v-else class="table-scroll">
               <table>
                 <thead>
                   <tr>
@@ -305,21 +398,18 @@ onMounted(load)
               </table>
             </div>
             <WaoPagination
-              v-if="overview.endpoints.length > TABLE_PAGE_SIZE"
+              v-if="filteredEndpoints.length > TABLE_PAGE_SIZE"
               v-model:page="endpointPage"
               class="pagination"
               :page-count="endpointPageCount"
-              :total="overview.endpoints.length"
+              :total="filteredEndpoints.length"
               aria-label="监控接口分页"
             />
           </section>
 
           <section class="table-card">
             <header>
-              <div>
-                <span>RECENT REQUESTS</span>
-                <h2>最近请求明细</h2>
-              </div>
+              <h2>最近请求明细</h2>
               <small>仅保存去除查询参数后的路径</small>
             </header>
             <div class="table-scroll">
@@ -369,7 +459,110 @@ onMounted(load)
 
 <style scoped>
 .attention-summary{margin-top:18px;padding:18px;border:1px solid var(--wao-line);border-radius:12px;background:var(--wao-bg-card);line-height:1.7;overflow-wrap:anywhere}.attention-summary h2{font-size:var(--wao-font-section);margin:8px 0}.attention-summary p{margin:8px 0;font-size:var(--wao-font-help)}.sample-context,.attention-summary details{color:var(--wao-text-3);font-size:var(--wao-font-help)}.summary-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.summary-actions button{padding:8px 12px;border:1px solid var(--wao-line-control);border-radius:8px;background:var(--wao-bg-sub);color:var(--wao-primary-text);cursor:pointer}.attention-summary summary{cursor:pointer}.table-card:focus-visible{outline:2px solid var(--wao-primary-text);outline-offset:3px}
-.endpoint-scope{padding:0 16px;color:var(--wao-text-3);font-size:var(--wao-font-help);line-height:1.6}
+.endpoint-scope{margin:8px 0 0;color:var(--wao-text-3);font-size:var(--wao-font-help);line-height:1.6}
+.endpoint-filter-bar {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.endpoint-search {
+  position: relative;
+  flex: 1 1 240px;
+  max-width: 360px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+}
+.endpoint-search:focus-within {
+  border-color: var(--wao-primary);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+}
+.endpoint-search > i {
+  font-size: var(--wao-font-body);
+  flex: none;
+}
+.endpoint-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  padding: 5px 0;
+}
+.endpoint-search-input::placeholder {
+  color: var(--wao-text-weak);
+}
+.endpoint-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+.endpoint-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+  padding: 0;
+}
+.endpoint-search-clear:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.search-kbd {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-3);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+.endpoint-match-count {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.filter-empty {
+  margin-top: 12px;
+  padding: 24px 12px;
+  border: 1px dashed var(--wao-line);
+  border-radius: var(--wao-radius-nav);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+}
+.filter-reset-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control-inner);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.filter-reset-btn:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
 .monitor-page {
   max-width: none;
   margin: 0 auto;
@@ -378,25 +571,16 @@ onMounted(load)
 }
 .hero {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 18px;
-}
-.hero span,
-.table-card header span {
-  color: var(--wao-success-strong);
-  font-size: var(--wao-font-body);
-  font-weight: 800;
-  letter-spacing: 1.4px;
+  gap: 16px;
 }
 .hero h1 {
-  margin: 5px 0 3px;
-  font-size: 27px;
-}
-.hero p {
   margin: 0;
-  color: var(--wao-text-weak);
-  font-size: var(--wao-font-caption);
+  font-size: var(--wao-font-title);
+  line-height: 1.25;
+  font-weight: 700;
+  color: var(--wao-text);
 }
 .actions {
   display: flex;
@@ -407,33 +591,48 @@ onMounted(load)
 .actions select,
 .actions button,
 .state-card button {
-  min-height: 36px;
-  border: 1px solid var(--wao-line);
-  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
   padding: 0 11px;
+  font-size: var(--wao-font-help);
   cursor: pointer;
 }
-.actions button {
-  background: var(--wao-success);
-  color: white;
-  border-color: var(--wao-success);
+.actions .primary-button,
+.state-card button {
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  border-color: var(--wao-primary);
+  font-weight: 600;
 }
-.actions .inspection-button {
-  background: var(--wao-bg-card);
-  color: var(--wao-danger-strong);
-  border-color: #dfaaa4;
+.actions .primary-button:hover:not(:disabled),
+.state-card button:hover:not(:disabled) {
+  background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
 }
 .actions .secondary-button {
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
   border-color: var(--wao-line-control);
 }
+.actions .secondary-button:hover:not(:disabled),
+.actions select:hover:not(:disabled) {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
 .actions .clear-button {
-  border-color: #d9b7b3;
+  border-color: var(--wao-danger-line);
   background: var(--wao-bg-card);
   color: var(--wao-danger-strong);
+}
+.actions .clear-button:hover:not(:disabled) {
+  background: var(--wao-danger-bg);
 }
 .actions button:disabled {
   opacity: 0.55;
@@ -468,7 +667,7 @@ onMounted(load)
 }
 .metric-grid .warning strong,
 .warning {
-  color: #b36b12;
+  color: var(--wao-warning-strong);
 }
 .metric-grid .danger strong,
 .danger {
@@ -492,12 +691,12 @@ onMounted(load)
 .table-card header {
   display: flex;
   justify-content: space-between;
-  align-items: flex-end;
+  align-items: center;
   gap: 12px;
 }
 .table-card h2 {
-  margin: 3px 0 0;
-  font-size: var(--wao-font-body);
+  margin: 0;
+  font-size: var(--wao-font-section);
 }
 .table-card header small {
   color: var(--wao-text-3);
@@ -545,8 +744,8 @@ th {
   opacity: 0.35;
 }
 .sort-button.active {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .sort-button.active i {
   opacity: 1;
@@ -610,14 +809,6 @@ td code {
   background: transparent;
   color: inherit;
   cursor: pointer;
-}
-.spin {
-  animation: spin 1s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 @container app-main (max-width: 900px) {
   .metric-grid {
