@@ -870,7 +870,7 @@ class FlywayMigrationsTest {
 
         assertThat(sql)
                 .contains("CREATE TABLE task_external_outbound_config")
-                .contains("webhook_url_ciphertext")
+                .contains("webhook_url_ciphertext  VARBINARY(4096) NOT NULL")
                 .contains("webhook_url_nonce")
                 .contains("bearer_token_ciphertext")
                 .contains("bearer_token_nonce")
@@ -882,6 +882,7 @@ class FlywayMigrationsTest {
                 .contains("last_outbound_status")
                 .contains("last_outbound_http_status")
                 .contains("last_outbound_error")
+                .contains("last_source_status")
                 .doesNotContain("ALTER TABLE task ", "UPDATE task", "DELETE FROM", "DROP TABLE", "TRUNCATE");
     }
 }

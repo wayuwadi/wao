@@ -7,7 +7,7 @@ CREATE TABLE task_external_outbound_config (
     source_type             VARCHAR(32)     NOT NULL DEFAULT 'feishu_bitable',
     source_table_id         VARCHAR(128) /*!50000 COLLATE utf8mb4_bin */ NOT NULL DEFAULT '',
     enabled                 TINYINT(1)      NOT NULL DEFAULT 0,
-    webhook_url_ciphertext  VARBINARY(2048) NOT NULL,
+    webhook_url_ciphertext  VARBINARY(4096) NOT NULL,
     webhook_url_nonce       VARBINARY(32)   NOT NULL,
     bearer_token_ciphertext VARBINARY(2048) NULL,
     bearer_token_nonce      VARBINARY(32)   NULL,
@@ -32,3 +32,5 @@ ALTER TABLE task_external_sync
     ADD COLUMN last_outbound_http_status INT NULL;
 ALTER TABLE task_external_sync
     ADD COLUMN last_outbound_error VARCHAR(512) NULL;
+ALTER TABLE task_external_sync
+    ADD COLUMN last_source_status VARCHAR(64) NULL;

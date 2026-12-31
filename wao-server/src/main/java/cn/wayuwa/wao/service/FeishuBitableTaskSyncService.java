@@ -301,7 +301,15 @@ public class FeishuBitableTaskSyncService {
         String mergedDescription = formatter.merge(baseBody, metadata(parsed, effectiveTicketNo, effectiveRecordId));
 
         String effectiveTitle = parsed.title();
-        String effectiveStatus = parsed.status() != null ? parsed.status() : lockedTask.getStatus();
+        // 当 WAO 当前处于非双射特有状态（如收集中 / AI 进行中 / 已放弃）且入站状态与上次飞书源状态一致时，
+        // 说明飞书用户未改状态列（仅整行回声或改动了其他字段），保留 WAO 特有状态不被覆写。
+        boolean preserveWaoSpecialStatus = parsed.status() != null
+                && !isBijectiveWaoStatus(lockedTask.getStatus())
+                && existing.getLastSourceStatus() != null
+                && parsed.status().equals(existing.getLastSourceStatus());
+        String effectiveStatus = preserveWaoSpecialStatus
+                ? lockedTask.getStatus()
+                : (parsed.status() != null ? parsed.status() : lockedTask.getStatus());
         String effectivePriority = parsed.priority() != null ? parsed.priority() : lockedTask.getPr();
         String effectiveDue = parsed.dueProvided() ? normalizeDue(parsed.due()) : normalizeDue(lockedTask.getDueDate());
 
@@ -338,7 +346,7 @@ public class FeishuBitableTaskSyncService {
 
         PatchTaskRequest patch = new PatchTaskRequest(
                 parsed.title(),
-                parsed.status(),
+                preserveWaoSpecialStatus ? null : parsed.status(),
                 parsed.priority(),
                 null,
                 mergedDescription,
@@ -390,6 +398,7 @@ public class FeishuBitableTaskSyncService {
         mapping.setTicketNo(parsed.ticketNo());
         mapping.setLastSourceUpdatedAt(parsed.updatedAtMs());
         mapping.setLastPayloadHash(payloadHash);
+        mapping.setLastSourceStatus(parsed.status());
         mapping.setCreatedAt(now);
         mapping.setUpdatedAt(now);
         syncMapper.insert(mapping);
@@ -415,6 +424,10 @@ public class FeishuBitableTaskSyncService {
         }
         if (!Objects.equals(payloadHash, existing.getLastPayloadHash())) {
             existing.setLastPayloadHash(payloadHash);
+            changed = true;
+        }
+        if (parsed.status() != null && !Objects.equals(parsed.status(), existing.getLastSourceStatus())) {
+            existing.setLastSourceStatus(parsed.status());
             changed = true;
         }
         if (changed) {

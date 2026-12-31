@@ -27,8 +27,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,6 +84,10 @@ class TaskExternalOutboundSyncIntegrationTest {
     private String mockWebhookUrl;
     private final List<CapturedRequest> captured = new CopyOnWriteArrayList<>();
     private final AtomicInteger mockResponseStatus = new AtomicInteger(200);
+    private final AtomicInteger inFlight = new AtomicInteger();
+    private final AtomicInteger maxConcurrentInFlight = new AtomicInteger();
+    private final AtomicReference<CountDownLatch> firstRequestStarted = new AtomicReference<>();
+    private final AtomicReference<CountDownLatch> releaseFirstRequest = new AtomicReference<>();
 
     private String inboundSecret;
     private MockHttpSession adminSession;
@@ -91,20 +99,43 @@ class TaskExternalOutboundSyncIntegrationTest {
     void setUp() throws Exception {
         captured.clear();
         mockResponseStatus.set(200);
+        inFlight.set(0);
+        maxConcurrentInFlight.set(0);
+        firstRequestStarted.set(null);
+        releaseFirstRequest.set(null);
 
         mockWebhookServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         mockWebhookServer.createContext("/feishu-flow-hook", ex -> {
-            byte[] raw = ex.getRequestBody().readAllBytes();
-            String auth = ex.getRequestHeaders().getFirst("Authorization");
-            JsonNode parsed = json.readTree(raw);
-            captured.add(new CapturedRequest(auth, parsed));
-            int code = mockResponseStatus.get();
-            byte[] resp = ("{\"ok\":" + (code >= 200 && code < 300) + "}").getBytes(StandardCharsets.UTF_8);
-            ex.sendResponseHeaders(code, resp.length);
-            try (OutputStream out = ex.getResponseBody()) {
-                out.write(resp);
+            int currentInFlight = inFlight.incrementAndGet();
+            maxConcurrentInFlight.accumulateAndGet(currentInFlight, Math::max);
+            try {
+                byte[] raw = ex.getRequestBody().readAllBytes();
+                String auth = ex.getRequestHeaders().getFirst("Authorization");
+                JsonNode parsed = json.readTree(raw);
+                CountDownLatch started = firstRequestStarted.getAndSet(null);
+                CountDownLatch gate = releaseFirstRequest.getAndSet(null);
+                if (started != null) {
+                    started.countDown();
+                }
+                if (gate != null) {
+                    try {
+                        gate.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                captured.add(new CapturedRequest(auth, parsed));
+                int code = mockResponseStatus.get();
+                byte[] resp = ("{\"ok\":" + (code >= 200 && code < 300) + "}").getBytes(StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(code, resp.length);
+                try (OutputStream out = ex.getResponseBody()) {
+                    out.write(resp);
+                }
+            } finally {
+                inFlight.decrementAndGet();
             }
         });
+        mockWebhookServer.setExecutor(Executors.newCachedThreadPool());
         mockWebhookServer.start();
         mockWebhookUrl = "http://127.0.0.1:" + mockWebhookServer.getAddress().getPort() + "/feishu-flow-hook";
 
@@ -496,16 +527,36 @@ class TaskExternalOutboundSyncIntegrationTest {
         assertThat(coalesced.body().path("priority").asText()).isEqualTo("P0");
         assertThat(coalesced.body().path("due").asText()).isEqualTo("2026-12-30");
 
-        // 5. 外部 Webhook 返回 500 时重试并持久化 FAILED 留痕，且不泄露 URL 或密钥
+        // 5. 外部 Webhook 返回 500 时重试并持久化 FAILED 留痕、回滚指纹，且不破坏后续入站富文本保护
+        Map<String, Object> confirmedBeforeFail = jdbc.queryForMap(
+                "SELECT last_outbound_hash, last_outbound_plain_desc_hash FROM task_external_sync WHERE task_id = ?",
+                taskId);
+        String prevHash = (String) confirmedBeforeFail.get("last_outbound_hash");
+        String prevPlainHash = (String) confirmedBeforeFail.get("last_outbound_plain_desc_hash");
+        assertThat(prevHash).hasSize(64);
+        assertThat(prevPlainHash).hasSize(64);
+
+        // 先设置一次成功的富文本版本 A 并记录确认指纹，随后在 500 失败下改为富文本版本 B
+        String richA = "## 初始排查\n\n- **步骤 A**：检查端口\n- ![旧图](/api/images/img_a/raw)";
+        taskService.patch(taskId, new PatchTaskRequest("版本A", "进行中", "P1", null, richA, null, "2026-12-30"), "wd");
+        CapturedRequest pushA = awaitCapture(2);
+        String plainA = pushA.body().path("description").asText();
+        Map<String, Object> confirmedA = jdbc.queryForMap(
+                "SELECT last_outbound_hash, last_outbound_plain_desc_hash FROM task_external_sync WHERE task_id = ?",
+                taskId);
+        String hashA = (String) confirmedA.get("last_outbound_hash");
+        String plainHashA = (String) confirmedA.get("last_outbound_plain_desc_hash");
+
         mockResponseStatus.set(500);
-        taskService.patch(taskId, new PatchTaskRequest("触发500重试留痕", null, null, null, null, null, null), "wd");
-        // maxRetries=2 -> 共收到 3 次额外请求（累计 1 + 3 = 4 次）
-        awaitCapture(4);
+        String richB = "## 深度排查\n\n- **步骤 B**：定位光模块\n- ![新图](/api/images/img_b/raw)\n\n| 项 | 值 |\n| --- | --- |\n| rx | -28dBm |";
+        taskService.patch(taskId, new PatchTaskRequest("触发500重试留痕", null, null, null, richB, null, null), "wd");
+        // maxRetries=2 -> 共收到 3 次额外请求（累计 2 + 3 = 5 次）
+        awaitCapture(5);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         Map<String, Object> failedRow = null;
         while (System.nanoTime() < deadline) {
             failedRow = jdbc.queryForMap(
-                    "SELECT last_outbound_status, last_outbound_http_status, last_outbound_error FROM task_external_sync WHERE task_id = ?",
+                    "SELECT last_outbound_status, last_outbound_http_status, last_outbound_error, last_outbound_hash, last_outbound_plain_desc_hash FROM task_external_sync WHERE task_id = ?",
                     taskId);
             if ("FAILED".equals(failedRow.get("last_outbound_status"))) {
                 break;
@@ -519,6 +570,150 @@ class TaskExternalOutboundSyncIntegrationTest {
                 .contains("500")
                 .doesNotContain("feishu-flow-hook")
                 .doesNotContain("flow-token-debounce");
+        // P1-1 核心断言：出站失败后两列指纹恢复为失败前已确认值 A
+        assertThat(failedRow.get("last_outbound_hash")).isEqualTo(hashA);
+        assertThat(failedRow.get("last_outbound_plain_desc_hash")).isEqualTo(plainHashA);
+
+        // 随后飞书仅修改优先级为 P3 并携带旧纯文本 A 推入站 -> 因 last_outbound_plain_desc_hash 已正确回滚为 plainHashA，
+        // 命中 plainMatchesLastOutbound，WAO 的最新富文本 Markdown B 完好无损不被旧纯文本 A 覆盖！
+        JsonNode inboundAfterFail = postInbound(json.createObjectNode()
+                .put("source_table_id", TABLE_ID)
+                .put("record_id", "rec_coalesce_1")
+                .put("ticket_no", "Amer2026400001")
+                .put("title", "触发500重试留痕")
+                .put("description", plainA)
+                .put("status", "处理中")
+                .put("priority", "P3")
+                .put("due", "2026-12-30")
+                .put("updated_at", 1767600000000L)
+                .toString());
+        assertThat(inboundAfterFail.path("action").asText()).isEqualTo("updated");
+        Map<String, Object> afterInboundRow = jdbc.queryForMap("SELECT pr, description FROM task WHERE id = ?", taskId);
+        assertThat(afterInboundRow.get("pr")).isEqualTo("P3");
+        assertThat((String) afterInboundRow.get("description"))
+                .contains("## 深度排查")
+                .contains("![新图](/api/images/img_b/raw)")
+                .contains("| 项 | 值 |");
+    }
+
+    @Test
+    void singleTaskSerializationTableMatchingDefaultFallbackAndSpecialStatusEchoProtection() throws Exception {
+        configureOutbound("flow-token-review-fixes");
+
+        // 1. P1-3: source_table_id 不匹配时跳过发包；mapping 为 "default" 时正确回退为 config.sourceTableId
+        JsonNode otherTableCreated = postInbound("""
+                {
+                  "source_table_id": "tblOtherUnrelated999",
+                  "record_id": "rec_other_tbl_1",
+                  "ticket_no": "Amer2026700001",
+                  "title": "其他表任务",
+                  "status": "待处理"
+                }
+                """);
+        String otherTableTaskId = otherTableCreated.path("taskId").asText();
+        taskService.patch(otherTableTaskId, new PatchTaskRequest("修改其他表任务", "进行中", null, null, null, null, null), "wd");
+        Thread.sleep(220);
+        assertThat(captured).isEmpty();
+
+        // 入站省略 source_table_id -> 映射行落为 "default"，出站必须回退输出 config 的 TABLE_ID
+        JsonNode defaultTableCreated = postInbound("""
+                {
+                  "record_id": "rec_default_tbl_1",
+                  "ticket_no": "Amer2026700002",
+                  "title": "缺省表任务",
+                  "status": "待处理"
+                }
+                """);
+        String defaultTableTaskId = defaultTableCreated.path("taskId").asText();
+        taskService.patch(defaultTableTaskId, new PatchTaskRequest("缺省表任务-更新", "进行中", null, null, null, null, null), "wd");
+        CapturedRequest defaultPush = awaitCapture(1);
+        assertThat(defaultPush.body().path("source_table_id").asText()).isEqualTo(TABLE_ID);
+
+        // 2. P2-5: WAO 特有状态（AI 进行中 / 收集中）在飞书整行回声（同 last_source_status）下绝不被覆写
+        // 上一步成功出站「进行中」后 last_source_status 已刷新为 "进行中"；现由 AI Run 迁入「AI 进行中」
+        AiRunService targetAiRun = org.springframework.test.util.AopTestUtils.getTargetObject(aiRunService);
+        Method setTaskStatus = AiRunService.class.getDeclaredMethod("setTaskStatus", String.class, String.class);
+        setTaskStatus.setAccessible(true);
+        setTaskStatus.invoke(targetAiRun, defaultTableTaskId, "AI 进行中");
+        CapturedRequest aiPush = awaitCapture(2);
+        assertThat(aiPush.body().path("status").asText()).isEmpty();
+        assertThat(aiPush.body().path("has_feishu_status").asBoolean()).isFalse();
+
+        // 飞书整行回声带着未变的 status="处理中"（映射到 "进行中" == last_source_status）打回 WAO -> 保留 AI 进行中且 skipped(no_change)
+        JsonNode specialStatusEcho = postInbound("""
+                {
+                  "record_id": "rec_default_tbl_1",
+                  "ticket_no": "Amer2026700002",
+                  "title": "缺省表任务-更新",
+                  "status": "处理中",
+                  "priority": "P2",
+                  "updated_at": 1767700000000
+                }
+                """);
+        assertThat(specialStatusEcho.path("action").asText()).isEqualTo("skipped");
+        assertThat(specialStatusEcho.path("reason").asText()).isEqualTo("no_change");
+        assertThat(jdbc.queryForObject("SELECT status FROM task WHERE id = ?", String.class, defaultTableTaskId))
+                .isEqualTo("AI 进行中");
+
+        // 但若飞书用户真实修改状态为「已完成」（与 last_source_status 不同），则正常同步到 WAO
+        JsonNode genuineStatusChange = postInbound("""
+                {
+                  "record_id": "rec_default_tbl_1",
+                  "ticket_no": "Amer2026700002",
+                  "title": "缺省表任务-更新",
+                  "status": "已完成",
+                  "priority": "P2",
+                  "updated_at": 1767700500000
+                }
+                """);
+        assertThat(genuineStatusChange.path("action").asText()).isEqualTo("updated");
+        assertThat(jdbc.queryForObject("SELECT status FROM task WHERE id = ?", String.class, defaultTableTaskId))
+                .isEqualTo("已完成");
+
+        // 3. P1-2: 同一 taskId 在第一个 HTTP 请求阻塞期间并发多次修改 -> 最大并发在途数恒为 1 且最终补发最新快照
+        captured.clear();
+        inFlight.set(0);
+        maxConcurrentInFlight.set(0);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch gate = new CountDownLatch(1);
+        firstRequestStarted.set(started);
+        releaseFirstRequest.set(gate);
+
+        taskService.patch(defaultTableTaskId, new PatchTaskRequest("在途第1版", "进行中", "P1", null, null, null, null), "wd");
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        ExecutorService writers = Executors.newFixedThreadPool(4);
+        try {
+            CountDownLatch writersDone = new CountDownLatch(4);
+            for (int i = 1; i <= 4; i++) {
+                final int idx = i;
+                writers.submit(() -> {
+                    try {
+                        taskService.patch(defaultTableTaskId,
+                                new PatchTaskRequest("并发改-" + idx, null, null, null, null, null, null), "wd");
+                    } finally {
+                        writersDone.countDown();
+                    }
+                });
+            }
+            assertThat(writersDone.await(5, TimeUnit.SECONDS)).isTrue();
+            // 最后一次确定性写入作为期望最终态
+            taskService.patch(defaultTableTaskId, new PatchTaskRequest("并发在途最终态", "待验证", "P0", null, null, null, null), "wd");
+        } finally {
+            writers.shutdownNow();
+        }
+
+        // 阻塞期间绝不允许第二个请求并发进入
+        assertThat(maxConcurrentInFlight.get()).isEqualTo(1);
+        gate.countDown();
+
+        // 等待首次请求完成及脏标记触发的补发请求到达
+        CapturedRequest followUp = awaitCapture(2);
+        Thread.sleep(220);
+        assertThat(maxConcurrentInFlight.get()).isEqualTo(1);
+        assertThat(followUp.body().path("title").asText()).isEqualTo("并发在途最终态");
+        assertThat(followUp.body().path("status").asText()).isEqualTo("待确认");
+        assertThat(followUp.body().path("priority").asText()).isEqualTo("P0");
     }
 
     private void configureOutbound(String bearerToken) throws Exception {

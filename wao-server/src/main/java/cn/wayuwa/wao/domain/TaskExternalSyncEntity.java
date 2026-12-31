@@ -24,6 +24,7 @@ public class TaskExternalSyncEntity {
     private String lastOutboundStatus;
     private Integer lastOutboundHttpStatus;
     private String lastOutboundError;
+    private String lastSourceStatus;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -57,6 +58,8 @@ public class TaskExternalSyncEntity {
     public void setLastOutboundHttpStatus(Integer lastOutboundHttpStatus) { this.lastOutboundHttpStatus = lastOutboundHttpStatus; }
     public String getLastOutboundError() { return lastOutboundError; }
     public void setLastOutboundError(String lastOutboundError) { this.lastOutboundError = lastOutboundError; }
+    public String getLastSourceStatus() { return lastSourceStatus; }
+    public void setLastSourceStatus(String lastSourceStatus) { this.lastSourceStatus = lastSourceStatus; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }

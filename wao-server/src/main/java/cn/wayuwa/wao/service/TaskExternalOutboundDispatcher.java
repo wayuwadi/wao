@@ -14,7 +14,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.annotation.PreDestroy;
 import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
@@ -29,7 +28,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -44,11 +45,10 @@ import org.springframework.util.StringUtils;
  * <ul>
  *   <li>仅通过 {@code @TransactionalEventListener(AFTER_COMMIT, fallbackExecution = true)} 接收已提交事务事件，
  *       绝不在业务事务内或请求线程中发起网络请求；</li>
- *   <li>按 {@code taskId} 短去抖（默认 500ms，可配 0ms）+ 单任务串行化，投递前重新读取库内最新已提交快照，
- *       消除高频保存并发乱序覆盖；</li>
- *   <li>仅对已绑定外部 {@code record_id} 的映射记录投递（Phase 1 边界，不反向新建飞书行）；</li>
- *   <li>发包前先持久化 {@code last_outbound_hash} 与 {@code last_outbound_plain_desc_hash}，
- *       发包后持久化 {@code last_outbound_at / status / http_status / error}。</li>
+ *   <li>全部槽位状态迁移统一收口到 {@code slots.compute / computeIfPresent} 原子操作，
+ *       按 {@code taskId} 短去抖（默认 500ms，可配 0ms）+ 严格单任务串行化，投递前重新读取库内最新已提交快照；</li>
+ *   <li>仅对已绑定外部 {@code record_id} 且来源表匹配的映射记录投递（Phase 1 边界，不反向新建飞书行）；</li>
+ *   <li>发包前先持久化在途指纹并在发包失败时原子回滚为失败前原值，杜绝未送达改动毒化后续入站与富文本保护。</li>
  * </ul>
  */
 @Service
@@ -110,7 +110,15 @@ public class TaskExternalOutboundDispatcher {
     @PreDestroy
     public void shutdown() {
         debounceScheduler.shutdownNow();
-        workerPool.shutdownNow();
+        workerPool.shutdown();
+        try {
+            if (!workerPool.awaitTermination(5, TimeUnit.SECONDS)) {
+                workerPool.shutdownNow();
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            workerPool.shutdownNow();
+        }
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
@@ -132,35 +140,30 @@ public class TaskExternalOutboundDispatcher {
                 ? TaskExternalSyncChangedEvent.EVENT_COMMENT_UPDATED
                 : TaskExternalSyncChangedEvent.EVENT_TASK_UPDATED;
 
-        TaskSlot slot = slots.computeIfAbsent(taskId, ignored -> new TaskSlot());
-        boolean scheduleNow = false;
-        synchronized (slot) {
+        AtomicBoolean scheduleNow = new AtomicBoolean(false);
+        TaskSlot activeSlot = slots.compute(taskId, (ignored, existing) -> {
+            TaskSlot slot = existing != null ? existing : new TaskSlot();
             slot.mergeEventType(normalizedType);
             if (slot.running) {
                 slot.dirty = true;
             } else if (!slot.scheduled) {
                 slot.scheduled = true;
-                scheduleNow = true;
+                scheduleNow.set(true);
             }
-        }
-        if (scheduleNow) {
-            scheduleSlot(taskId, slot);
+            return slot;
+        });
+        if (scheduleNow.get() && activeSlot != null) {
+            scheduleSlot(taskId, activeSlot);
         }
     }
 
-    private void scheduleSlot(String taskId, TaskSlot slot) {
+    private void scheduleSlot(String taskId, TaskSlot expectedSlot) {
         long delayMs = properties.debounceMs();
         Runnable submit = () -> {
             try {
-                workerPool.execute(() -> runSlot(taskId, slot));
+                workerPool.execute(() -> runSlot(taskId, expectedSlot));
             } catch (RejectedExecutionException ex) {
-                synchronized (slot) {
-                    slot.scheduled = false;
-                    slot.dirty = false;
-                    if (!slot.running) {
-                        slots.remove(taskId, slot);
-                    }
-                }
+                clearScheduledOnReject(taskId, expectedSlot);
                 log.warn("外部任务同步出站线程池队列已满，跳过任务：taskId={}", taskId);
             }
         };
@@ -170,41 +173,59 @@ public class TaskExternalOutboundDispatcher {
             try {
                 debounceScheduler.schedule(submit, delayMs, TimeUnit.MILLISECONDS);
             } catch (RejectedExecutionException ex) {
-                synchronized (slot) {
-                    slot.scheduled = false;
-                    slot.dirty = false;
-                    slots.remove(taskId, slot);
-                }
+                clearScheduledOnReject(taskId, expectedSlot);
             }
         }
     }
 
-    private void runSlot(String taskId, TaskSlot slot) {
-        String eventType;
-        synchronized (slot) {
+    private void clearScheduledOnReject(String taskId, TaskSlot expectedSlot) {
+        slots.computeIfPresent(taskId, (ignored, slot) -> {
+            if (slot != expectedSlot) {
+                return slot;
+            }
+            slot.scheduled = false;
+            slot.dirty = false;
+            return slot.running ? slot : null;
+        });
+    }
+
+    private void runSlot(String taskId, TaskSlot expectedSlot) {
+        AtomicReference<String> eventTypeRef = new AtomicReference<>();
+        slots.computeIfPresent(taskId, (ignored, slot) -> {
+            if (slot != expectedSlot || slot.running) {
+                return slot;
+            }
             slot.scheduled = false;
             slot.running = true;
             slot.dirty = false;
-            eventType = slot.consumeEventType();
+            eventTypeRef.set(slot.consumeEventType());
+            return slot;
+        });
+        String eventType = eventTypeRef.get();
+        if (eventType == null) {
+            return;
         }
         try {
             dispatchLatestSnapshot(taskId, eventType);
         } catch (RuntimeException ex) {
             log.warn("外部任务同步出站投递异常：taskId={} type={}", taskId, ex.getClass().getSimpleName());
         } finally {
-            boolean reschedule = false;
-            synchronized (slot) {
+            AtomicBoolean reschedule = new AtomicBoolean(false);
+            slots.computeIfPresent(taskId, (ignored, slot) -> {
+                if (slot != expectedSlot) {
+                    return slot;
+                }
                 slot.running = false;
                 if (slot.dirty) {
                     slot.dirty = false;
                     slot.scheduled = true;
-                    reschedule = true;
-                } else if (!slot.scheduled) {
-                    slots.remove(taskId, slot);
+                    reschedule.set(true);
+                    return slot;
                 }
-            }
-            if (reschedule) {
-                scheduleSlot(taskId, slot);
+                return slot.scheduled ? slot : null;
+            });
+            if (reschedule.get()) {
+                scheduleSlot(taskId, expectedSlot);
             }
         }
     }
@@ -247,8 +268,18 @@ public class TaskExternalOutboundDispatcher {
                 continue;
             }
 
-            String effectiveTableId = StringUtils.hasText(mapping.getSourceTableId())
-                    ? mapping.getSourceTableId() : target.sourceTableId();
+            // 校验来源表 ID：当配置与映射均为具体非 "default" 表 ID 且不相等时跳过，防止跨表误推。
+            String targetTableId = target.sourceTableId() == null ? "" : target.sourceTableId().trim();
+            String mappingTableId = mapping.getSourceTableId() == null ? "" : mapping.getSourceTableId().trim();
+            boolean mappingTableExplicit = !mappingTableId.isEmpty()
+                    && !FeishuBitablePayloadParser.DEFAULT_SOURCE_TABLE_ID.equals(mappingTableId);
+            if (!targetTableId.isEmpty() && mappingTableExplicit && !targetTableId.equals(mappingTableId)) {
+                log.info("外部任务同步出站跳过（来源表不匹配）：projectId={} taskId={} mappingTableId={} configTableId={}",
+                        task.getProjectId(), task.getId(), mappingTableId, targetTableId);
+                continue;
+            }
+            String effectiveTableId = mappingTableExplicit ? mappingTableId : targetTableId;
+
             ObjectNode payload = buildPayload(
                     eventType, task, mapping, effectiveTableId,
                     plainDesc, feishuStatus, hasFeishuStatus, priority, due, completedAt,
@@ -262,7 +293,9 @@ public class TaskExternalOutboundDispatcher {
                 continue;
             }
 
-            // 在发包前先写入出站业务与正文指纹，防止极短回调回声竞态。
+            // 在发包前先记录原指纹并写入本次在途指纹，消除极短回调窗口竞态；失败时原子恢复为失败前原值。
+            String prevOutboundHash = mapping.getLastOutboundHash();
+            String prevPlainDescHash = mapping.getLastOutboundPlainDescHash();
             LocalDateTime preSendNow = LocalDateTime.now(SHANGHAI);
             syncMapper.updateOutboundFingerprints(mapping.getId(), businessHash, plainDescHash, preSendNow);
 
@@ -274,20 +307,31 @@ public class TaskExternalOutboundDispatcher {
                     target.maxRetries());
 
             LocalDateTime finishedAt = LocalDateTime.now(SHANGHAI);
-            syncMapper.updateOutboundOutcome(
-                    mapping.getId(),
-                    finishedAt,
-                    result.success() ? "SUCCESS" : "FAILED",
-                    result.httpStatus(),
-                    result.errorSummary(),
-                    finishedAt);
-
             if (result.success()) {
+                String confirmedSourceStatus = hasFeishuStatus ? task.getStatus().trim() : null;
+                syncMapper.updateOutboundSuccessOutcome(
+                        mapping.getId(),
+                        finishedAt,
+                        "SUCCESS",
+                        result.httpStatus(),
+                        null,
+                        confirmedSourceStatus,
+                        finishedAt);
                 log.info("外部任务同步出站成功：projectId={} taskId={} recordId={} eventType={} httpStatus={} attempts={}",
                         task.getProjectId(), task.getId(), mapping.getRecordId(),
                         eventType, result.httpStatus(), result.attempts());
             } else {
-                log.warn("外部任务同步出站失败：projectId={} taskId={} recordId={} eventType={} httpStatus={} attempts={} reason={}",
+                syncMapper.updateOutboundFailureAndRollback(
+                        mapping.getId(),
+                        businessHash,
+                        prevOutboundHash,
+                        prevPlainDescHash,
+                        finishedAt,
+                        "FAILED",
+                        result.httpStatus(),
+                        result.errorSummary(),
+                        finishedAt);
+                log.warn("外部任务同步出站失败（已回滚指纹）：projectId={} taskId={} recordId={} eventType={} httpStatus={} attempts={} reason={}",
                         task.getProjectId(), task.getId(), mapping.getRecordId(),
                         eventType, result.httpStatus(), result.attempts(), result.errorSummary());
             }

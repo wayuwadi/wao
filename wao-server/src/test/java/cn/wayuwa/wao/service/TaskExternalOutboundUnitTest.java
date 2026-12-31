@@ -4,20 +4,30 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import cn.wayuwa.wao.common.BadRequestException;
+import cn.wayuwa.wao.common.VaultCryptoService;
+import cn.wayuwa.wao.domain.TaskExternalOutboundConfigEntity;
 import cn.wayuwa.wao.dto.CommentDto;
+import cn.wayuwa.wao.dto.SaveTaskExternalOutboundConfigRequest;
+import cn.wayuwa.wao.dto.TaskExternalOutboundConfigDto;
+import cn.wayuwa.wao.mapper.TaskExternalOutboundConfigMapper;
 import cn.wayuwa.wao.service.ExternalTaskSyncDescriptionFormatter.CommentSummary;
 import cn.wayuwa.wao.service.TaskExternalOutboundHttpClient.SendResult;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import java.io.OutputStream;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 /**
  * 外部任务同步出站核心组件单元测试：Markdown 投影、评论倒序摘要、SSRF 防护与 HTTP 重试策略。
@@ -115,31 +125,78 @@ class TaskExternalOutboundUnitTest {
                 .isEqualTo("https://www.feishu.cn/flow/api/trigger-webhook/••••9876")
                 .doesNotContain("secret_token");
 
-        // 协议、端口、userinfo、非白名单域名一律拒绝
+        // 协议、端口、userinfo、非白名单域名（含无点号前缀拼接 evilfeishu.cn）及超 2048 UTF-8 字节一律拒绝
+        String overUtf8BytesUrl = "https://www.feishu.cn/flow/" + "中".repeat(700); // 700*3 = 2100 UTF-8 bytes
         for (String badUrl : List.of(
                 "http://www.feishu.cn/flow/api/trigger-webhook/abc",
                 "file:///etc/passwd",
                 "https://user:pass@www.feishu.cn/flow/api/trigger-webhook/abc",
                 "https://www.feishu.cn:8443/flow/api/trigger-webhook/abc",
                 "https://evil.example.com/webhook/abc",
+                "https://evilfeishu.cn/hook",
                 "https://feishu.cn.evil.com/webhook/abc",
-                "http://127.0.0.1:18080/hook")) {
+                "http://127.0.0.1:18080/hook",
+                overUtf8BytesUrl)) {
             assertThatThrownBy(() -> publicValidator.validate(badUrl))
                     .as("Expected SSRF/policy block for %s", badUrl)
                     .isInstanceOf(BadRequestException.class);
         }
 
-        // DNS 解析到私网 / 回环 / 链路本地 / 云元数据 / CGNAT / IPv6 ULA / IPv4-mapped IPv6 一律拦截
+        // DNS 解析到私网 / 回环 / 链路本地 / 云元数据 / CGNAT / IPv6 ULA / NAT64 / 6to4 / Teredo / Discard / Doc 一律拦截
         for (String privateIp : List.of(
                 "127.0.0.1", "10.0.0.1", "172.16.0.5", "192.168.1.10",
                 "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1",
-                "::1", "fc00::1", "fd12:3456::1", "fe80::1")) {
+                "::1", "fc00::1", "fd12:3456::1", "fe80::1",
+                "64:ff9b::7f00:1", "2002:7f00:1::1", "2001:0000:4136:e378::1",
+                "100::1", "2001:db8::1")) {
             TaskExternalOutboundUrlValidator ssrfValidator = new TaskExternalOutboundUrlValidator(
                     prodProps, host -> new InetAddress[]{InetAddress.getByName(privateIp)});
             assertThatThrownBy(() -> ssrfValidator.validate("https://www.feishu.cn/flow/api/trigger-webhook/abc"))
                     .as("Expected SSRF block when DNS resolves to %s", privateIp)
                     .isInstanceOf(BadRequestException.class);
         }
+
+        // 真实 16 字节 IPv4-mapped Inet6Address (::ffff:127.0.0.1) 必须被显式拦截
+        byte[] mappedLoopbackBytes = new byte[]{
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte) 0xFF, (byte) 0xFF, 127, 0, 0, 1
+        };
+        Inet6Address realIpv4MappedV6 = Inet6Address.getByAddress("mapped-loopback", mappedLoopbackBytes, 0);
+        assertThat(realIpv4MappedV6).isInstanceOf(Inet6Address.class);
+        assertThat(realIpv4MappedV6.getAddress()).hasSize(16);
+        TaskExternalOutboundUrlValidator mappedV6Validator = new TaskExternalOutboundUrlValidator(
+                prodProps, host -> new InetAddress[]{realIpv4MappedV6});
+        assertThatThrownBy(() -> mappedV6Validator.validate("https://www.feishu.cn/flow/api/trigger-webhook/abc"))
+                .isInstanceOf(BadRequestException.class);
+
+        // P2-2: 紧急禁用 PUT {"enabled": false} 时不应对既有 URL 触发在线 DNS 解析
+        TaskExternalOutboundConfigMapper cfgMapper = Mockito.mock(TaskExternalOutboundConfigMapper.class);
+        VaultCryptoService crypto = new VaultCryptoService(Base64.getEncoder().encodeToString(new byte[32]));
+        VaultCryptoService.Encrypted encUrl = crypto.encrypt("https://www.feishu.cn/flow/api/trigger-webhook/existing_1234");
+        TaskExternalOutboundConfigEntity existing = new TaskExternalOutboundConfigEntity();
+        existing.setId("eos_1");
+        existing.setProjectId("p1");
+        existing.setSourceType("feishu_bitable");
+        existing.setSourceTableId("tbl1");
+        existing.setEnabled(true);
+        existing.setWebhookUrlCiphertext(encUrl.ciphertext());
+        existing.setWebhookUrlNonce(encUrl.nonce());
+        existing.setTimeoutMs(8000);
+        existing.setMaxRetries(3);
+        Mockito.when(cfgMapper.findByProjectAndSource("p1", "feishu_bitable")).thenReturn(existing);
+
+        AtomicInteger dnsCalls = new AtomicInteger();
+        TaskExternalOutboundUrlValidator failingDnsValidator = new TaskExternalOutboundUrlValidator(
+                prodProps, host -> {
+                    dnsCalls.incrementAndGet();
+                    throw new UnknownHostException("simulated DNS outage");
+                });
+        TaskExternalOutboundConfigService cfgService = new TaskExternalOutboundConfigService(
+                cfgMapper, crypto, failingDnsValidator,
+                Mockito.mock(TaskExternalOutboundHttpClient.class), prodProps, new ObjectMapper());
+        TaskExternalOutboundConfigDto disabledDto = cfgService.save("p1",
+                new SaveTaskExternalOutboundConfigRequest(null, null, false, null, null, null, null, null));
+        assertThat(disabledDto.enabled()).isFalse();
+        assertThat(dnsCalls.get()).isZero();
 
         // 测试开关仅放行本机回环，仍拒绝私网/非白名单外部地址
         TaskExternalOutboundProperties testProps = new TaskExternalOutboundProperties(

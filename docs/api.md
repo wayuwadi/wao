@@ -719,7 +719,8 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 
 - **幂等、回声防死循环、富文本保护与删除保护**：
   - **入站抑制出站**：入站写入显式标记来源 `EXTERNAL_SYNC_INBOUND`，事务内彻底禁止反向触发出站推送。
-  - **语义 `no_change` 与回声跳过**：对 `title`、`status`、`priority`、`due`（`null` 与 `""` 等价）、正文及同步信息块做规范化语义比对，并校验上次出站业务指纹 `last_outbound_hash`（不含时间戳）。当飞书回声（即使带更新的 `updated_at`）未产生实质字段或同步块变化时，跳过 `task` 写入，返回 HTTP `200`（`action: "skipped", reason: "no_change"`），仅按需推进映射表 `last_source_updated_at` / `record_id` / `last_payload_hash`。
+  - **语义 `no_change` 与回声跳过**：对 `title`、`status`、`priority`、`due`（`null` 与 `""` 等价）、正文及同步信息块做规范化语义比对，并校验上次已确认出站业务指纹 `last_outbound_hash`（不含时间戳；若出站投递失败则原子回滚为失败前已确认指纹，绝不毒化后续入站）。当飞书回声（即使带更新的 `updated_at`）未产生实质字段或同步块变化时，跳过 `task` 写入，返回 HTTP `200`（`action: "skipped", reason: "no_change"`），仅按需推进映射表 `last_source_updated_at` / `record_id` / `last_payload_hash`。
+  - **WAO 特有状态保护（`last_source_status`）**：当 WAO 任务当前处于非双射特有状态（如 `收集中`、`AI 进行中`、`已放弃`），且飞书整行回声传入的 `status` 与最近一次记录的飞书源状态 `last_source_status` 一致时，视为飞书未修改状态列，保留 WAO 特有状态不被覆写。
   - **WAO Markdown 富文本防降级**：当入站提供 `description` 时，将其规范化纯文本同时与当前 WAO 描述剥离同步块后的 Markdown 纯文本投影及 `last_outbound_plain_desc_hash` 比对；任意等价即保留 WAO 原 Markdown（不让飞书纯文本覆写标题、列表、表格或站内图片）。
   - 并发创建同一 `(project_id, source_type, source_table_id, record_id)` 或 `ticket_no` 触发唯一索引冲突时，当前独立事务完整回滚孤儿任务，并在新事务中查出已提交映射转为幂等更新，保证零重复任务、零孤儿行。
   - 若映射的 WAO 任务已被用户手工删除或移出目标项目，返回 HTTP `409 Conflict`（`mapped_task_deleted` / `mapped_task_project_mismatch`），绝不报 `500`、不静默重建或跨项目修改。
@@ -771,7 +772,7 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 | `event_id` | string | 本次出站投递事件 ID（`evt_...`） |
 | `event_type` | string | `task_updated`（任务字段变更，或同窗口同时含字段与评论变更）、`comment_updated`（仅主任务评论增改删）或 `outbound_test`（手工连通性测试） |
 | `project_id` | string | WAO 项目 ID |
-| `source_table_id` | string | 来源多维表格 ID（优先取映射行，其次取项目出站配置） |
+| `source_table_id` | string | 来源多维表格 ID（映射行明确指定具体表 ID 时优先使用；映射为 `""` 或 `"default"` 时自动回退为项目出站配置的 `sourceTableId`；若二者均为不同具体表 ID 则跳过出站防跨表误推） |
 | `record_id` | string | 飞书多维表格记录 ID（供工作流「查找记录 / 修改记录」定位） |
 | `ticket_no` | string | 绑定工单编号（无则 `""`） |
 | `wao_task_id` | string | WAO 任务 ID |
@@ -793,7 +794,7 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 | 路径 | 行为 |
 | --- | --- |
 | `GET /api/projects/{projectId}/external-sync/outbound?sourceType=feishu_bitable` | 读取项目出站配置脱敏视图：`{ configured, id, projectId, sourceType, sourceTableId, enabled, webhookUrlPreview, hasBearerToken, timeoutMs, maxRetries, createdAt, updatedAt }` |
-| `PUT /api/projects/{projectId}/external-sync/outbound` | 新增或部分更新配置：`{ sourceType?, sourceTableId?, enabled?, webhookUrl?, bearerToken?, clearBearerToken?, timeoutMs?, maxRetries? }`。保存前强校验 HTTPS、域名白名单（默认 `*.feishu.cn,*.larksuite.com`）与 DNS/IP SSRF 拦截，目标地址与 Bearer 密钥分别经 `VaultCryptoService`（AES-256-GCM）加密存储；省略 `webhookUrl` 或 `bearerToken` 保留既有密文，显式传 `clearBearerToken: true` 才清空密钥 |
+| `PUT /api/projects/{projectId}/external-sync/outbound` | 新增或部分更新配置：`{ sourceType?, sourceTableId?, enabled?, webhookUrl?, bearerToken?, clearBearerToken?, timeoutMs?, maxRetries? }`。传入新 `webhookUrl` 或目标 `enabled = true` 时强校验 HTTPS、UTF-8 长度 ≤ 2048B、域名白名单（默认 `*.feishu.cn,*.larksuite.com`）与 DNS/IP SSRF 拦截（含 IPv6 过渡前缀）；仅传 `{"enabled": false}` 紧急禁用时不触发在线 DNS 解析。目标地址与 Bearer 密钥分别经 `VaultCryptoService`（AES-256-GCM）加密存储；省略 `webhookUrl` 或 `bearerToken` 保留既有密文，显式传 `clearBearerToken: true` 才清空密钥 |
 | `DELETE /api/projects/{projectId}/external-sync/outbound?sourceType=feishu_bitable` | 幂等删除项目出站配置 |
 | `POST /api/projects/{projectId}/external-sync/outbound/test?sourceType=feishu_bitable` | 使用已保存配置发送一条 `event_type = "outbound_test"` 非破坏性探测请求（携带 `Authorization: Bearer` 头，禁止重定向，不重试），返回 `{ ok, httpStatus, message }` |
 

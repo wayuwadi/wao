@@ -89,6 +89,10 @@ public class TaskExternalOutboundConfigService {
         TaskExternalOutboundConfigEntity existing = mapper.findByProjectAndSource(projectId, sourceType);
         LocalDateTime now = LocalDateTime.now(SHANGHAI);
 
+        boolean enabled = request.enabled() != null
+                ? request.enabled()
+                : (existing == null || Boolean.TRUE.equals(existing.getEnabled()));
+
         String suppliedUrl = trim(request.webhookUrl());
         byte[] urlCipher;
         byte[] urlNonce;
@@ -98,9 +102,11 @@ public class TaskExternalOutboundConfigService {
             urlCipher = encrypted.ciphertext();
             urlNonce = encrypted.nonce();
         } else if (existing != null && hasCipher(existing.getWebhookUrlCiphertext(), existing.getWebhookUrlNonce())) {
-            // 保留旧地址时验证其仍可解密并满足当前 SSRF 策略
+            // 仅在目标状态为启用时才对既有地址执行在线 DNS/SSRF 校验；紧急禁用（enabled=false）不因 DNS 抖动失败。
             String currentUrl = decryptRequiredUrl(existing);
-            urlValidator.validate(currentUrl);
+            if (enabled) {
+                urlValidator.validate(currentUrl);
+            }
             urlCipher = existing.getWebhookUrlCiphertext();
             urlNonce = existing.getWebhookUrlNonce();
         } else {
@@ -122,9 +128,6 @@ public class TaskExternalOutboundConfigService {
         String sourceTableId = request.sourceTableId() == null
                 ? (existing == null ? "" : nz(existing.getSourceTableId()))
                 : normalizeTableId(request.sourceTableId());
-        boolean enabled = request.enabled() != null
-                ? request.enabled()
-                : (existing == null || Boolean.TRUE.equals(existing.getEnabled()));
         int timeoutMs = request.timeoutMs() != null
                 ? validateTimeoutMs(request.timeoutMs())
                 : (existing != null && existing.getTimeoutMs() != null

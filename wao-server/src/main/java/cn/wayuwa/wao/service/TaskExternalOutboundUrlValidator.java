@@ -6,6 +6,7 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -46,8 +47,9 @@ public class TaskExternalOutboundUrlValidator {
             throw new BadRequestException("请填写出站 Webhook 地址");
         }
         String trimmed = rawUrl.trim();
-        if (trimmed.length() > MAX_URL_LENGTH) {
-            throw new BadRequestException("出站 Webhook 地址长度不能超过 2048 字符");
+        if (trimmed.length() > MAX_URL_LENGTH
+                || trimmed.getBytes(StandardCharsets.UTF_8).length > MAX_URL_LENGTH) {
+            throw new BadRequestException("出站 Webhook 地址长度不能超过 2048 字节");
         }
         for (int i = 0; i < trimmed.length(); i++) {
             char c = trimmed.charAt(i);
@@ -164,23 +166,51 @@ public class TaskExternalOutboundUrlValidator {
         }
         if (address instanceof Inet6Address && bytes.length == 16) {
             // IPv6 Unique Local fc00::/7 (fc00..fdff)
-            int first = bytes[0] & 0xFF;
-            if ((first & 0xFE) == 0xFC) {
+            int b0 = bytes[0] & 0xFF;
+            int b1 = bytes[1] & 0xFF;
+            int b2 = bytes[2] & 0xFF;
+            int b3 = bytes[3] & 0xFF;
+            if ((b0 & 0xFE) == 0xFC) {
                 return true;
             }
             // IPv4-mapped IPv6 ::ffff:a.b.c.d
             if (isIpv4MappedIpv6(bytes)) {
                 return isDisallowedIpv4Bytes(Arrays.copyOfRange(bytes, 12, 16));
             }
-            // 6to4 / Teredo / discard / documentation prefixes (2001:db8::/32)
-            int second = bytes[1] & 0xFF;
-            int third = bytes[2] & 0xFF;
-            int fourth = bytes[3] & 0xFF;
-            if (first == 0x20 && second == 0x01 && third == 0x0D && fourth == 0xB8) {
+            // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052) 与局部转换前缀 64:ff9b:1::/48 (RFC 8215)
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
+                if (allZero(bytes, 4, 12)) {
+                    return true;
+                }
+                if ((bytes[4] & 0xFF) == 0x00 && (bytes[5] & 0xFF) == 0x01) {
+                    return true;
+                }
+            }
+            // 6to4 2002::/16 (RFC 3056)
+            if (b0 == 0x20 && b1 == 0x02) {
+                return true;
+            }
+            // Teredo 2001:0000::/32 (RFC 4380)
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) {
+                return true;
+            }
+            // Discard-Only 100::/64 (RFC 6666)
+            if (b0 == 0x01 && b1 == 0x00 && allZero(bytes, 2, 8)) {
+                return true;
+            }
+            // Documentation prefix 2001:db8::/32 (RFC 3849)
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0D && b3 == 0xB8) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean allZero(byte[] bytes, int fromInclusive, int toExclusive) {
+        for (int i = fromInclusive; i < toExclusive; i++) {
+            if (bytes[i] != 0) return false;
+        }
+        return true;
     }
 
     private static boolean isIpv4MappedIpv6(byte[] b) {
