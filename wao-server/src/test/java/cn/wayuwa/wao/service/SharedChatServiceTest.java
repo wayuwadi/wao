@@ -3,10 +3,12 @@ package cn.wayuwa.wao.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -18,14 +20,21 @@ import cn.wayuwa.wao.domain.ImageBlobEntity;
 import cn.wayuwa.wao.domain.MemberEntity;
 import cn.wayuwa.wao.domain.SharedChatMessageEntity;
 import cn.wayuwa.wao.domain.SharedChatMessageReadEntity;
+import cn.wayuwa.wao.domain.SharedChatReactionEntity;
 import cn.wayuwa.wao.dto.CreateSharedChatMessageRequest;
 import cn.wayuwa.wao.mapper.ImageBlobMapper;
 import cn.wayuwa.wao.mapper.MemberMapper;
 import cn.wayuwa.wao.mapper.SharedChatMessageMapper;
 import cn.wayuwa.wao.mapper.SharedChatMessageReadMapper;
 import cn.wayuwa.wao.mapper.SharedChatReactionMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -38,6 +47,15 @@ class SharedChatServiceTest {
     private final ImageBlobMapper images = mock(ImageBlobMapper.class);
     private final SharedChatService service =
             new SharedChatService(messages, reads, reactions, members, images);
+
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, SharedChatMessageEntity.class);
+        TableInfoHelper.initTableInfo(assistant, SharedChatMessageReadEntity.class);
+        TableInfoHelper.initTableInfo(assistant, SharedChatReactionEntity.class);
+        TableInfoHelper.initTableInfo(assistant, MemberEntity.class);
+    }
 
     @BeforeEach
     void memberExists() {
@@ -203,5 +221,145 @@ class SharedChatServiceTest {
         message.setId(id);
         message.setCreatedAt(createdAt);
         return message;
+    }
+
+    private static MemberEntity member(String id, String name) {
+        MemberEntity m = new MemberEntity();
+        m.setId(id);
+        m.setName(name);
+        m.setInitial(name.substring(0, 1));
+        m.setColor("#6655BE");
+        m.setRole("成员");
+        return m;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listMergesAuthorAndReplyMemberBatchLookupWithMinimalProjections() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 31, 18, 0);
+        SharedChatMessageEntity m1 = message("msg-1", now);
+        m1.setMemberId("m1");
+        m1.setSource("WAO");
+        m1.setContent("主消息内容");
+        m1.setReplyToId("reply-1");
+        m1.setDeleted(false);
+        m1.setFeishuStatus("LOCAL");
+
+        SharedChatMessageEntity parent = message("reply-1", now.minusMinutes(5));
+        parent.setMemberId("m2");
+        parent.setContent("被引用的原始消息");
+        parent.setDeleted(false);
+
+        when(messages.latest(100)).thenReturn(List.of(m1));
+        when(messages.selectList(any())).thenReturn(List.of(parent));
+        when(members.selectList(any())).thenReturn(List.of(member("m1", "娃哥"), member("m2", "小宇")));
+
+        SharedChatMessageReadEntity readRow = new SharedChatMessageReadEntity();
+        readRow.setMessageId("msg-1");
+        readRow.setReaderKey("member:m1");
+        readRow.setSource("WAO");
+        when(reads.selectList(any())).thenReturn(List.of(readRow));
+
+        SharedChatReactionEntity reactionRow = new SharedChatReactionEntity();
+        reactionRow.setMessageId("msg-1");
+        reactionRow.setEmojiType("HEART");
+        reactionRow.setReactorKey("member:m1");
+        reactionRow.setReactorName("娃哥");
+        when(reactions.selectList(any())).thenReturn(List.of(reactionRow));
+
+        var result = service.list("m1", null);
+
+        assertThat(result).hasSize(1);
+        var dto = result.get(0);
+        assertThat(dto.id()).isEqualTo("msg-1");
+        assertThat(dto.author().name()).isEqualTo("娃哥");
+        assertThat(dto.replyTo()).isNotNull();
+        assertThat(dto.replyTo().id()).isEqualTo("reply-1");
+        assertThat(dto.replyTo().authorName()).isEqualTo("小宇");
+        assertThat(dto.replyTo().preview()).isEqualTo("被引用的原始消息");
+        assertThat(dto.read()).isTrue();
+        assertThat(dto.readCount()).isEqualTo(1);
+        assertThat(dto.reactions()).hasSize(1);
+        assertThat(dto.reactions().get(0).emojiType()).isEqualTo("HEART");
+
+        verify(members, never()).selectBatchIds(anyCollection());
+        verify(messages, never()).selectBatchIds(anyCollection());
+
+        ArgumentCaptor<LambdaQueryWrapper<MemberEntity>> memberCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(members, times(1)).selectList(memberCaptor.capture());
+        assertThat(memberCaptor.getValue().getSqlSelect()).isEqualTo("id,name,initial,color,role");
+
+        ArgumentCaptor<LambdaQueryWrapper<SharedChatMessageEntity>> replyCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(messages, times(1)).selectList(replyCaptor.capture());
+        assertThat(replyCaptor.getValue().getSqlSelect())
+                .isEqualTo("id,member_id,external_sender_name,deleted,content,image_id");
+
+        ArgumentCaptor<LambdaQueryWrapper<SharedChatMessageReadEntity>> readCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(reads, times(1)).selectList(readCaptor.capture());
+        assertThat(readCaptor.getValue().getSqlSelect()).isEqualTo("message_id,reader_key,source");
+
+        ArgumentCaptor<LambdaQueryWrapper<SharedChatReactionEntity>> reactionCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(reactions, times(1)).selectList(reactionCaptor.capture());
+        assertThat(reactionCaptor.getValue().getSqlSelect())
+                .isEqualTo("message_id,emoji_type,reactor_key,reactor_name");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void cursorCheckUsesIdOnlyProjectionAndPreservesBadRequestWhenMissing() {
+        SharedChatMessageEntity cursor = new SharedChatMessageEntity();
+        cursor.setId("after-1");
+        when(messages.selectOne(any())).thenReturn(cursor);
+        when(messages.after("after-1", 100)).thenReturn(List.of());
+
+        assertThat(service.list("m1", "after-1")).isEmpty();
+        assertThat(service.listEtag("m1", "after-1")).isNotBlank();
+
+        verify(messages, never()).selectById("after-1");
+        ArgumentCaptor<LambdaQueryWrapper<SharedChatMessageEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(messages, times(2)).selectOne(captor.capture());
+        assertThat(captor.getAllValues()).allSatisfy(w -> assertThat(w.getSqlSelect()).isEqualTo("id"));
+        verify(members, never()).selectList(any());
+        verify(reads, never()).selectList(any());
+        verify(reactions, never()).selectList(any());
+
+        when(messages.selectOne(any())).thenReturn(null);
+        assertThatThrownBy(() -> service.list("m1", "missing-cursor"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessage("聊天消息游标已失效，请刷新列表");
+        assertThatThrownBy(() -> service.listEtag("m1", "missing-cursor"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessage("聊天消息游标已失效，请刷新列表");
+    }
+
+    @Test
+    void toDtosChunksBatchesOver500ForRepliesMembersReadsAndReactions() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 31, 18, 0);
+        List<SharedChatMessageEntity> batch = new ArrayList<>();
+        for (int i = 0; i < 505; i++) {
+            SharedChatMessageEntity msg = message("msg-" + i, now.plusSeconds(i));
+            msg.setMemberId("m-" + i);
+            msg.setReplyToId("reply-" + i);
+            msg.setSource("WAO");
+            msg.setContent("消息 " + i);
+            batch.add(msg);
+        }
+        when(messages.latest(100)).thenReturn(batch);
+        when(messages.selectList(any())).thenReturn(List.of());
+        when(members.selectList(any())).thenReturn(List.of());
+
+        var dtos = service.list("m-0", null);
+
+        assertThat(dtos).hasSize(505);
+        verify(messages, times(2)).selectList(any());
+        verify(members, times(2)).selectList(any());
+        verify(reads, times(2)).selectList(any());
+        verify(reactions, times(2)).selectList(any());
+        verify(members, never()).selectBatchIds(anyCollection());
+        verify(messages, never()).selectBatchIds(anyCollection());
     }
 }

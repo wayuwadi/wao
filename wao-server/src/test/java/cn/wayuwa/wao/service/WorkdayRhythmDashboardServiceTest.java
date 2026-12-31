@@ -1,6 +1,7 @@
 package cn.wayuwa.wao.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
@@ -10,9 +11,15 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import cn.wayuwa.wao.common.NotFoundException;
+import cn.wayuwa.wao.domain.DocEntity;
 import cn.wayuwa.wao.domain.WorkdayRhythmChecklistItemEntity;
 import cn.wayuwa.wao.domain.WorkdayRhythmChecklistOccurrenceEntity;
+import cn.wayuwa.wao.domain.WorkdayRhythmDayEntity;
+import cn.wayuwa.wao.domain.WorkdayRhythmReminderDeliveryEntity;
 import cn.wayuwa.wao.domain.WorkdayRhythmSettingEntity;
+import cn.wayuwa.wao.dto.CreateWorkdayRhythmDocumentRequest;
+import cn.wayuwa.wao.dto.DocDto;
 import cn.wayuwa.wao.dto.SaveWorkdayRhythmFocusRequest;
 import cn.wayuwa.wao.dto.SaveWorkdayRhythmChecklistItemRequest;
 import cn.wayuwa.wao.mapper.DocMapper;
@@ -22,13 +29,19 @@ import cn.wayuwa.wao.mapper.WorkdayRhythmChecklistOccurrenceMapper;
 import cn.wayuwa.wao.mapper.WorkdayRhythmDayMapper;
 import cn.wayuwa.wao.mapper.WorkdayRhythmReminderDeliveryMapper;
 import cn.wayuwa.wao.mapper.WorkdayRhythmSettingMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -40,11 +53,22 @@ class WorkdayRhythmDashboardServiceTest {
     private final WorkdayRhythmReminderDeliveryMapper deliveries = mock(WorkdayRhythmReminderDeliveryMapper.class);
     private final WorkdayRhythmDayMapper days = mock(WorkdayRhythmDayMapper.class);
     private final MemberPreferenceMapper preferences = mock(MemberPreferenceMapper.class);
+    private final DocMapper docs = mock(DocMapper.class);
+    private final KnowledgeService knowledge = mock(KnowledgeService.class);
     private final WorkdayRhythmDashboardService service = new WorkdayRhythmDashboardService(settings, items,
-            occurrences, deliveries, days, preferences, mock(DocMapper.class), mock(KnowledgeService.class),
+            occurrences, deliveries, days, preferences, docs, knowledge,
             new ObjectMapper());
     private WorkdayRhythmChecklistItemEntity plan;
     private WorkdayRhythmChecklistOccurrenceEntity planOccurrence;
+
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, DocEntity.class);
+        TableInfoHelper.initTableInfo(assistant, WorkdayRhythmChecklistItemEntity.class);
+        TableInfoHelper.initTableInfo(assistant, WorkdayRhythmChecklistOccurrenceEntity.class);
+        TableInfoHelper.initTableInfo(assistant, WorkdayRhythmReminderDeliveryEntity.class);
+    }
 
     @BeforeEach
     void prepare() {
@@ -153,5 +177,141 @@ class WorkdayRhythmDashboardServiceTest {
         assertThat(saved.getValue().getItemType()).isEqualTo("COUNTDOWN");
         assertThat(saved.getValue().getDurationSeconds()).isEqualTo(1200);
         assertThat(result.durationMinutes()).isEqualTo(20);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void dashboardProjectsMinimalColumnsForDeliveriesItemsOccurrencesAndDocumentMetadata() {
+        LocalDate date = LocalDate.parse("2026-08-24");
+        planOccurrence.setOccurrenceDate(date);
+        WorkdayRhythmDayEntity day = new WorkdayRhythmDayEntity();
+        day.setMemberId("m1");
+        day.setRhythmDate(date);
+        day.setDocumentId("doc-1");
+        when(days.find("m1", date)).thenReturn(day);
+
+        DocEntity meta = new DocEntity();
+        meta.setId("doc-1");
+        meta.setKbId("kb-1");
+        meta.setFolderId("folder-1");
+        meta.setTitle("2026-08-24 每日工作记录");
+        meta.setAuthorId("m1");
+        when(docs.selectOne(any(Wrapper.class))).thenReturn(meta);
+
+        var dashboard = service.dashboard("m1", date);
+
+        assertThat(dashboard.document().id()).isEqualTo("doc-1");
+        assertThat(dashboard.document().state()).isEqualTo("CREATED");
+        assertThat(dashboard.document().kbId()).isEqualTo("kb-1");
+        assertThat(dashboard.document().folderId()).isEqualTo("folder-1");
+        assertThat(dashboard.document().title()).isEqualTo("2026-08-24 每日工作记录");
+
+        verify(docs, never()).selectById(anyString());
+        ArgumentCaptor<LambdaQueryWrapper<DocEntity>> docCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(docs).selectOne(docCaptor.capture());
+        String docSelect = docCaptor.getValue().getSqlSelect();
+        assertThat(docSelect).isEqualTo("id,kb_id,folder_id,title,author_id,deleted_at");
+        assertThat(docSelect).doesNotContain("blocks_json", "content_json", "content_markdown", "tags_json", "links_json");
+
+        ArgumentCaptor<LambdaQueryWrapper<WorkdayRhythmReminderDeliveryEntity>> deliveryCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(deliveries).selectList(deliveryCaptor.capture());
+        assertThat(deliveryCaptor.getValue().getSqlSelect()).isEqualTo("occurrence_id");
+
+        ArgumentCaptor<LambdaQueryWrapper<WorkdayRhythmChecklistItemEntity>> itemCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(items, times(2)).selectList(itemCaptor.capture());
+        assertThat(itemCaptor.getAllValues().get(0).getSqlSelect()).isEqualTo("id,system_key,active");
+        assertThat(itemCaptor.getAllValues().get(1).getSqlSelect())
+                .doesNotContain("system_key", "deleted_at", "created_at", "updated_at");
+
+        ArgumentCaptor<LambdaQueryWrapper<WorkdayRhythmChecklistOccurrenceEntity>> occCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(occurrences).selectList(occCaptor.capture());
+        assertThat(occCaptor.getValue().getSqlSelect())
+                .doesNotContain("member_id", "created_at", "updated_at");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void createDocumentChecksExistenceWithIdOnlyProjectionWithoutLoadingLob() {
+        LocalDate date = LocalDate.parse("2026-08-25");
+        WorkdayRhythmSettingEntity setting = settings.selectById("m1");
+        setting.setDocumentKbId("kb-1");
+        setting.setDocumentFolderId("folder-1");
+
+        WorkdayRhythmDayEntity day = new WorkdayRhythmDayEntity();
+        day.setMemberId("m1");
+        day.setRhythmDate(date);
+        day.setDocumentId("doc-existing");
+        when(days.find("m1", date)).thenReturn(day);
+        when(days.lock("m1", date)).thenReturn(day);
+
+        DocEntity existing = new DocEntity();
+        existing.setId("doc-existing");
+        when(docs.selectOne(any(Wrapper.class))).thenReturn(existing);
+        DocDto expected = mock(DocDto.class);
+        when(knowledge.getDoc("doc-existing")).thenReturn(expected);
+
+        DocDto actual = service.createDocument("m1", date, new CreateWorkdayRhythmDocumentRequest(null, null));
+
+        assertThat(actual).isSameAs(expected);
+        verify(docs, never()).selectById(anyString());
+        ArgumentCaptor<LambdaQueryWrapper<DocEntity>> docCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(docs).selectOne(docCaptor.capture());
+        assertThat(docCaptor.getValue().getSqlSelect()).isEqualTo("id");
+
+        when(docs.selectOne(any(Wrapper.class))).thenReturn(null);
+        assertThatThrownBy(() -> service.createDocument("m1", date, new CreateWorkdayRhythmDocumentRequest(null, null)))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("当天文档绑定已损坏");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void materializeChunksOver500PendingDeliveriesAndSkipsWhenAllCompleted() {
+        LocalDate date = LocalDate.parse("2026-08-26");
+        List<WorkdayRhythmChecklistOccurrenceEntity> many = new ArrayList<>();
+        for (int i = 0; i < 505; i++) {
+            WorkdayRhythmChecklistOccurrenceEntity occ = new WorkdayRhythmChecklistOccurrenceEntity();
+            occ.setId("occ-" + i);
+            occ.setItemId("item-" + i);
+            occ.setOccurrenceDate(date);
+            occ.setKind("CUSTOM");
+            occ.setCategory("WORK");
+            occ.setTitle("项 " + i);
+            occ.setStartTime(LocalTime.of(8, 0));
+            occ.setDueTime(LocalTime.of(18, 0));
+            occ.setDueNextDay(false);
+            many.add(occ);
+        }
+        when(occurrences.selectList(any(Wrapper.class))).thenReturn(many);
+        when(deliveries.selectList(any(Wrapper.class))).thenReturn(List.of());
+
+        service.dashboard("m1", date);
+
+        ArgumentCaptor<LambdaQueryWrapper<WorkdayRhythmReminderDeliveryEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(deliveries, times(2)).selectList(captor.capture());
+        assertThat(captor.getAllValues()).allSatisfy(w -> assertThat(w.getSqlSelect()).isEqualTo("occurrence_id"));
+
+        // 所有实例均已完成时，应早返跳过 deliveries 查库
+        WorkdayRhythmChecklistOccurrenceEntity completed = new WorkdayRhythmChecklistOccurrenceEntity();
+        completed.setId("occ-done");
+        completed.setItemId("plan");
+        completed.setOccurrenceDate(date);
+        completed.setKind("PLAN");
+        completed.setCategory("WORK");
+        completed.setTitle("制定今日计划");
+        completed.setStartTime(LocalTime.of(7, 0));
+        completed.setDueTime(LocalTime.of(9, 0));
+        completed.setDueNextDay(false);
+        completed.setCompletedAt(LocalDateTime.of(2026, 8, 26, 8, 30));
+        completed.setCompletedOnTime(true);
+        when(occurrences.selectList(any(Wrapper.class))).thenReturn(List.of(completed));
+
+        service.dashboard("m1", date);
+
+        verify(deliveries, times(2)).selectList(any(Wrapper.class));
     }
 }
