@@ -35,9 +35,10 @@ struct DirectMediaActiveCallBanner: View {
                         .font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 13)
+                .frame(height: 31)
                 .background(DirectCallBubblePalette.liveDotGreen, in: Capsule())
+                .contentShape(Rectangle().inset(by: -7))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("directMediaActiveBannerJoinButton")
@@ -81,7 +82,7 @@ struct DirectMediaStageView: View {
 
     private static let stageBackground = Color(red: 11/255, green: 13/255, blue: 18/255)
     private static let capsuleSurface = Color(red: 24/255, green: 28/255, blue: 38/255).opacity(0.92)
-    private static let hangupRed = Color(red: 229/255, green: 72/255, blue: 77/255)
+    private static let hangupRed = Color(red: 220/255, green: 38/255, blue: 38/255)
 
     init(
         roomId: String,
@@ -153,32 +154,43 @@ struct DirectMediaStageView: View {
             Self.stageBackground
                 .ignoresSafeArea()
 
-            GeometryReader { proxy in
-                let safeInsets = proxy.safeAreaInsets
-                let portraitSize = proxy.size
+            GeometryReader { safeProxy in
+                let safeInsets = safeProxy.safeAreaInsets
+                let portraitSize = CGSize(
+                    width: safeProxy.size.width + safeInsets.leading + safeInsets.trailing,
+                    height: safeProxy.size.height + safeInsets.top + safeInsets.bottom
+                )
                 let logicalSize = controller.transform.effectiveStageSize(in: portraitSize)
-                let horizontalInset: CGFloat = controller.transform.isLandscape90
-                    ? max(safeInsets.top, safeInsets.bottom, 28)
+                // In 90° clockwise rotation, logical leading maps to physical top (Dynamic Island)
+                // and logical trailing maps to physical bottom (Home Indicator + 55pt corner radius).
+                let leadingInset: CGFloat = controller.transform.isLandscape90
+                    ? max(safeInsets.top + 8, 28)
+                    : 16
+                let trailingInset: CGFloat = controller.transform.isLandscape90
+                    ? max(safeInsets.bottom + 14, 48)
                     : 16
                 let topInset: CGFloat = controller.transform.isLandscape90
-                    ? 14
-                    : max(safeInsets.top + 12, 24)
+                    ? 16
+                    : max(safeInsets.top + 10, 24)
                 let bottomInset: CGFloat = controller.transform.isLandscape90
                     ? 16
-                    : max(safeInsets.bottom + 18, 28)
+                    : max(safeInsets.bottom + 16, 28)
 
                 stageContent(
                     logicalSize: logicalSize,
-                    horizontalInset: horizontalInset,
+                    leadingInset: leadingInset,
+                    trailingInset: trailingInset,
                     topInset: topInset,
                     bottomInset: bottomInset
                 )
                 .frame(width: logicalSize.width, height: logicalSize.height)
                 .rotationEffect(.degrees(controller.transform.rotationDegrees))
-                .position(x: portraitSize.width / 2.0, y: portraitSize.height / 2.0)
+                .position(
+                    x: portraitSize.width / 2.0 - safeInsets.leading,
+                    y: portraitSize.height / 2.0 - safeInsets.top
+                )
                 .animation(.easeInOut(duration: 0.24), value: controller.transform.isLandscape90)
             }
-            .ignoresSafeArea()
         }
         .statusBarHidden(true)
         .accessibilityElement(children: .contain)
@@ -197,12 +209,13 @@ struct DirectMediaStageView: View {
     @ViewBuilder
     private func stageContent(
         logicalSize: CGSize,
-        horizontalInset: CGFloat,
+        leadingInset: CGFloat,
+        trailingInset: CGFloat,
         topInset: CGFloat,
         bottomInset: CGFloat
     ) -> some View {
         let canvasSize = CGSize(
-            width: max(1, logicalSize.width - horizontalInset * 2),
+            width: max(1, logicalSize.width - leadingInset - trailingInset),
             height: max(1, logicalSize.height - topInset - bottomInset - 124)
         )
 
@@ -216,7 +229,8 @@ struct DirectMediaStageView: View {
             VStack(spacing: 0) {
                 topOverlayBar
                     .padding(.top, topInset)
-                    .padding(.horizontal, horizontalInset)
+                    .padding(.leading, leadingInset)
+                    .padding(.trailing, trailingInset)
                 Spacer()
             }
 
@@ -228,7 +242,8 @@ struct DirectMediaStageView: View {
                         Spacer()
                         pipCard(feed: pipFeed)
                     }
-                    .padding(.horizontal, horizontalInset)
+                    .padding(.leading, leadingInset)
+                    .padding(.trailing, trailingInset)
                     .padding(.bottom, controller.transform.isLandscape90 ? (bottomInset + 6) : (bottomInset + 108))
                 }
             }
@@ -237,7 +252,8 @@ struct DirectMediaStageView: View {
             VStack {
                 Spacer()
                 controlCapsule
-                    .padding(.horizontal, horizontalInset)
+                    .padding(.leading, leadingInset)
+                    .padding(.trailing, trailingInset)
                     .padding(.bottom, bottomInset)
             }
         }
@@ -329,14 +345,16 @@ struct DirectMediaStageView: View {
                         }
                     } label: {
                         Text("还原 1.0x")
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(Color(red: 147/255, green: 197/255, blue: 253/255))
+                            .frame(minWidth: 44, minHeight: 33)
+                            .contentShape(Rectangle().inset(by: -6))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("directMediaZoomResetButton")
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 12)
+                .frame(height: 33)
                 .background(Self.capsuleSurface, in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
             }
