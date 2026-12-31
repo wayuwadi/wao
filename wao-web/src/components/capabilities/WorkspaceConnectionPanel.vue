@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import CompanionAvatar from '@/components/companions/CompanionAvatar.vue'
 import { selectCompanion } from '@/utils/companionIdentity'
@@ -324,7 +324,16 @@ watch(
   },
   { deep: true, flush: 'sync' },
 )
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && confirmRevoke.value && !busy.value) {
+    confirmRevoke.value = false
+  }
+}
+onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown)
+})
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKeydown)
   generation++
   issued.value = null
 })
@@ -335,17 +344,12 @@ onBeforeUnmount(() => {
     <div class="cap-detail-heading">
       <CompanionAvatar :identity="companionIdentity" :size="48" />
       <div>
-        <small>{{
-          token
-            ? token.permissionMode === 'granular'
-              ? '逐项授权连接'
-              : '旧版整体授权'
-            : '连接与授权'
+        <small v-if="token">{{
+          token.permissionMode === 'granular' ? '逐项授权连接' : '旧版整体授权'
         }}</small>
         <h2>{{ viewName }}</h2>
       </div>
     </div>
-    <p class="cap-muted">逐项选择操作，再限定项目或知识库范围。CLI 与 MCP 共用业务权限判断。</p>
     <template v-if="token">
       <dl class="cap-facts">
         <dt>类型</dt>
@@ -390,7 +394,7 @@ onBeforeUnmount(() => {
       "
     />
     <div v-if="!readonly" class="cap-presets" aria-label="快捷授权方案">
-      <span class="cap-muted">快捷方案 · 可继续逐项调整</span>
+      <span class="cap-muted">快捷方案</span>
       <div class="cap-actions">
         <button
           v-for="preset in availablePresets"
@@ -406,7 +410,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <p v-if="selectedPreset" class="cap-muted">
-        {{ grantPresets.find((p) => p.id === selectedPreset)?.description }} 数据范围保持原选择。
+        {{ grantPresets.find((p) => p.id === selectedPreset)?.description }}
       </p>
     </div>
     <section class="cap-grant-summary" aria-label="授权汇总">
@@ -446,7 +450,7 @@ onBeforeUnmount(() => {
         >
           {{ busy ? '签发中…' : '生成连接指令' }}
         </button>
-        <small class="cap-muted">{{ storageError ? '草稿未保存' : '草稿已保存在本机' }}</small>
+        <small v-if="storageError" class="cap-muted">草稿未保存</small>
       </div>
       <p v-if="error" role="alert" class="cap-error">{{ error }}</p>
     </section>
@@ -586,28 +590,25 @@ onBeforeUnmount(() => {
           {{ id }} · 当前不可访问，签发前请核对。
         </p>
       </div>
-      <p class="cap-muted">
-        范围只收窄账号权限。项目与知识库的新建操作沿用 WAO 规则，不自动扩大限定范围。
-      </p>
     </div>
-    <p v-else-if="group === 'pets'" class="cap-info">仅管理自己的宠物。上传先私人保存，公开分享需单独授权并确认素材分享权；项目和知识库范围不适用于宠物。</p>
-    <p v-else-if="group === 'memories'" class="cap-info">这项授权只访问本人 Agent 记忆。项目标识是个人记忆的适用范围，与工作区项目授权分开。</p>
-    <p v-else-if="group === 'ai'" class="cap-info">仅用于向 WAO 上报本机 Agy 额度快照，需使用 CLI 连接；项目和知识库范围不适用于此能力。</p>
-    <p v-else class="cap-info">HTML 发布会生成公开页面，不获得已有页面的读取、修改或删除权限。</p>
+    <p v-else-if="group === 'pets'" class="cap-info">仅管理个人宠物，公开分享需单独授权。</p>
+    <p v-else-if="group === 'memories'" class="cap-info">仅访问本人 Agent 记忆，与工作区项目授权分开。</p>
+    <p v-else-if="group === 'ai'" class="cap-info">仅用于通过 CLI 上报本机额度快照。</p>
+    <p v-else-if="group === 'pages'" class="cap-info">HTML 发布会生成公开页面，不含已有页面管理权限。</p>
     <p v-if="storageError" class="cap-error" role="alert">{{ storageError }}</p>
     <div v-if="issued" class="cap-issued">
       <h3>完整令牌仅本次显示</h3>
       <p class="cap-muted">页面离开后不能再次读取明文。令牌不会保存在草稿中。</p>
       <textarea :value="instruction" readonly aria-label="连接指令" />
       <div class="cap-actions">
-        <button type="button" class="cap-button primary" @click="copy(issued.secret)">
+        <button type="button" class="cap-button" @click="copy(issued.secret)">
           复制令牌</button
         ><button type="button" class="cap-button" @click="copy(instruction)">复制连接指令</button
         ><button type="button" class="cap-button" @click="issued = null">清除本次明文</button>
       </div>
     </div>
     <div class="cap-actions" v-else-if="token">
-      <button type="button" class="cap-button primary" @click="migrate">复制为新授权草稿</button
+      <button type="button" class="cap-button" @click="migrate">复制为新授权草稿</button
       ><button
         type="button"
         class="cap-button danger"
@@ -643,22 +644,22 @@ onBeforeUnmount(() => {
   top: 0;
   z-index: 3;
   padding: 12px;
-  background: var(--wao-bg-card);
+  background: var(--wao-bg-sub);
   border: 1px solid var(--wao-line);
-  border-radius: 10px;
-  box-shadow: 0 3px 14px #30266a0d;
+  border-radius: var(--wao-radius-card);
+  box-shadow: none;
 }
 .cap-summary-counts {
   display: flex;
   gap: 18px;
   flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
 }
 .cap-scope-shortcut {
   border: 0;
   background: none;
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   cursor: pointer;
   font: inherit;
   margin-left: 8px;
@@ -666,7 +667,7 @@ onBeforeUnmount(() => {
   text-decoration: underline;
 }
 .cap-grant-summary p {
-  font-size: 12px;
+  font-size: var(--wao-font-caption);
   margin: 6px 0;
   overflow-wrap: anywhere;
 }
@@ -676,31 +677,32 @@ onBeforeUnmount(() => {
   }
 }
 .cap-permission {
-  padding: 12px;
-  border: 1px solid var(--wao-line);
-  border-radius: 10px;
-  margin: 9px 0;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--wao-divider);
+}
+.cap-permission:last-child {
+  border-bottom: 0;
 }
 .cap-permission > label {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--wao-font-help);
 }
 .cap-permission .cap-badge {
   margin-left: auto;
 }
 .cap-permission p {
   margin: 5px 0 0 24px;
-  font-size: 12px;
+  font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
 }
 .cap-permission details {
   margin: 8px 0 0 24px;
-  font-size: 12px;
+  font-size: var(--wao-font-caption);
 }
 .cap-permission summary {
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   cursor: pointer;
 }
 .cap-command-pair {
@@ -782,7 +784,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 input[type='checkbox'] {
-  accent-color: var(--wao-primary);
+  accent-color: var(--wao-text-2);
   width: 16px;
   height: 16px;
   flex-shrink: 0;
