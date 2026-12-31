@@ -29,6 +29,27 @@ private enum ReviewPalette {
     static let dangerText = Color(red: 185/255, green: 28/255, blue: 28/255)     // #B91C1C
     static let dangerBg = Color(red: 254/255, green: 242/255, blue: 242/255)     // #FEF2F2
     static let dangerBorder = Color(red: 254/255, green: 202/255, blue: 202/255) // #FECACA
+
+    // PR #440 P2-2: P1 暖橙 / P2 深青 / P3 石板灰（全部 >= 4.5:1，与小记品牌蓝区分）
+    static let orangeText = Color(red: 154/255, green: 52/255, blue: 18/255)     // #9A3412
+    static let orangeBg = Color(red: 255/255, green: 247/255, blue: 237/255)     // #FFF7ED
+    static let orangeBorder = Color(red: 254/255, green: 215/255, blue: 170/255) // #FED7AA
+
+    static let tealText = Color(red: 15/255, green: 118/255, blue: 110/255)      // #0F766E
+    static let tealBg = Color(red: 240/255, green: 253/255, blue: 250/255)       // #F0FDFA
+    static let tealBorder = Color(red: 153/255, green: 246/255, blue: 228/255)   // #99F6E4
+
+    static let slateText = Color(red: 71/255, green: 85/255, blue: 105/255)      // #475569
+    static let slateBg = Color(red: 241/255, green: 245/255, blue: 249/255)      // #F1F5F9
+    static let slateBorder = Color(red: 203/255, green: 213/255, blue: 225/255)  // #CBD5E1
+
+    // PR #440 P2-3: 第 4 格「录音纪要」独立柔和紫语义色（与第 2 格品牌蓝区分）
+    static let violetText = Color(red: 109/255, green: 40/255, blue: 217/255)    // #6D28D9
+    static let violetBg = Color(red: 245/255, green: 243/255, blue: 255/255)     // #F5F3FF
+    static let violetBorder = Color(red: 221/255, green: 214/255, blue: 254/255) // #DDD6FE
+
+    // PR #440 P2-4: 固定底栏上缘 0.5pt 细分隔线
+    static let barHairline = Color.black.opacity(0.06)
 }
 
 // MARK: - Native Daily / Weekly Review Light-Card Sheet
@@ -192,11 +213,11 @@ struct DailyReviewSheet: View {
             HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "chart.bar.doc.horizontal.fill")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(ReviewPalette.brand)
-                    Text(current.scope.title)
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(ReviewPalette.ink)
+                    Text("复盘概览")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(ReviewPalette.secondaryInk)
                 }
 
                 Spacer(minLength: 4)
@@ -223,14 +244,14 @@ struct DailyReviewSheet: View {
                     tint: ReviewPalette.brand
                 )
                 kpiTile(
-                    value: compactDuration(seconds: current.weRead?.durationSec ?? 0),
+                    value: DailyReviewEngine.formatCompactDuration(seconds: current.weRead?.durationSec ?? 0),
                     label: "微信读书",
                     tint: ReviewPalette.warmText
                 )
                 kpiTile(
                     value: "\(current.voiceRecordings.count)",
                     label: "录音纪要",
-                    tint: ReviewPalette.brand
+                    tint: ReviewPalette.violetText
                 )
             }
         }
@@ -266,14 +287,17 @@ struct DailyReviewSheet: View {
         )
     }
 
-    private func compactDuration(seconds: Int) -> String {
-        let clamped = max(0, seconds)
-        if clamped == 0 { return "0分" }
-        let hours = clamped / 3600
-        let mins = (clamped % 3600) / 60
-        if hours > 0 && mins > 0 { return "\(hours)h\(mins)m" }
-        if hours > 0 { return "\(hours)小时" }
-        return "\(max(1, mins))分"
+    private func priorityBadgeStyle(for priority: String) -> (fg: Color, bg: Color, border: Color) {
+        switch DailyReviewPriorityTone.resolve(priority: priority) {
+        case .urgent:
+            return (ReviewPalette.dangerText, ReviewPalette.dangerBg, ReviewPalette.dangerBorder)
+        case .high:
+            return (ReviewPalette.orangeText, ReviewPalette.orangeBg, ReviewPalette.orangeBorder)
+        case .medium:
+            return (ReviewPalette.tealText, ReviewPalette.tealBg, ReviewPalette.tealBorder)
+        case .low:
+            return (ReviewPalette.slateText, ReviewPalette.slateBg, ReviewPalette.slateBorder)
+        }
     }
 
     // MARK: - Module 1: Completed Todos
@@ -305,12 +329,14 @@ struct DailyReviewSheet: View {
                             if item.priority != nil || item.timeLabel != nil {
                                 HStack(spacing: 6) {
                                     if let pr = item.priority {
+                                        let style = priorityBadgeStyle(for: pr)
                                         Text(pr)
                                             .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(ReviewPalette.brand)
+                                            .foregroundStyle(style.fg)
                                             .padding(.horizontal, 6)
-                                            .padding(.vertical, 1)
-                                            .background(ReviewPalette.brandSoft, in: Capsule())
+                                            .padding(.vertical, 1.5)
+                                            .background(style.bg, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(style.border, lineWidth: 0.6))
                                     }
                                     if let timeLabel = item.timeLabel {
                                         Text(timeLabel)
@@ -453,8 +479,8 @@ struct DailyReviewSheet: View {
     private func voiceRecordingsCard(_ section: DailyReviewVoiceSection) -> some View {
         moduleCard(
             icon: "waveform",
-            iconColor: ReviewPalette.brand,
-            iconBg: ReviewPalette.brandSoft,
+            iconColor: ReviewPalette.violetText,
+            iconBg: ReviewPalette.violetBg,
             title: "录音纪要",
             badge: "\(section.count) 条 · \(section.totalDurationText)",
             accessibilityId: "dailyReviewVoiceCard"
@@ -470,10 +496,10 @@ struct DailyReviewSheet: View {
                             Spacer(minLength: 4)
                             Text(item.durationText)
                                 .font(.caption2.weight(.medium).monospacedDigit())
-                                .foregroundStyle(ReviewPalette.brand)
+                                .foregroundStyle(ReviewPalette.violetText)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
-                                .background(ReviewPalette.brandSoft, in: Capsule())
+                                .background(ReviewPalette.violetBg, in: Capsule())
                         }
                         if !item.excerpt.isEmpty {
                             Text(item.excerpt)
@@ -693,7 +719,9 @@ struct DailyReviewSheet: View {
             .frame(height: 8)
 
             VStack(spacing: 0) {
-                Divider().overlay(ReviewPalette.cardBorder)
+                Rectangle()
+                    .fill(ReviewPalette.barHairline)
+                    .frame(height: 0.5)
 
                 HStack(spacing: 8) {
                     // 1. Save as Review Note (Primary #4358D6)

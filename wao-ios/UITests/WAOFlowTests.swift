@@ -2474,5 +2474,99 @@ final class WAOFlowTests: XCTestCase {
 
         app.terminate()
     }
+
+    // MARK: - Wave 6 Voice Speed/Scrubber, Image Gallery Zoom/Actions, PR #440 P2 Clean & Auto-Evolve History (4 Core 393pt Light PNGs)
+
+    func testWave6VoiceGalleryAndEvolveSnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_WAVE6_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch("-weread", "-dailyReview", "-wave6VoiceGallery", account: fixtureAccount + "-wave6")
+        // Hard Baseline: 5-Tab bar intact
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+
+        // 1. Chat voice message playing state with 1.5x speed capsule & progress scrubber
+        tap(app.buttons["room-chat"])
+        let voiceToggle = app.buttons["voiceToggle-chat-2-0"]
+        XCTAssertTrue(voiceToggle.waitForExistence(timeout: 6))
+        tap(voiceToggle)
+
+        let speedBtn = app.buttons["voiceSpeedButton"]
+        XCTAssertTrue(speedBtn.waitForExistence(timeout: 6))
+        tap(speedBtn) // 1.0x -> 1.5x
+        XCTAssertTrue(app.buttons["voiceSpeedButton"].staticTexts["1.5x"].waitForExistence(timeout: 3)
+                      || speedBtn.label.contains("1.5x"))
+        XCTAssertTrue(app.descendants(matching: .any)["voiceScrubber-chat-2-0"].exists)
+        Thread.sleep(forTimeInterval: 0.55)
+        saveShot("01-chat-voice-speed-scrubber.png")
+
+        // Stop voice before opening image gallery
+        tap(voiceToggle)
+
+        // 2. Chat image gallery zoom + high-contrast Save/Forward bottom action bar
+        let photoBtn = app.buttons["查看 wave6-preview.png"]
+        XCTAssertTrue(photoBtn.waitForExistence(timeout: 6))
+        tap(photoBtn)
+
+        let saveBtn = app.buttons["saveGalleryPhoto"]
+        let forwardBtn = app.buttons["forwardGalleryPhoto"]
+        XCTAssertTrue(saveBtn.waitForExistence(timeout: 6))
+        XCTAssertTrue(forwardBtn.waitForExistence(timeout: 4))
+        let photoCanvas = app.descendants(matching: .any)["chatPhoto"].firstMatch
+        XCTAssertTrue(photoCanvas.waitForExistence(timeout: 5))
+        photoCanvas.doubleTap()
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("02-image-gallery-zoom-actions.png")
+
+        // Exercise forward to self sheet briefly & dismiss
+        tap(forwardBtn)
+        let forwardSelfBtn = app.buttons["forwardImageToSelf"]
+        XCTAssertTrue(forwardSelfBtn.waitForExistence(timeout: 5))
+        tap(forwardSelfBtn)
+        Thread.sleep(forTimeInterval: 0.4)
+        tap(app.buttons["closePreview"])
+
+        // 3. Daily / Weekly Review Sheet — verify PR #440 all 4 P2 items clean-zero
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.tabBars.buttons["小记"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        tap(app.tabBars.buttons["小记"])
+        let reviewEntry = app.buttons["notesDailyReview"]
+        XCTAssertTrue(reviewEntry.waitForExistence(timeout: 6))
+        tap(reviewEntry)
+
+        XCTAssertTrue(app.buttons["dailyReviewScope-week"].waitForExistence(timeout: 6))
+        tap(app.buttons["dailyReviewScope-week"])
+        XCTAssertTrue(app.staticTexts["复盘概览"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["5时35分"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("03-daily-review-p2-clean.png")
+
+        tap(app.buttons["dailyReviewCloseButton"])
+
+        // 4. Auto-Evolve Console History War Report Recap Sheet
+        tap(app.tabBars.buttons["设置"])
+        let evolveEntry = app.buttons["autoEvolveConsoleEntry"]
+        XCTAssertTrue(evolveEntry.waitForExistence(timeout: 6))
+        tap(evolveEntry)
+
+        let historyToolbarBtn = app.buttons["autoEvolveHistoryToolbarBtn"]
+        XCTAssertTrue(historyToolbarBtn.waitForExistence(timeout: 6))
+        tap(historyToolbarBtn)
+
+        XCTAssertTrue(app.descendants(matching: .any)["autoEvolveHistorySheet"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["autoEvolveHistorySheetRow-ae-run-wave6-01"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("04-auto-evolve-history-recap.png")
+
+        app.terminate()
+    }
 }
 #endif

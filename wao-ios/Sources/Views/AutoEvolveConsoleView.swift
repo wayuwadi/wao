@@ -98,6 +98,8 @@ struct AutoEvolveConsoleView: View {
     @State private var focusPrompt: String = ""
 
     @State private var selectedSummaryRun: AutoEvolveRun?
+    @State private var expandedHistoryId: String?
+    @State private var showHistorySheet = false
     @State private var loading = false
     @State private var submitting = false
     @State private var stopping = false
@@ -107,6 +109,13 @@ struct AutoEvolveConsoleView: View {
 
     private var snapshot: AutoEvolveCurrentResponse {
         space.autoEvolveCurrent ?? AutoEvolveCurrentResponse()
+    }
+
+    private var historyRuns: [AutoEvolveRun] {
+        AutoEvolveHistoryStore.merge(
+            serverRecent: snapshot.recent,
+            localCached: space.autoEvolveHistory
+        )
     }
 
     private var phase: AutoEvolveConsolePhase {
@@ -161,7 +170,17 @@ struct AutoEvolveConsoleView: View {
         .navigationTitle("自进化控制台")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    showHistorySheet = true
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AutoEvolvePalette.brand)
+                }
+                .accessibilityLabel("历史战报")
+                .accessibilityIdentifier("autoEvolveHistoryToolbarBtn")
+
                 Button {
                     Task { await refresh(showSpinner: true) }
                 } label: {
@@ -178,11 +197,22 @@ struct AutoEvolveConsoleView: View {
                 .accessibilityIdentifier("autoEvolveRefreshBtn")
             }
         }
+        .sheet(isPresented: $showHistorySheet) {
+            AutoEvolveHistorySheet(
+                runs: historyRuns,
+                initialExpandedId: expandedHistoryId ?? historyRuns.first?.id,
+                onOpenFullSummary: { run in
+                    showHistorySheet = false
+                    selectedSummaryRun = run
+                }
+            )
+        }
         .preferredColorScheme(.light)
         .refreshable {
             await refresh(showSpinner: false)
         }
         .task {
+            space.loadLocalAutoEvolveHistory()
             await refresh(showSpinner: true)
         }
         .task(id: snapshot.active?.id) {
@@ -532,42 +562,170 @@ struct AutoEvolveConsoleView: View {
             // 底部固定 4 条不可关闭安全护栏说明卡
             guardrailsCard
 
-            // 最近一次已完成/已停止会话快捷入口（如有）
-            if let latest = snapshot.recent.first {
-                Button {
-                    selectedSummaryRun = latest
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "doc.text.magnifyingglass")
-                            .font(.subheadline)
-                            .foregroundStyle(AutoEvolvePalette.brand)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("查看最近收口战报")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(AutoEvolvePalette.ink)
-                            Text("\(latest.scope.shortLabel) · \(latest.currentRound)/\(latest.maxRounds) 轮 · \(latest.deliveredPrs.count) PR")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(AutoEvolvePalette.mutedInk)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(AutoEvolvePalette.mutedInk)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(AutoEvolvePalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.85)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("autoEvolveRecentSummaryBtn")
-            }
+            // 历史战报回看入口（支持展开简要明细、打开完整战报或进入全部历史面板）
+            historyRecapCard
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("autoEvolveIdlePanel")
+    }
+
+    private var historyRecapCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AutoEvolvePalette.brand)
+                Text("历史战报回看")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AutoEvolvePalette.ink)
+                Spacer()
+                if !historyRuns.isEmpty {
+                    Button {
+                        showHistorySheet = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("共 \(historyRuns.count) 份")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(AutoEvolvePalette.brand)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("autoEvolveOpenHistorySheetBtn")
+                }
+            }
+
+            if historyRuns.isEmpty {
+                HStack(spacing: 9) {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.subheadline)
+                        .foregroundStyle(AutoEvolvePalette.mutedInk)
+                    Text("暂无已结束或急停的历史战报，完成一轮自进化后会自动归档。")
+                        .font(.caption)
+                        .foregroundStyle(AutoEvolvePalette.mutedInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+                .accessibilityIdentifier("autoEvolveHistoryEmptyState")
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(historyRuns.prefix(3)) { run in
+                        historyCompactRow(run)
+                    }
+                }
+            }
+        }
+        .cardContainer()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("autoEvolveHistoryCard")
+    }
+
+    private func historyCompactRow(_ run: AutoEvolveRun) -> some View {
+        let isExpanded = expandedHistoryId == run.id
+        let reasonText = AutoEvolvePresentation.formatStopReason(run.stopReason)
+        let lines = formattedSummaryLines(for: run)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    expandedHistoryId = isExpanded ? nil : run.id
+                }
+            } label: {
+                HStack(alignment: .center, spacing: 8) {
+                    statusPill(for: run.status)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(run.scope.shortLabel)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(AutoEvolvePalette.ink)
+                            Text("· \(run.currentRound)/\(run.maxRounds) 轮 · \(run.deliveredPrs.count) PR")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(AutoEvolvePalette.secondaryInk)
+                                .lineLimit(1)
+                        }
+                        HStack(spacing: 6) {
+                            Text(AutoEvolvePresentation.formatDateTimeShort(run.endedAt ?? run.updatedAt))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(AutoEvolvePalette.mutedInk)
+                            if !reasonText.isEmpty {
+                                Text(reasonText)
+                                    .font(.caption2)
+                                    .foregroundStyle(AutoEvolvePalette.mutedInk)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AutoEvolvePalette.mutedInk)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("autoEvolveHistoryRow-\(run.id)")
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 7) {
+                    Divider().overlay(AutoEvolvePalette.divider)
+
+                    if !run.deliveredPrs.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(run.deliveredPrs.prefix(4)) { pr in
+                                    Text("#\(pr.number) \(pr.title)")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(AutoEvolvePalette.brand)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+
+                    ForEach(Array(lines.prefix(3).enumerated()), id: \.offset) { _, line in
+                        HStack(alignment: .top, spacing: 6) {
+                            Circle()
+                                .fill(AutoEvolvePalette.brand)
+                                .frame(width: 4.5, height: 4.5)
+                                .padding(.top, 5.5)
+                            Text(line)
+                                .font(.caption)
+                                .foregroundStyle(AutoEvolvePalette.secondaryInk)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    Button {
+                        selectedSummaryRun = run
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("查看完整收口战报")
+                                .font(.caption.weight(.semibold))
+                            Image(systemName: "arrow.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(AutoEvolvePalette.brand)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("autoEvolveRecentSummaryBtn")
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(AutoEvolvePalette.surfaceSub, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(isExpanded ? AutoEvolvePalette.brandBorder : AutoEvolvePalette.divider, lineWidth: 0.85)
+        )
     }
 
     private var guardrailsCard: some View {
@@ -1287,5 +1445,250 @@ private extension View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.9)
             )
+    }
+}
+
+// MARK: - History War Report Sheet (Pure Light Mode)
+
+struct AutoEvolveHistorySheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let runs: [AutoEvolveRun]
+    var initialExpandedId: String? = nil
+    let onOpenFullSummary: (AutoEvolveRun) -> Void
+
+    @State private var expandedId: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if runs.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.title2)
+                                .foregroundStyle(AutoEvolvePalette.mutedInk)
+                            Text("暂无历史战报")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AutoEvolvePalette.ink)
+                            Text("已结束、到达截止时刻或一键急停的自进化会话会自动归档在此，方便随时回看交付 PR 与收口要点。")
+                                .font(.caption)
+                                .foregroundStyle(AutoEvolvePalette.mutedInk)
+                                .multilineTextAlignment(.center)
+                                .lineSpacing(3)
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 40)
+                        .frame(maxWidth: .infinity)
+                        .cardContainer()
+                        .accessibilityIdentifier("autoEvolveHistorySheetEmpty")
+                    } else {
+                        HStack(spacing: 6) {
+                            Text("近期自进化战报")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AutoEvolvePalette.mutedInk)
+                            Spacer()
+                            Text("共 \(runs.count) 份 · 已同步本机缓存")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(AutoEvolvePalette.mutedInk)
+                        }
+                        .padding(.horizontal, 2)
+
+                        ForEach(runs) { run in
+                            historyDetailCard(run)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(AutoEvolvePalette.background)
+            .navigationTitle("历史战报")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .accessibilityIdentifier("autoEvolveHistoryCloseBtn")
+                }
+            }
+        }
+        .preferredColorScheme(.light)
+        .onAppear {
+            if expandedId == nil {
+                expandedId = initialExpandedId ?? runs.first?.id
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("autoEvolveHistorySheet")
+    }
+
+    private func historyDetailCard(_ run: AutoEvolveRun) -> some View {
+        let isExpanded = expandedId == run.id
+        let reasonText = AutoEvolvePresentation.formatStopReason(run.stopReason)
+        let lines = AutoEvolvePresentation.formattedSummaryLines(for: run)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    expandedId = isExpanded ? nil : run.id
+                }
+            } label: {
+                HStack(alignment: .center, spacing: 8) {
+                    sheetStatusPill(for: run.status)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(run.scope.shortLabel)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(AutoEvolvePalette.ink)
+                            Text("\(run.currentRound)/\(run.maxRounds) 轮")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(AutoEvolvePalette.brand)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                            Text("\(run.deliveredPrs.count) PR")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(AutoEvolvePalette.secondaryInk)
+                        }
+                        HStack(spacing: 6) {
+                            Text(AutoEvolvePresentation.formatDateTimeShort(run.endedAt ?? run.updatedAt))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(AutoEvolvePalette.mutedInk)
+                            if !reasonText.isEmpty {
+                                Text("· \(reasonText)")
+                                    .font(.caption2)
+                                    .foregroundStyle(AutoEvolvePalette.mutedInk)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AutoEvolvePalette.mutedInk)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("autoEvolveHistorySheetRow-\(run.id)")
+
+            if isExpanded {
+                Divider().overlay(AutoEvolvePalette.divider)
+
+                if let focus = run.focusPrompt?.trimmed, !focus.isEmpty {
+                    HStack(alignment: .top, spacing: 6) {
+                        Text("焦点")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AutoEvolvePalette.brand)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                        Text(focus)
+                            .font(.caption)
+                            .foregroundStyle(AutoEvolvePalette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if !run.deliveredPrs.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(run.deliveredPrs.prefix(4)) { pr in
+                            HStack(spacing: 7) {
+                                Text("#\(pr.number)")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(AutoEvolvePalette.brand)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                                Text(pr.title)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AutoEvolvePalette.ink)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                if !pr.shortSha.isEmpty {
+                                    Text(pr.shortSha)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(AutoEvolvePalette.mutedInk)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(AutoEvolvePalette.surfaceSub, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(lines.prefix(4).enumerated()), id: \.offset) { _, line in
+                        HStack(alignment: .top, spacing: 6) {
+                            Circle()
+                                .fill(AutoEvolvePalette.brand)
+                                .frame(width: 5, height: 5)
+                                .padding(.top, 6)
+                            Text(line)
+                                .font(.caption)
+                                .foregroundStyle(AutoEvolvePalette.secondaryInk)
+                                .lineSpacing(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+
+                Button {
+                    onOpenFullSummary(run)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                        Text("展开完整战报")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(AutoEvolvePalette.brand)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AutoEvolvePalette.brandBorder, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("autoEvolveHistoryOpenFull-\(run.id)")
+            }
+        }
+        .cardContainer()
+    }
+
+    private func sheetStatusPill(for status: AutoEvolveStatus) -> some View {
+        let fg: Color
+        let bg: Color
+        let border: Color
+        switch status {
+        case .completed:
+            fg = AutoEvolvePalette.greenText
+            bg = AutoEvolvePalette.greenFill
+            border = AutoEvolvePalette.greenBorder
+        case .stopped:
+            fg = AutoEvolvePalette.amberText
+            bg = AutoEvolvePalette.amberFill
+            border = AutoEvolvePalette.amberBorder
+        case .failed:
+            fg = AutoEvolvePalette.dangerPressed
+            bg = AutoEvolvePalette.dangerSoft
+            border = AutoEvolvePalette.dangerBorder
+        default:
+            fg = AutoEvolvePalette.brand
+            bg = AutoEvolvePalette.brandSoft
+            border = AutoEvolvePalette.brandBorder
+        }
+        return HStack(spacing: 4) {
+            Circle().fill(fg).frame(width: 6, height: 6)
+            Text(status.label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(fg)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(bg, in: Capsule())
+        .overlay(Capsule().strokeBorder(border, lineWidth: 0.8))
     }
 }

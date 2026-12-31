@@ -295,6 +295,7 @@ final class Workspace: ObservableObject {
     @Published private(set) var weReadLoaded = false
     var isWeReadBound: Bool { weReadBinding?.bound == true }
     @Published private(set) var autoEvolveCurrent: AutoEvolveCurrentResponse?
+    @Published private(set) var autoEvolveHistory: [AutoEvolveRun] = []
     var autoEvolveCompactBadge: AutoEvolveCompactBadge {
         AutoEvolveCompactBadge.from(active: autoEvolveCurrent?.active)
     }
@@ -2769,21 +2770,39 @@ final class Workspace: ObservableObject {
 
     // MARK: - Auto-Evolve (auto-evolve-v1)
 
+    func loadLocalAutoEvolveHistory() {
+        let local = AutoEvolveHistoryStore.load(memberId: me)
+        let serverRecent = autoEvolveCurrent?.recent ?? []
+        autoEvolveHistory = AutoEvolveHistoryStore.merge(serverRecent: serverRecent, localCached: local)
+    }
+
     @discardableResult
     func refreshAutoEvolveCurrent() async throws -> AutoEvolveCurrentResponse {
         guard network.isOnline else {
+            loadLocalAutoEvolveHistory()
             throw APIError.server("当前处于离线状态，联网后可读取或控制自进化会话")
         }
         let snapshot = try await api.autoEvolveCurrent()
         guard !Task.isCancelled else { return snapshot }
         autoEvolveCurrent = snapshot
+        autoEvolveHistory = AutoEvolveHistoryStore.mergeAndPersist(
+            serverRecent: snapshot.recent,
+            memberId: me
+        )
         return snapshot
     }
 
     func refreshAutoEvolveStatusQuietly() async {
-        guard network.isOnline else { return }
+        guard network.isOnline else {
+            loadLocalAutoEvolveHistory()
+            return
+        }
         if let snapshot = try? await api.autoEvolveCurrent(), !Task.isCancelled {
             autoEvolveCurrent = snapshot
+            autoEvolveHistory = AutoEvolveHistoryStore.mergeAndPersist(
+                serverRecent: snapshot.recent,
+                memberId: me
+            )
         }
     }
 
@@ -2826,6 +2845,10 @@ final class Workspace: ObservableObject {
                 recent: Array(nextRecent.prefix(10)),
                 quotaHint: quotaHint,
                 orcaOnline: updated.orcaOnline
+            )
+            autoEvolveHistory = AutoEvolveHistoryStore.mergeAndPersist(
+                serverRecent: nextRecent,
+                memberId: me
             )
         }
         return updated

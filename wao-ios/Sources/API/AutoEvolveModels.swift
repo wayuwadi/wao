@@ -484,6 +484,7 @@ enum AutoEvolvePresentation {
         case "MANUAL_STOP": return "手动一键急停"
         case "DEADLINE_REACHED": return "到达截止时刻自动收口"
         case "MAX_ROUNDS_REACHED": return "达到最大演进轮次"
+        case "ALL_ROUNDS_COMPLETED": return "全部轮次已完成"
         case "QUOTA_FLOOR_REACHED": return "触及剩余额度保护底线"
         case "ORCA_OFFLINE": return "本机 Orca 桌面端离线"
         case "": return ""
@@ -655,5 +656,93 @@ enum AutoEvolvePresentation {
             fallback.append("本次焦点：\(focus)")
         }
         return fallback.map(normalizeChineseParentheses)
+    }
+}
+
+// MARK: - Local History Persistence & Server List Seamless Merge
+
+enum AutoEvolveHistoryStore {
+    static let maxCachedRuns = 20
+    private static let keyPrefix = "wao.autoEvolve.history.v1."
+
+    static func storageKey(for memberId: String) -> String {
+        let clean = memberId.trimmed.isEmpty ? "default" : memberId.trimmed
+        return keyPrefix + clean
+    }
+
+    static func merge(
+        serverRecent: [AutoEvolveRun],
+        localCached: [AutoEvolveRun],
+        limit: Int = maxCachedRuns
+    ) -> [AutoEvolveRun] {
+        var byId: [String: AutoEvolveRun] = [:]
+        for run in localCached where run.status.isTerminal {
+            byId[run.id] = run
+        }
+        // Server copy takes precedence for the same run id
+        for run in serverRecent where run.status.isTerminal {
+            byId[run.id] = run
+        }
+        let sorted = byId.values.sorted { lhs, rhs in
+            let lKey = sortTimestamp(for: lhs)
+            let rKey = sortTimestamp(for: rhs)
+            if lKey != rKey { return lKey > rKey }
+            return lhs.id > rhs.id
+        }
+        return Array(sorted.prefix(max(1, limit)))
+    }
+
+    static func load(
+        memberId: String,
+        defaults: UserDefaults = .standard
+    ) -> [AutoEvolveRun] {
+        guard let data = defaults.data(forKey: storageKey(for: memberId)) else {
+            return []
+        }
+        guard let decoded = try? JSONDecoder().decode([AutoEvolveRun].self, from: data) else {
+            return []
+        }
+        return merge(serverRecent: [], localCached: decoded)
+    }
+
+    @discardableResult
+    static func save(
+        _ runs: [AutoEvolveRun],
+        memberId: String,
+        defaults: UserDefaults = .standard
+    ) -> [AutoEvolveRun] {
+        let normalized = merge(serverRecent: runs, localCached: [])
+        if let data = try? JSONEncoder().encode(normalized) {
+            defaults.set(data, forKey: storageKey(for: memberId))
+        }
+        return normalized
+    }
+
+    @discardableResult
+    static func mergeAndPersist(
+        serverRecent: [AutoEvolveRun],
+        memberId: String,
+        defaults: UserDefaults = .standard
+    ) -> [AutoEvolveRun] {
+        let local = load(memberId: memberId, defaults: defaults)
+        let merged = merge(serverRecent: serverRecent, localCached: local)
+        if let data = try? JSONEncoder().encode(merged) {
+            defaults.set(data, forKey: storageKey(for: memberId))
+        }
+        return merged
+    }
+
+    static func clear(
+        memberId: String,
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.removeObject(forKey: storageKey(for: memberId))
+    }
+
+    private static func sortTimestamp(for run: AutoEvolveRun) -> TimeInterval {
+        if let d = AutoEvolvePresentation.parseTimestamp(run.endedAt) { return d.timeIntervalSince1970 }
+        if let d = AutoEvolvePresentation.parseTimestamp(run.updatedAt) { return d.timeIntervalSince1970 }
+        if let d = AutoEvolvePresentation.parseTimestamp(run.startedAt) { return d.timeIntervalSince1970 }
+        return 0
     }
 }

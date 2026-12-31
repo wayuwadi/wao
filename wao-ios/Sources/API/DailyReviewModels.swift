@@ -1,5 +1,28 @@
 import Foundation
 
+// MARK: - Priority Semantic Tone (PR #440 P2-2: Distinct WCAG AA >= 4.5:1)
+
+enum DailyReviewPriorityTone: String, Equatable, CaseIterable, Sendable {
+    case urgent   // P0: 红底深红字
+    case high     // P1: 暖橙底深橙字
+    case medium   // P2: 青绿底深青字（与小记品牌蓝 #4358D6 明确区分）
+    case low      // P3/其他: 浅灰底深灰字
+
+    static func resolve(priority: String?) -> DailyReviewPriorityTone {
+        let normalized = (priority ?? "").trimmed.uppercased()
+        switch normalized {
+        case "P0", "紧急", "URGENT":
+            return .urgent
+        case "P1", "高", "HIGH":
+            return .high
+        case "P2", "中", "MEDIUM":
+            return .medium
+        default:
+            return .low
+        }
+    }
+}
+
 // MARK: - Daily / Weekly Review Scope
 
 enum DailyReviewScope: String, CaseIterable, Identifiable, Equatable, Sendable {
@@ -384,6 +407,17 @@ enum DailyReviewEngine {
             return "\(hours) 小时"
         }
         return "\(max(1, minutes)) 分钟"
+    }
+
+    /// KPI 格中文简写时长（统一中文单位，消除 `58分` 与 `5h35m` 混排）
+    static func formatCompactDuration(seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        if clamped == 0 { return "0分" }
+        let hours = clamped / 3600
+        let mins = (clamped % 3600) / 60
+        if hours > 0 && mins > 0 { return "\(hours)时\(mins)分" }
+        if hours > 0 { return "\(hours)小时" }
+        return "\(max(1, mins))分"
     }
 
     private static func formatTimeLabel(_ raw: String?, now: Date) -> String? {
