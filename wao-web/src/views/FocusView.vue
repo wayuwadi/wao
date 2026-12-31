@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import TaskProgressCircle from '@/components/task/TaskProgressCircle.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useFocusStore } from '@/stores/focus'
 import { useRoutinesStore } from '@/stores/routines'
@@ -24,6 +24,7 @@ const choices = computed(() => focusTaskChoices(items.value.items,items.value.re
 const visibleChoices = computed(() => choices.value.slice(0,choiceLimit.value))
 watch([taskSearch,includeCompleted],()=>{choiceLimit.value=40})
 const pickerOptions=ref<HTMLElement>()
+const historySearchInput=ref<HTMLInputElement>()
 function pickerKey(event:KeyboardEvent) {
   if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return
   const target=event.target as HTMLElement
@@ -57,6 +58,65 @@ function leavePicker(event: FocusEvent) { if (!(event.currentTarget as HTMLEleme
 const selectedRef = computed(() => items.value.refs[task.value])
 const missingTask = computed(() => !!task.value && !selectedRef.value)
 function start() { void focus.start({ mode: mode.value, minutes: minutes.value, taskId: habitId.value?'':selectedRef.value?.taskId ?? '', subId: habitId.value?'':selectedRef.value?.subId ?? '', ...(habitId.value?{habitId:habitId.value}:{}) }) }
+const canToggleFocus = computed(() =>
+  focus.ready && !focus.conflict && !focus.busy && (
+    !!focus.active || (
+      !missingTask.value
+      && (!habitId.value || (!!habit.value && habit.value.status === 'active' && habit.value.kind === 'habit'))
+      && Number.isInteger(minutes.value) && minutes.value >= 1 && minutes.value <= 180
+    )
+  ),
+)
+function toggleFocus() {
+  if (!canToggleFocus.value) return
+  if (focus.active) void focus.act(focus.active.status === 'running' ? 'pause' : 'resume')
+  else start()
+}
+function clearHistorySearch(event: KeyboardEvent) {
+  if (!historySearch.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  historySearch.value = ''
+}
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+    || target.isContentEditable || !!target.closest('[contenteditable="true"]')
+}
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return !!target.closest('button, a, summary, [role="button"]')
+}
+function hasBlockingOverlay(): boolean {
+  return taskPickerOpen.value || !!ui.modal || ui.searchOpen || ui.helpOpen || !!ui.openTaskId
+    || !!document.querySelector('[role="dialog"], [aria-modal="true"]')
+}
+function handleKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing) return
+  if (event.key === 'Escape' && taskPickerOpen.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    taskPickerOpen.value = false
+    return
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return
+  if (event.key === '/' && !isEditableTarget(event.target) && !isEditableTarget(document.activeElement)
+    && !hasBlockingOverlay() && historySearchInput.value) {
+    event.preventDefault()
+    historySearchInput.value.focus({ preventScroll: true })
+    return
+  }
+  if ((event.code === 'Space' || event.key === ' ') && !event.shiftKey && !event.repeat
+    && !isEditableTarget(event.target) && !isEditableTarget(document.activeElement)
+    && !isInteractiveTarget(event.target) && !isInteractiveTarget(document.activeElement)
+    && !hasBlockingOverlay()) {
+    event.preventDefault()
+    toggleFocus()
+  }
+}
+onMounted(() => { window.addEventListener('keydown', handleKeydown) })
+onUnmounted(() => { window.removeEventListener('keydown', handleKeydown) })
 function chooseMode(value: FocusMode) { mode.value = value; minutes.value = value === 'break' ? 5 : 25 }
 function when(value: number) { return new Date(value).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }
 const duration = (value: number) => `${Math.floor(value / 60_000)} 分钟`
@@ -91,7 +151,7 @@ async function retry() { focus.error = ''; await focus.load() }
         <div class="dial-space"><FocusDial :time="display" :progress="progress" :label="caption" /></div>
         <div class="duration-setting"><label for="focus-minutes">时长</label><input id="focus-minutes" :value="focus.active ? Math.round(focus.active.plannedMs / 60000) : minutes" @input="minutes=Number(($event.target as HTMLInputElement).value)" aria-label="时长（分钟）" type="number" min="1" max="180" :disabled="!!focus.active || !!focus.pendingStart || mode==='stopwatch'" /><span>分钟</span></div>
         <div class="focus-actions">
-          <WaoButton class="main-action" variant="primary" :loading="focus.busy" :disabled="!focus.ready || focus.conflict || (!focus.active && (missingTask || (!!habitId&&(!habit||habit.status!=='active'||habit.kind!=='habit')) || !Number.isInteger(minutes) || minutes<1 || minutes>180))" @click="focus.active ? focus.act(focus.active.status==='running'?'pause':'resume') : start()">{{ focus.active ? focus.active.status==='running' ? '暂停' : '继续专注' : focus.pendingStart ? '重试开始' : '开始' }}</WaoButton>
+          <WaoButton class="main-action" variant="primary" :loading="focus.busy" :disabled="!focus.ready || focus.conflict || (!focus.active && (missingTask || (!!habitId&&(!habit||habit.status!=='active'||habit.kind!=='habit')) || !Number.isInteger(minutes) || minutes<1 || minutes>180))" @click="toggleFocus">{{ focus.active ? focus.active.status==='running' ? '暂停' : '继续专注' : focus.pendingStart ? '重试开始' : '开始' }}</WaoButton>
           <WaoButton class="end-action" :class="{ 'action-placeholder': !focus.active }" :disabled="!focus.active || focus.conflict" :loading="focus.busy" @click="focus.act('finish')">{{ focus.active?.mode==='break' ? '结束休息' : '结束专注' }}</WaoButton>
         </div>
         <p class="timer-hint" :class="{ 'focus-error': missingTask }">{{ missingTask ? '关联任务已不可用，请重新选择。' : '切换页面或刷新，计时仍会保留。' }}</p>
@@ -105,7 +165,7 @@ async function retry() { focus.error = ''; await focus.load() }
           <h2>概览</h2>
           <div class="focus-stats"><div><small>今日专注</small><strong>{{ focus.stats.todayCount }} <span>次</span></strong></div><div><small>今日时长</small><strong>{{ Math.floor(focus.stats.todayMs / 60_000) }} <span>分钟</span></strong></div><div><small>累计专注</small><strong>{{ focus.stats.totalCount }} <span>次</span></strong></div><div><small>累计时长</small><strong>{{ Math.floor(focus.stats.totalMs / 60_000) }} <span>分钟</span></strong></div></div>
           <section class="focus-history"><h2>专注记录 <small>最近 {{ focus.history.length }} 条 · 仅自己可见</small></h2>
-            <input v-if="focus.history.length>5 || historySearch" v-model="historySearch" type="search" class="history-search" aria-label="搜索专注记录" placeholder="搜索任务、笔记或日期" />
+            <input v-if="focus.history.length>5 || historySearch" ref="historySearchInput" v-model="historySearch" type="search" class="history-search" aria-label="搜索专注记录" placeholder="搜索任务、笔记或日期" @keydown.esc="clearHistorySearch" />
             <p v-if="focus.ready && !recentHistory.length" class="history-empty">{{ historySearch ? '没有匹配的专注记录。' : '还没有记录，从第一段专注开始。' }}</p>
             <ol><li v-for="record in recentHistory" :key="record.id"><i :class="record.mode==='break' ? 'ri-cup-line' : 'ri-timer-line'" aria-hidden="true"></i><div>
               <button v-if="linkedTask(record)" class="history-task-link" :title="record.taskTitle" :aria-label="'打开来源任务 '+record.taskTitle" @click="openHistoryTask(record)">{{ record.taskTitle }}<i class="ri-arrow-right-up-line" aria-hidden="true" /></button>
@@ -135,17 +195,21 @@ a { color: var(--wao-primary-text); text-decoration: none; } small,.timer-hint,.
 .focus-feedback { height: 28px; flex: none; overflow: auto; } .focus-error { color: var(--wao-danger); }
 .focus-columns { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(320px,1fr); grid-template-rows: minmax(0,1fr); flex: 1 0 500px; }
 .timer-panel { display: flex; flex-direction: column; align-items: center; min-height: 0; padding: var(--wao-space-2) var(--wao-space-3); }
-.focus-modes { display: flex; flex: none; padding: 4px; background: var(--wao-bg-sub); border-radius: var(--wao-radius-pill); }
+.focus-modes { display: flex; flex: none; padding: 4px; background: var(--wao-bg-sub); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-pill); }
 button,input,textarea { font: inherit; } button { cursor: pointer; } button:disabled { cursor: default; }
-.focus-modes button { min-height: 32px; padding: 4px var(--wao-space-2); border: 0; border-radius: var(--wao-radius-pill); background: transparent; color: var(--wao-text-3); }
-.focus-modes button[aria-pressed=true] { color: var(--wao-primary-text); background: var(--wao-bg-card); }
+.focus-modes button { min-height: 32px; padding: 4px var(--wao-space-2); border: 1px solid transparent; border-radius: var(--wao-radius-pill); background: transparent; color: var(--wao-text-3); }
+.focus-modes button:hover:not(:disabled) { color: var(--wao-text); }
+.focus-modes button[aria-pressed=true] { color: var(--wao-text); font-weight: 600; background: var(--wao-bg-card); border-color: var(--wao-line); }
 .task-picker { position: relative; margin-top: var(--wao-space-3); width: min(100%,360px); text-align: center; flex: none; }
-.task-trigger { display: inline-flex; align-items: center; justify-content: center; gap: var(--wao-space-1); max-width: 100%; min-height: 36px; padding: 4px var(--wao-space-1); border: 0; background: transparent; color: var(--wao-text-2); }
+.task-trigger { display: inline-flex; align-items: center; justify-content: center; gap: var(--wao-space-1); max-width: 100%; min-height: 36px; padding: 4px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-2); }
+.task-trigger:hover:not(:disabled) { color: var(--wao-text); background: var(--wao-bg-hover); }
 .task-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .unlink-habit { font-size: var(--wao-font-caption); }
 .task-popover { position: absolute; z-index: 30; inset-inline: 0; top: 100%; text-align: left; padding: var(--wao-space-2); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); }
 .task-options { max-height: 240px; overflow: auto; margin-block: var(--wao-space-1); }
 .task-options button { display: flex; align-items: center; gap: var(--wao-space-1); width: 100%; min-height: 40px; border: 0; border-radius: var(--wao-radius-control); padding: var(--wao-space-1); text-align: left; background: transparent; color: var(--wao-text); }
-.task-options button > span:last-of-type { flex: 1; overflow-wrap: anywhere; } .task-options button:hover,.task-options button[aria-pressed=true] { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.task-options button > span:last-of-type { flex: 1; overflow-wrap: anywhere; }
+.task-options button:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.task-options button[aria-pressed=true] { background: var(--wao-bg-hover-2); color: var(--wao-text); font-weight: 550; }
 .dial-space { container-type: size; flex: 1 0 auto; min-height: 180px; width: 100%; display: grid; place-items: center; padding-block: var(--wao-space-2); }
 .dial-space :deep(.focus-dial) { width: min(100%, 340px, 100cqh); margin: 0; }
 .dial-space :deep(svg) { display: block; }
