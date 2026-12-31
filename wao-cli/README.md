@@ -35,6 +35,23 @@ wao pages publish --file dist/index.html --title "交流资料" --slug demo-talk
 
 专用项失效时先在「能力中心 → 我的连接」核对或吊销，`wao auth logout --scope pages` 只移除本机页面凭据，之后可重新申请。普通登出不会删除它。仅需在聊天中查看、交互或下载 HTML 时，无需页面发布授权。
 
+### Mac 画板（Excalidraw）
+
+支持独立申请或复用 WAO 画板授权，不影响现有小记/待办或页面发布凭据：
+
+```sh
+export WAO_URL=https://wao.wayuwa.cn/api/mcp/workspace
+wao auth login --mac --scope drawings
+wao auth status --scope drawings --output json
+wao drawings list --keyword "架构" --limit 20 --output json
+wao drawings get DR_ID --include-scene --output json
+wao drawings create --title "架构看板" --scene-file board.excalidraw --output json
+wao drawings update DR_ID --expected-revision 1 --scene-file board.json --output json
+wao drawings share DR_ID --validity 7d --yes --output json
+```
+
+`create` 和 `update` 默认严格私有，绝不生成 `/s/drawing` 公开分享令牌；`update` 强制要求 `--expected-revision` 防止覆盖人工编辑。`wao auth logout --scope drawings` 仅移除本机画板专用凭据。
+
 ### 手动连接与其他实例
 
 在仓库内执行 `cd wao-cli && npm link`，之后可在终端运行 `wao help`。无需安装第三方依赖。

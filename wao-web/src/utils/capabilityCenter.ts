@@ -44,6 +44,11 @@ const actionAliases: Record<string, string> = {
   list_tasks: '查任务 找任务',
   create_task: '建任务 新任务',
   record_daily_note: '记录进展 每日进展',
+  list_drawings: '查画板 画板列表 草图',
+  get_drawing: '读画板 获取画板 草图',
+  create_drawing: '建画板 新建画板 创建草图',
+  update_drawing: '更新画板 保存画板 修改草图',
+  share_drawing: '分享画板 公开画板',
 }
 
 export function matchesCapability(capability: WorkspaceCapability, query: string) {
@@ -78,7 +83,8 @@ export const grantPresets = [
   { id: 'read', title: '只选读取', description: '查询当前可访问内容。' },
   { id: 'notes', title: '记录小记', description: '查询、创建小记与维护标签。' },
   { id: 'projects', title: '维护项目', description: '管理项目、任务与子任务。' },
-  { id: 'daily', title: '日常完整', description: '当前全部工作区操作，包含写入；不含 HTML 发布。' },
+  { id: 'drawings', title: 'WAO 画板', description: '查看、创建、更新和按需分享 Excalidraw 画板。' },
+  { id: 'daily', title: '日常完整', description: '当前全部工作区操作，包含写入；不含 HTML 发布与画板公开分享。' },
   { id: 'devops', title: '仅星狮授权', description: '保存和复用本机的星狮 DevOps 设备授权。' },
   { id: 'mysql', title: '仅 MySQL 授权', description: '保存和复用本机的只读 MySQL 设备授权。' },
   { id: 'applet', title: '仅小程序 Auth 授权', description: '保存和复用本机已授权的小程序会话。' },
@@ -90,9 +96,10 @@ export function presetPermissions(id: string, capabilities: WorkspaceCapability[
   return capabilities
     .filter((capability) => {
       if (id === 'memories') return capability.group === 'memories'
+      if (id === 'drawings') return capability.group === 'drawings'
       if (deviceGrantTypes.includes(id)) return capability.name === `vault_${id}`
       if (
-        ['publish_html', 'report_agy_quota'].includes(capability.name) ||
+        ['publish_html', 'report_agy_quota', 'share_drawing'].includes(capability.name) ||
         ['pets', 'vault', 'memories'].includes(capability.group)
       )
         return false

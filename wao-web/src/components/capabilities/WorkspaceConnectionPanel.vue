@@ -49,6 +49,7 @@ const groupNames: Record<string, string> = {
   tasks: '任务与子任务',
   knowledge: '知识库与目录',
   documents: '文档',
+  drawings: '画板',
   pages: 'HTML 发布',
   pets: 'Pet 仓库',
   vault: '密码本',
@@ -88,8 +89,8 @@ const summary = computed(() => {
   const selected = props.capabilities.filter((c) => permissions.value.includes(c.name))
   return {
     read: selected.filter((c) => c.readOnly).length,
-    write: selected.filter((c) => !c.readOnly && !['publish_html', 'share_pet'].includes(c.name)).length,
-    publish: selected.filter((c) => ['publish_html', 'share_pet'].includes(c.name)).length,
+    write: selected.filter((c) => !c.readOnly && !['publish_html', 'share_pet', 'share_drawing'].includes(c.name)).length,
+    publish: selected.filter((c) => ['publish_html', 'share_pet', 'share_drawing'].includes(c.name)).length,
   }
 })
 function scopeSummary(key: 'projectIds' | 'knowledgeBaseIds') {
@@ -106,6 +107,7 @@ function applyPreset(id: string) {
   draft.value.permissions = presetPermissions(id, props.capabilities)
   selectedPreset.value = id
   if (id === 'memories') group.value = 'memories'
+  if (id === 'drawings') group.value = 'drawings'
   if (id === 'notes') group.value = 'documents'
   if (id === 'projects') group.value = 'tasks'
   if (deviceGrantTypes.includes(id)) group.value = 'vault'

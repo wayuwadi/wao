@@ -263,6 +263,7 @@ const groupNames: Record<string, string> = {
   tasks: '任务与子任务',
   knowledge: '知识库与目录',
   documents: '文档',
+  drawings: '画板',
   pages: 'HTML 发布',
   pets: 'Pet 仓库',
   vault: '密码本',
