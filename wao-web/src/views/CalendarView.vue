@@ -817,6 +817,31 @@ function sourceWarning(start: string, end: string) {
 
 const calendarSearch = ref('')
 const searchPreview = ref<CalEvt | null>(null)
+const highlightedSearchEventKey = ref('')
+let searchHighlightTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearSearchHighlight() {
+  if (searchHighlightTimer !== undefined) {
+    clearTimeout(searchHighlightTimer)
+    searchHighlightTimer = undefined
+  }
+  highlightedSearchEventKey.value = ''
+}
+
+function triggerSearchHighlight(key: string) {
+  if (searchHighlightTimer !== undefined) {
+    clearTimeout(searchHighlightTimer)
+    searchHighlightTimer = undefined
+  }
+  highlightedSearchEventKey.value = key
+  searchHighlightTimer = setTimeout(() => {
+    searchHighlightTimer = undefined
+    if (highlightedSearchEventKey.value === key) {
+      highlightedSearchEventKey.value = ''
+    }
+  }, 1500)
+}
+
 const searchResults = computed(() => {
   const keyword = calendarSearch.value.trim().toLocaleLowerCase()
   if (!keyword) return []
@@ -824,15 +849,56 @@ const searchResults = computed(() => {
     .some((value) => value?.toLocaleLowerCase().includes(keyword))).slice(0, 30)
 })
 
+function findSearchHighlightElement(key: string): HTMLElement | null {
+  const root = calendarRoot.value
+  if (!root) return null
+  const candidates = root.querySelectorAll<HTMLElement>('[data-search-event-key]')
+  for (const el of candidates) {
+    if (el.dataset.searchEventKey === key) return el
+  }
+  return null
+}
+
 async function selectSearchResult(event: CalEvt) {
-  const date = new Date(`${event.date}T00:00:00`)
-  calY.value = date.getFullYear()
-  calM.value = date.getMonth()
-  calD.value = date.getDate()
-  viewMode.value = 'day'
+  const parts = event.date.split('-').map(Number)
+  if (parts.length === 3 && parts.every(Number.isFinite)) {
+    calY.value = parts[0]!
+    calM.value = parts[1]! - 1
+    calD.value = parts[2]!
+  } else {
+    const date = new Date(`${event.date}T00:00:00`)
+    calY.value = date.getFullYear()
+    calM.value = date.getMonth()
+    calD.value = date.getDate()
+  }
+  if (viewMode.value === 'year') viewMode.value = 'day'
   calendarSearch.value = ''
+  searchOpen.value = false
+  searchInput.value?.blur()
   closeNarrowSidebar()
+  const key = eventKey(event)
   await nextTick()
+  let targetEl = findSearchHighlightElement(key)
+  if (!targetEl && viewMode.value === 'month') {
+    viewMode.value = 'day'
+    await nextTick()
+    targetEl = findSearchHighlightElement(key)
+  }
+  if (!targetEl && (viewMode.value === 'day' || viewMode.value === 'week') && !allDayExpanded.value) {
+    allDayExpanded.value = true
+    await nextTick()
+    targetEl = findSearchHighlightElement(key)
+  }
+  if (targetEl) {
+    if (event.time && (viewMode.value === 'day' || viewMode.value === 'week')) {
+      await scrollToAnchorTime(event.time)
+    }
+    if (typeof targetEl.scrollIntoView === 'function') {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+    }
+    triggerSearchHighlight(key)
+    return
+  }
   if (event.go) event.go()
   else searchPreview.value = event
 }
@@ -1435,14 +1501,17 @@ function eventStyle(event: CalEvt) {
   const { start, end } = visibleEventRange(event)
   const layout = eventLayout(event)
   const box = timelineEventBoxStyle(layout)
+  const isSearchHit = highlightedSearchEventKey.value === eventKey(event)
   return {
     left: box.left,
     width: box.width,
     right: 'auto',
     top: `${minuteToTopPx(start)}px`,
     height: `${Math.max(20, durationToPx(end - start))}px`,
-    borderColor: event.color,
-    background: `color-mix(in srgb, ${event.color} 15%, var(--wao-bg-card))`,
+    borderColor: isSearchHit ? 'var(--wao-primary)' : event.color,
+    background: isSearchHit
+      ? 'color-mix(in srgb, var(--wao-primary) 16%, var(--wao-bg-card))'
+      : `color-mix(in srgb, ${event.color} 15%, var(--wao-bg-card))`,
     '--ev-color': event.color,
     '--ev-z': String(layout.zIndex),
   }
@@ -1731,6 +1800,7 @@ watch(() => sources.owner, () => { showAttendance.value = false })
 const searchOpen = ref(false)
 const searchInput = ref<HTMLInputElement | null>(null)
 async function openSearch() {
+  if (!sidebarOpen.value) sidebarOpen.value = true
   searchOpen.value = true
   await nextTick()
   searchInput.value?.focus()
@@ -2033,19 +2103,95 @@ function cancelResize() {
   detachResizeListeners()
   resizing.value = undefined
 }
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  const tag = target.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  return Boolean(target.closest('[contenteditable="true"], [contenteditable=""], [role="textbox"]'))
+}
+
+function hasOpenCalendarModal(): boolean {
+  if (
+    ui.modal ||
+    ui.openTaskId ||
+    ui.searchOpen ||
+    ui.helpOpen ||
+    ui.assistantOpen ||
+    plannerOpen.value ||
+    editing.value ||
+    manageFeeds.value ||
+    preview.value ||
+    searchPreview.value ||
+    showWorkScheduleConfig.value ||
+    legacyDateManager.value ||
+    showTimeAnchorsConfig.value ||
+    showHolidaySettings.value ||
+    activeHoliday.value ||
+    rangePickerOpen.value ||
+    activeAnchorPopover.value
+  ) {
+    return true
+  }
+  return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
+}
+
+async function jumpTodayFromShortcut() {
+  goToday()
+  if (viewMode.value !== 'week' && viewMode.value !== 'day') return
+  await nextTick()
+  await nextTick()
+  const card = calendarRoot.value?.querySelector<HTMLElement>('[data-task-scroll="calendar-content"]')
+  if (!card) return
+  recalcHourPx(card)
+  await nextTick()
+  const fitsWithoutScroll = card.clientHeight > 0 && card.scrollHeight <= card.clientHeight + 1
+  const targetTop = fitsWithoutScroll ? 0 : timelinePosition(card, Math.max(TIMELINE_START_MIN, nowMinutes.value - 60))
+  if (typeof card.scrollTo === 'function') {
+    card.scrollTo({ top: targetTop, behavior: 'smooth' })
+  } else {
+    card.scrollTop = targetTop
+  }
+  rememberCalendarScroll.rememberElement(card)
+}
+
 function onTimelineKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
-  if (pointerDrag.value) {
-    event.preventDefault()
-    cancelPointerDrag()
+  if (event.key === 'Escape') {
+    if (pointerDrag.value) {
+      event.preventDefault()
+      cancelPointerDrag()
+    }
+    if (resizing.value) {
+      event.preventDefault()
+      cancelResize()
+    }
+    if (selecting.value) {
+      event.preventDefault()
+      selecting.value = null
+    }
+    return
   }
-  if (resizing.value) {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
+  if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
+  if (hasOpenCalendarModal()) return
+  if (event.key === '/') {
     event.preventDefault()
-    cancelResize()
+    void openSearch()
+    return
   }
-  if (selecting.value) {
+  if (event.key === 't' || event.key === 'T') {
     event.preventDefault()
-    selecting.value = null
+    void jumpTodayFromShortcut()
+    return
+  }
+  if (event.key === '[') {
+    event.preventDefault()
+    shift(-1)
+    return
+  }
+  if (event.key === ']') {
+    event.preventDefault()
+    shift(1)
   }
 }
 onMounted(() => window.addEventListener('keydown', onTimelineKeydown))
@@ -2054,6 +2200,7 @@ onBeforeUnmount(() => {
   detachPointerDragListeners()
   detachResizeListeners()
   if (suppressClickTimer) clearTimeout(suppressClickTimer)
+  clearSearchHighlight()
 })
 watch([viewMode, selectedDate], () => {
   cancelPointerDrag()
@@ -2071,6 +2218,7 @@ watch(plannerIdentity,()=>{
   selectedDayEventKey.value = null
   calendarSearch.value=''
   searchPreview.value=null
+  clearSearchHighlight()
   showRhythm.value=false
 })
 function startEventDrag(e:CalEvt,event:DragEvent){
@@ -2224,7 +2372,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
       <div v-show="sidebarOpen" class="agenda-sidebar-pane" :style="{ width: `${sidebarWidth}px` }">
       <aside v-scroll-indicator class="agenda-sidebar" aria-label="日程导航">
         <AgendaMiniMonth :selected="selectedDate" :today="data.today" :days="markedDays" :labels="DOWS" @select="selectedDate=$event;closeNarrowSidebar()" />
-        <div class="calendar-search" :class="{ expanded: searchOpen || calendarSearch }" @focusout="!calendarSearch && (searchOpen = false)"><button class="search-toggle" type="button" aria-label="展开日程搜索" :aria-expanded="searchOpen || !!calendarSearch" @click="openSearch"><i class="ri-search-line"></i></button><input ref="searchInput" v-model="calendarSearch" type="search" aria-label="搜索日程事项" placeholder="搜索日程、任务、节日…" @keydown.esc="closeSearch" /><div v-if="calendarSearch.trim()" class="calendar-search-results"><button v-for="(result, index) in searchResults" :key="`${result.date}-${result.title}-${index}`" type="button" @click="selectSearchResult(result)"><span class="search-result-date">{{ result.date }}</span><span><b>{{ result.title }}</b><small>{{ result.kind }}<template v-if="result.sourceLabel"> · {{ result.sourceLabel }}</template></small></span></button><div v-if="!searchResults.length" class="calendar-search-empty">没有找到匹配事项</div></div></div>
+        <div class="calendar-search" :class="{ expanded: searchOpen || calendarSearch }" @focusout="!calendarSearch && (searchOpen = false)"><button class="search-toggle" type="button" aria-label="展开日程搜索" title="搜索日程 (/)" :aria-expanded="searchOpen || !!calendarSearch" @click="openSearch"><i class="ri-search-line"></i></button><input ref="searchInput" v-model="calendarSearch" type="search" aria-label="搜索日程事项" placeholder="搜索日程、任务、节日…" @keydown.esc="closeSearch" /><div v-if="calendarSearch.trim()" class="calendar-search-results"><button v-for="(result, index) in searchResults" :key="`${result.date}-${result.title}-${index}`" type="button" @click="selectSearchResult(result)"><span class="search-result-date wao-tabular">{{ result.date }}</span><span><b>{{ result.title }}</b><small><template v-if="result.time"><span class="wao-tabular">{{ result.time }}<template v-if="result.endTime">–{{ result.endTime }}</template></span> · </template>{{ result.kind }}<template v-if="result.sourceLabel"> · {{ result.sourceLabel }}</template></small></span></button><div v-if="!searchResults.length" class="calendar-search-empty">没有找到匹配事项</div></div></div>
         <div class="source-list sidebar-group">
           <button
             type="button"
@@ -2395,9 +2543,9 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
           <div class="cal-heading-row">
             <WaoButton variant="ghost" class="sidebar-btn" aria-label="日程侧栏" :aria-expanded="sidebarOpen" @click="sidebarOpen=!sidebarOpen"><i class="ri-menu-line" /></WaoButton>
             <div class="date-navigation" aria-label="日期导航">
-              <button class="today-btn" aria-label="回到今天" @click="goToday">今天</button>
-              <button class="nav-btn" aria-label="上一时间段" @click="shift(-1)"><i class="ri-arrow-left-s-line"></i></button>
-              <button class="nav-btn" aria-label="下一时间段" @click="shift(1)"><i class="ri-arrow-right-s-line"></i></button>
+              <button class="today-btn" aria-label="回到今天" title="回到今天 (T)" @click="goToday">今天</button>
+              <button class="nav-btn" aria-label="上一时间段" title="上一时间段 ([)" @click="shift(-1)"><i class="ri-arrow-left-s-line"></i></button>
+              <button class="nav-btn" aria-label="下一时间段" title="下一时间段 (])" @click="shift(1)"><i class="ri-arrow-right-s-line"></i></button>
               <div ref="rangePickerWrap" class="range-picker-wrap">
                 <button
                   type="button"
@@ -2478,7 +2626,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 v-for="(ev, ei) in dy.items"
                 :key="ei"
                 class="event"
-                :class="{ past: pastEvent(ev), completed: ev.completed, 'task-execution': ev.taskId && !ev.deadline, 'task-deadline': ev.taskId && ev.deadline }"
+                :data-search-event-key="eventKey(ev)"
+                :class="{ past: pastEvent(ev), completed: ev.completed, 'task-execution': ev.taskId && !ev.deadline, 'task-deadline': ev.taskId && ev.deadline, 'is-search-highlight': highlightedSearchEventKey === eventKey(ev) }"
                 :aria-label="(ev.time ? ev.time + ' ' : '') + ev.title"
                 :title="(ev.time ? `${ev.time} ${ev.tooltip || ev.title}` : (ev.tooltip || ev.title)) + (ev.taskId ? '（拖动只调整执行安排）' : '')"
                 :draggable="!resizing && (!!ev.agenda || !!ev.taskId && !ev.completed)"
@@ -2569,7 +2718,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                     v-for="(ev, ei) in visibleAllDayItems(day)"
                     :key="`ad-${eventKey(ev)}-${ei}`"
                     class="all-day-item"
-                    :class="allDayItemClass(ev)"
+                    :data-search-event-key="eventKey(ev)"
+                    :class="[allDayItemClass(ev), { 'is-search-highlight': highlightedSearchEventKey === eventKey(ev) }]"
                     :style="ev.source === 'external' ? { '--ext-color': ev.color } : undefined"
                     :draggable="!resizing && (!!ev.agenda || (!!ev.taskId && !ev.completed))"
                     @contextmenu="ev.taskId && ($event.preventDefault(), editCalendarTask(ev.taskId))"
@@ -2745,6 +2895,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 v-for="(event, eventIndex) in day.items.filter(isTimelineEventVisible)"
                 :key="eventIndex"
                 class="timeline-event"
+                :data-search-event-key="eventKey(event)"
                 :aria-label="`${displayEventStart(event)}–${displayEventEnd(event)} ${event.title}`"
                 :data-short="isShortTimelineEvent(event)"
                 :data-stack-depth="eventLayout(event).stackDepth"
@@ -2758,6 +2909,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                   'is-stacked': eventLayout(event).stackDepth > 0,
                   'is-selected': isEventSelected(event),
                   'is-focused-timebox': Boolean(focusedTaskId && event.taskId === focusedTaskId && !event.deadline),
+                  'is-search-highlight': highlightedSearchEventKey === eventKey(event),
                   'is-drag-origin': pointerDrag?.active && pointerDrag.eventKey === eventKey(event),
                   'is-resizing': resizing?.eventKey === eventKey(event),
                   'task-execution': event.taskId && !event.deadline,
@@ -2978,6 +3130,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 :key="`ins-ad-${eventKey(item)}-${idx}`"
                 type="button"
                 class="day-inspector-item"
+                :data-search-event-key="eventKey(item)"
+                :class="{ 'is-search-highlight': highlightedSearchEventKey === eventKey(item) }"
                 @click="selectDayEvent(item)"
               >
                 <span class="day-inspector-dot" :style="{ background: item.color }" />
@@ -2994,6 +3148,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 :key="`ins-tm-${eventKey(item)}-${idx}`"
                 type="button"
                 class="day-inspector-item"
+                :data-search-event-key="eventKey(item)"
+                :class="{ 'is-search-highlight': highlightedSearchEventKey === eventKey(item) }"
                 @click="selectDayEvent(item)"
               >
                 <span class="day-inspector-dot" :style="{ background: item.color }" />
@@ -3936,6 +4092,17 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   outline-offset: 1px;
   box-shadow: var(--wao-shadow-pop);
   z-index: 22;
+}
+.timeline-event.is-search-highlight,
+.all-day-item.is-search-highlight,
+.event.is-search-highlight,
+.day-inspector-item.is-search-highlight {
+  outline: 2px solid color-mix(in srgb, var(--wao-primary) 78%, transparent);
+  outline-offset: 1px;
+  background: color-mix(in srgb, var(--wao-primary) 16%, var(--wao-bg-card));
+  box-shadow: var(--wao-focus-ring);
+  transition: outline-color 0.24s ease, background-color 0.24s ease, box-shadow 0.24s ease;
+  z-index: 23;
 }
 .timeline-event .ev-card-title {
   display: flex;
@@ -5665,8 +5832,6 @@ button.holiday-status { cursor: pointer; }
   font-weight: 500;
   line-height: 1.45;
   cursor: pointer;
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
 }
 .anchor-early-chip:hover,
 .anchor-early-chip:focus-visible {
@@ -5698,8 +5863,6 @@ button.holiday-status { cursor: pointer; }
   white-space: nowrap;
   cursor: pointer;
   opacity: var(--anchor-pill-opacity, 0.65);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
   transition: opacity 0.22s ease, right 0.22s ease, top 0.22s ease, background-color 0.22s ease, border-color 0.22s ease;
 }
 .timeline:not(.single) .anchor-pill {
