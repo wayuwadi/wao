@@ -1,3 +1,4 @@
+use chrono::{DateTime, FixedOffset};
 use semver::Version;
 use serde::Deserialize;
 use std::{
@@ -10,6 +11,14 @@ use super::orca_monitor::OrcaNeedsYouSnapshot;
 const MAIN_BUILD_DIR: &str = "Library/Application Support/WAO-Main-Build";
 const MAX_AVAILABLE_JSON_BYTES: u64 = 65_536;
 const MAX_STATUS_FILE_BYTES: u64 = 1_024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct AgyQuotaTraySnapshot {
+    pub(crate) weekly_remaining_percent: Option<u8>,
+    pub(crate) five_hour_remaining_percent: Option<u8>,
+    pub(crate) next_reset_epoch_secs: Option<i64>,
+    pub(crate) offline: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum AutoEvolveTrayStatus {
@@ -203,6 +212,62 @@ pub(crate) fn format_remaining_duration(remaining_secs: i64) -> String {
     }
 }
 
+pub(crate) fn format_agy_quota_reset_time(reset_epoch_secs: i64, now_epoch_secs: i64) -> String {
+    if reset_epoch_secs <= now_epoch_secs {
+        return "即将刷新".to_owned();
+    }
+    let Some(shanghai) = FixedOffset::east_opt(8 * 3600) else {
+        return "即将刷新".to_owned();
+    };
+    let (Some(reset_utc), Some(now_utc)) = (
+        DateTime::from_timestamp(reset_epoch_secs, 0),
+        DateTime::from_timestamp(now_epoch_secs, 0),
+    ) else {
+        return "即将刷新".to_owned();
+    };
+    let reset_dt = reset_utc.with_timezone(&shanghai);
+    let now_dt = now_utc.with_timezone(&shanghai);
+    if reset_dt.date_naive() == now_dt.date_naive() {
+        format!("{} 刷新", reset_dt.format("%H:%M"))
+    } else {
+        format!("{} 刷新", reset_dt.format("%m-%d %H:%M"))
+    }
+}
+
+pub(crate) fn format_agy_quota_status_label(
+    snap: &AgyQuotaTraySnapshot,
+    now_epoch_secs: i64,
+) -> String {
+    let mut metrics = Vec::with_capacity(2);
+    if let Some(weekly) = snap.weekly_remaining_percent {
+        metrics.push(format!("周 {}%", weekly.min(100)));
+    }
+    if let Some(five_hour) = snap.five_hour_remaining_percent {
+        metrics.push(format!("5h {}%", five_hour.min(100)));
+    }
+    if metrics.is_empty() {
+        return if snap.offline {
+            "⚡ AGY 额度 · 离线（暂不可用）".to_owned()
+        } else {
+            "⚡ AGY 额度 · 暂不可用".to_owned()
+        };
+    }
+    let joined = metrics.join(" · ");
+    if snap.offline {
+        return format!("⚡ AGY 额度 · {joined}（离线快照）");
+    }
+    if let Some(reset_secs) = snap.next_reset_epoch_secs.filter(|&ts| ts > 0) {
+        let reset_text = format_agy_quota_reset_time(reset_secs, now_epoch_secs);
+        format!("⚡ AGY 额度 · {joined} · {reset_text}")
+    } else if snap.weekly_remaining_percent == Some(100)
+        && snap.five_hour_remaining_percent == Some(100)
+    {
+        format!("⚡ AGY 额度 · {joined} · 满额待用")
+    } else {
+        format!("⚡ AGY 额度 · {joined}")
+    }
+}
+
 pub(crate) fn format_auto_evolve_status_label(
     snap: &AutoEvolveTraySnapshot,
     now_epoch_secs: i64,
@@ -280,11 +345,18 @@ impl TrayMenuEntry {
 
 pub(crate) fn build_tray_menu_entries(
     orca_snapshot: Option<&OrcaNeedsYouSnapshot>,
+    agy_quota: &AgyQuotaTraySnapshot,
     auto_evolve: &AutoEvolveTraySnapshot,
     update: &MainBuildUpdateSnapshot,
     now_epoch_secs: i64,
 ) -> Vec<TrayMenuEntry> {
-    let mut entries = Vec::with_capacity(32);
+    let mut entries = Vec::with_capacity(34);
+
+    // 0. 托盘顶部实时 AGY 额度余量只读展示
+    entries.push(TrayMenuEntry::disabled(
+        "agy-quota-status",
+        format_agy_quota_status_label(agy_quota, now_epoch_secs),
+    ));
 
     // 1. 菜单栏快捷中控（高频模块一键直达）
     entries.push(TrayMenuEntry::enabled("open", "打开 WAO"));
@@ -298,7 +370,7 @@ pub(crate) fn build_tray_menu_entries(
     entries.push(TrayMenuEntry::enabled("voice-recordings", "录音纪要"));
     entries.push(TrayMenuEntry::Separator);
 
-    // 2. 自进化实时状态与一键急停
+    // 2. 自进化实时状态与一键急停 / 空闲态一键唤起
     entries.push(TrayMenuEntry::disabled(
         "auto-evolve-status",
         format_auto_evolve_status_label(auto_evolve, now_epoch_secs),
@@ -307,6 +379,11 @@ pub(crate) fn build_tray_menu_entries(
         entries.push(TrayMenuEntry::enabled(
             "auto-evolve-emergency-stop",
             "🛑 紧急停止自进化",
+        ));
+    } else if auto_evolve.status == AutoEvolveTrayStatus::Idle {
+        entries.push(TrayMenuEntry::enabled(
+            "auto-evolve-open",
+            "✨ 开启自进化…",
         ));
     }
     entries.push(TrayMenuEntry::Separator);
@@ -390,6 +467,29 @@ pub(crate) fn build_tray_menu_entries(
 
     entries.push(TrayMenuEntry::Quit);
     entries
+}
+
+pub(crate) fn resolve_tray_quick_action(event_id: &str) -> Option<&'static str> {
+    match event_id {
+        "file-pick" => Some("file-pick"),
+        "file-folder" => Some("file-folder"),
+        "wao-settings" => Some("settings"),
+        "auto-evolve-open" => Some("auto-evolve"),
+        "open" => Some("open"),
+        "home" => Some("home"),
+        "global-search" => Some("global-search"),
+        "daily-review" => Some("daily-review"),
+        "voice-recordings" => Some("voice-recordings"),
+        "tray-update-restart" => Some("tray-update-restart"),
+        "task" => Some("task"),
+        "todo" => Some("todo"),
+        "note" => Some("note"),
+        "drawing" => Some("drawing"),
+        "vault" => Some("vault"),
+        "calendar" => Some("calendar"),
+        "lookup" => Some("lookup"),
+        _ => None,
+    }
 }
 
 pub(crate) fn tray_menu_signature(entries: &[TrayMenuEntry]) -> String {
@@ -503,15 +603,17 @@ mod tests {
     fn tray_menu_builds_all_states_with_unique_ids_and_expected_copy() {
         let now = 1_798_640_000_i64;
 
-        // 1. 空闲态 + 已是最新：不露出急停按钮与重启更新按钮
+        // 1. 空闲态 + 已是最新：不露出急停按钮与重启更新按钮，但露出「✨ 开启自进化…」
         let idle_entries = build_tray_menu_entries(
             None,
+            &AgyQuotaTraySnapshot::default(),
             &AutoEvolveTraySnapshot::default(),
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
             now,
         );
         assert_unique_ids_and_no_sensitive_leaks(&idle_entries);
         let idle_tree = render_tray_menu_tree(&idle_entries);
+        assert!(idle_tree.contains("[status] (agy-quota-status) ⚡ AGY 额度 · 暂不可用"));
         assert!(idle_tree.contains("(home) 打开主页"));
         assert!(idle_tree.contains("[action] (global-search) 全局搜索（⌘K）"));
         assert!(idle_tree.contains("[action] (daily-review) 今日复盘"));
@@ -520,11 +622,12 @@ mod tests {
         assert!(idle_tree.contains("(weread-boss-hide) 老板键切换（⌘⇧B）"));
         assert!(idle_tree.contains("(voice-recordings) 录音纪要"));
         assert!(idle_tree.contains("(auto-evolve-status) ✨ 自进化 · 空闲"));
+        assert!(idle_tree.contains("[action] (auto-evolve-open) ✨ 开启自进化…"));
         assert!(!idle_tree.contains("auto-evolve-emergency-stop"));
         assert!(idle_tree.contains("(update-version-status) 版本 v2.0.0-alpha.2016 · 已是最新"));
         assert!(!idle_tree.contains("tray-update-restart"));
 
-        // 2. 自进化运行中：清晰显示轮次、剩余时间，并露出「紧急停止自进化」
+        // 2. 自进化运行中：清晰显示轮次、剩余时间，并露出「紧急停止自进化」（不露出开启项）
         let running_snap = AutoEvolveTraySnapshot {
             run_id: Some("run-wave4-1".to_owned()),
             status: AutoEvolveTrayStatus::Running,
@@ -535,6 +638,7 @@ mod tests {
         };
         let running_entries = build_tray_menu_entries(
             None,
+            &AgyQuotaTraySnapshot::default(),
             &running_snap,
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
             now,
@@ -543,8 +647,9 @@ mod tests {
         let running_tree = render_tray_menu_tree(&running_entries);
         assert!(running_tree.contains("✨ 自进化 · 运行中（第 2/5 轮 · 剩余 1 小时 15 分钟）"));
         assert!(running_tree.contains("[action] (auto-evolve-emergency-stop) 🛑 紧急停止自进化"));
+        assert!(!running_tree.contains("auto-evolve-open"));
 
-        // 3. 自进化停止中（STOPPING）：显示急停收敛中并保留急停入口
+        // 3. 自进化停止中（STOPPING）：显示急停收敛中并保留急停入口（不露出开启项）
         let stopping_snap = AutoEvolveTraySnapshot {
             run_id: Some("run-wave4-1".to_owned()),
             status: AutoEvolveTrayStatus::Stopping,
@@ -555,6 +660,7 @@ mod tests {
         };
         let stopping_entries = build_tray_menu_entries(
             None,
+            &AgyQuotaTraySnapshot::default(),
             &stopping_snap,
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
             now,
@@ -563,6 +669,7 @@ mod tests {
         let stopping_tree = render_tray_menu_tree(&stopping_entries);
         assert!(stopping_tree.contains("✨ 自进化 · 急停收敛中（第 2/5 轮 · 剩余 10 分钟）"));
         assert!(stopping_tree.contains("[action] (auto-evolve-emergency-stop) 🛑 紧急停止自进化"));
+        assert!(!stopping_tree.contains("auto-evolve-open"));
 
         // 4. 新包就绪态：显示当前版本 vs 目标版本，并露出「一键重启更新」
         let ready_update = MainBuildUpdateSnapshot {
@@ -574,6 +681,7 @@ mod tests {
         };
         let ready_entries = build_tray_menu_entries(
             None,
+            &AgyQuotaTraySnapshot::default(),
             &AutoEvolveTraySnapshot::default(),
             &ready_update,
             now,
@@ -583,9 +691,13 @@ mod tests {
         assert!(ready_tree.contains("版本 v2.0.0-alpha.2015 → v2.0.0-alpha.2016（新包已就绪）"));
         assert!(ready_tree.contains("[action] (tray-update-restart) 一键重启更新（v2.0.0-alpha.2016）"));
 
-        // 5. 离线态：不显示急停项，文案优雅降级
+        // 5. 离线态：不显示急停项也不显示开启项，文案优雅降级
         let offline_entries = build_tray_menu_entries(
             None,
+            &AgyQuotaTraySnapshot {
+                offline: true,
+                ..Default::default()
+            },
             &AutoEvolveTraySnapshot {
                 status: AutoEvolveTrayStatus::Offline,
                 ..Default::default()
@@ -595,8 +707,10 @@ mod tests {
         );
         assert_unique_ids_and_no_sensitive_leaks(&offline_entries);
         let offline_tree = render_tray_menu_tree(&offline_entries);
+        assert!(offline_tree.contains("[status] (agy-quota-status) ⚡ AGY 额度 · 离线（暂不可用）"));
         assert!(offline_tree.contains("✨ 自进化 · 离线（等待联网）"));
         assert!(!offline_tree.contains("auto-evolve-emergency-stop"));
+        assert!(!offline_tree.contains("auto-evolve-open"));
     }
 
     #[test]
@@ -715,14 +829,22 @@ mod tests {
     #[test]
     fn offscreen_menu_tree_inspection_for_three_core_states() {
         let now = 1_798_640_000_i64;
+        let quota_snap = AgyQuotaTraySnapshot {
+            weekly_remaining_percent: Some(93),
+            five_hour_remaining_percent: Some(96),
+            next_reset_epoch_secs: Some(now + 3600),
+            offline: false,
+        };
         let idle = build_tray_menu_entries(
             None,
+            &quota_snap,
             &AutoEvolveTraySnapshot::default(),
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
             now,
         );
         let running = build_tray_menu_entries(
             None,
+            &quota_snap,
             &AutoEvolveTraySnapshot {
                 run_id: Some("run-inspect-1".to_owned()),
                 status: AutoEvolveTrayStatus::Running,
@@ -736,6 +858,12 @@ mod tests {
         );
         let update_ready = build_tray_menu_entries(
             None,
+            &AgyQuotaTraySnapshot {
+                weekly_remaining_percent: Some(88),
+                five_hour_remaining_percent: Some(74),
+                next_reset_epoch_secs: None,
+                offline: true,
+            },
             &AutoEvolveTraySnapshot::default(),
             &MainBuildUpdateSnapshot {
                 current_version: "2.0.0-alpha.2015".to_owned(),
@@ -765,11 +893,18 @@ mod tests {
         let now = 1_798_640_000_i64;
         let entries = build_tray_menu_entries(
             None,
+            &AgyQuotaTraySnapshot::default(),
             &AutoEvolveTraySnapshot::default(),
             &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
             now,
         );
         assert_unique_ids_and_no_sensitive_leaks(&entries);
+
+        // AGY 额度状态必须位于菜单最顶部（索引 0）且为只读状态项
+        assert!(matches!(
+            entries.first(),
+            Some(TrayMenuEntry::Item { id, enabled: false, .. }) if id == "agy-quota-status"
+        ));
 
         let search_pos = entries
             .iter()
@@ -810,5 +945,141 @@ mod tests {
             search_pos < review_pos,
             "global-search should appear before daily-review"
         );
+    }
+
+    #[test]
+    fn agy_quota_tray_label_covers_online_reset_times_full_partial_and_offline_degrade() {
+        // 2026-12-31 09:00:00 +08:00 = 2026-12-31T01:00:00Z
+        let now = DateTime::parse_from_rfc3339("2026-12-31T09:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let same_day_reset = DateTime::parse_from_rfc3339("2026-12-31T14:35:00+08:00")
+            .unwrap()
+            .timestamp();
+        let next_day_reset = DateTime::parse_from_rfc3339("2027-01-03T18:20:00+08:00")
+            .unwrap()
+            .timestamp();
+
+        // 1. 当日刷新：显示 HH:MM 刷新
+        assert_eq!(
+            format_agy_quota_status_label(
+                &AgyQuotaTraySnapshot {
+                    weekly_remaining_percent: Some(93),
+                    five_hour_remaining_percent: Some(96),
+                    next_reset_epoch_secs: Some(same_day_reset),
+                    offline: false,
+                },
+                now,
+            ),
+            "⚡ AGY 额度 · 周 93% · 5h 96% · 14:35 刷新"
+        );
+
+        // 2. 跨日刷新：显示 MM-DD HH:MM 刷新
+        assert_eq!(
+            format_agy_quota_status_label(
+                &AgyQuotaTraySnapshot {
+                    weekly_remaining_percent: Some(82),
+                    five_hour_remaining_percent: Some(100),
+                    next_reset_epoch_secs: Some(next_day_reset),
+                    offline: false,
+                },
+                now,
+            ),
+            "⚡ AGY 额度 · 周 82% · 5h 100% · 01-03 18:20 刷新"
+        );
+
+        // 3. 已到期刷新时间：显示「即将刷新」
+        assert_eq!(
+            format_agy_quota_status_label(
+                &AgyQuotaTraySnapshot {
+                    weekly_remaining_percent: Some(60),
+                    five_hour_remaining_percent: Some(12),
+                    next_reset_epoch_secs: Some(now - 5),
+                    offline: false,
+                },
+                now,
+            ),
+            "⚡ AGY 额度 · 周 60% · 5h 12% · 即将刷新"
+        );
+
+        // 4. 双满额无刷新时间：显示「满额待用」
+        assert_eq!(
+            format_agy_quota_status_label(
+                &AgyQuotaTraySnapshot {
+                    weekly_remaining_percent: Some(100),
+                    five_hour_remaining_percent: Some(100),
+                    next_reset_epoch_secs: None,
+                    offline: false,
+                },
+                now,
+            ),
+            "⚡ AGY 额度 · 周 100% · 5h 100% · 满额待用"
+        );
+
+        // 5. 仅周额度或仅 5h 额度可用
+        assert_eq!(
+            format_agy_quota_status_label(
+                &AgyQuotaTraySnapshot {
+                    weekly_remaining_percent: Some(75),
+                    five_hour_remaining_percent: None,
+                    next_reset_epoch_secs: Some(next_day_reset),
+                    offline: false,
+                },
+                now,
+            ),
+            "⚡ AGY 额度 · 周 75% · 01-03 18:20 刷新"
+        );
+        assert_eq!(
+            format_agy_quota_status_label(
+                &AgyQuotaTraySnapshot {
+                    weekly_remaining_percent: None,
+                    five_hour_remaining_percent: Some(48),
+                    next_reset_epoch_secs: Some(same_day_reset),
+                    offline: false,
+                },
+                now,
+            ),
+            "⚡ AGY 额度 · 5h 48% · 14:35 刷新"
+        );
+
+        // 6. 在线空数据 / 离线无缓存 / 离线有缓存优雅降级
+        assert_eq!(
+            format_agy_quota_status_label(&AgyQuotaTraySnapshot::default(), now),
+            "⚡ AGY 额度 · 暂不可用"
+        );
+        assert_eq!(
+            format_agy_quota_status_label(
+                &AgyQuotaTraySnapshot {
+                    offline: true,
+                    ..Default::default()
+                },
+                now,
+            ),
+            "⚡ AGY 额度 · 离线（暂不可用）"
+        );
+        assert_eq!(
+            format_agy_quota_status_label(
+                &AgyQuotaTraySnapshot {
+                    weekly_remaining_percent: Some(91),
+                    five_hour_remaining_percent: Some(85),
+                    next_reset_epoch_secs: Some(same_day_reset),
+                    offline: true,
+                },
+                now,
+            ),
+            "⚡ AGY 额度 · 周 91% · 5h 85%（离线快照）"
+        );
+    }
+
+    #[test]
+    fn tray_quick_action_routing_maps_auto_evolve_and_regression_items() {
+        assert_eq!(resolve_tray_quick_action("auto-evolve-open"), Some("auto-evolve"));
+        assert_eq!(resolve_tray_quick_action("global-search"), Some("global-search"));
+        assert_eq!(resolve_tray_quick_action("daily-review"), Some("daily-review"));
+        assert_eq!(resolve_tray_quick_action("tray-update-restart"), Some("tray-update-restart"));
+        assert_eq!(resolve_tray_quick_action("wao-settings"), Some("settings"));
+        assert_eq!(resolve_tray_quick_action("agy-quota-status"), None);
+        assert_eq!(resolve_tray_quick_action("auto-evolve-status"), None);
+        assert_eq!(resolve_tray_quick_action("unknown-id"), None);
     }
 }

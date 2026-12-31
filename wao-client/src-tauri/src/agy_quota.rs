@@ -10,11 +10,11 @@ use std::{
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::{read, Result, State, HOST};
+use super::{read, tray_hub::AgyQuotaTraySnapshot, Result, State, HOST};
 
 const MAX_STDOUT_BYTES: usize = 524_288;
 const MAX_GROUPS: usize = 10;
@@ -50,6 +50,204 @@ const ALLOWED_ENV: &[&str] = &[
 ];
 
 static SYNC_GUARD: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SharedAgyQuotaState(pub(crate) Arc<Mutex<AgyQuotaTraySnapshot>>);
+
+impl SharedAgyQuotaState {
+    pub(crate) fn snapshot(&self) -> AgyQuotaTraySnapshot {
+        match self.0.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    pub(crate) fn update(&self, next: AgyQuotaTraySnapshot) -> bool {
+        let mut guard = match self.0.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if *guard == next {
+            return false;
+        }
+        *guard = next;
+        true
+    }
+
+    pub(crate) fn mark_offline(&self) -> bool {
+        let mut guard = match self.0.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.offline {
+            return false;
+        }
+        guard.offline = true;
+        true
+    }
+}
+
+fn current_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn is_gemini_group(group: &Value) -> bool {
+    if group
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.to_ascii_lowercase().contains("gemini"))
+    {
+        return true;
+    }
+    group
+        .get("buckets")
+        .and_then(Value::as_array)
+        .is_some_and(|buckets| {
+            buckets.iter().any(|bucket| {
+                bucket
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.to_ascii_lowercase().starts_with("gemini-"))
+            })
+        })
+}
+
+fn find_window_bucket<'a>(groups: &'a [Value], window: &str) -> Option<&'a Value> {
+    if let Some(gemini_group) = groups.iter().find(|g| is_gemini_group(g)) {
+        if let Some(bucket) = gemini_group
+            .get("buckets")
+            .and_then(Value::as_array)
+            .and_then(|buckets| {
+                buckets
+                    .iter()
+                    .find(|b| b.get("window").and_then(Value::as_str) == Some(window))
+            })
+        {
+            return Some(bucket);
+        }
+    }
+    groups.iter().find_map(|group| {
+        group
+            .get("buckets")
+            .and_then(Value::as_array)
+            .and_then(|buckets| {
+                buckets
+                    .iter()
+                    .find(|b| b.get("window").and_then(Value::as_str) == Some(window))
+            })
+    })
+}
+
+fn bucket_percent(bucket: &Value) -> Option<u8> {
+    let raw = bucket.get("remainingPercent")?;
+    let pct = raw
+        .as_i64()
+        .or_else(|| raw.as_f64().filter(|v| v.is_finite()).map(|v| v.round() as i64))?;
+    Some(pct.clamp(0, 100) as u8)
+}
+
+fn bucket_reset_secs(bucket: &Value) -> Option<i64> {
+    bucket
+        .get("resetsAt")
+        .and_then(Value::as_i64)
+        .filter(|&ts| (1..=MAX_EPOCH_SECONDS).contains(&ts))
+}
+
+pub(crate) fn extract_tray_snapshot_from_groups(
+    groups: &[Value],
+    now_epoch_secs: i64,
+) -> Option<AgyQuotaTraySnapshot> {
+    let weekly_bucket = find_window_bucket(groups, "weekly");
+    let five_hour_bucket = find_window_bucket(groups, "5h");
+
+    let weekly_remaining_percent = weekly_bucket.and_then(bucket_percent);
+    let five_hour_remaining_percent = five_hour_bucket.and_then(bucket_percent);
+    if weekly_remaining_percent.is_none() && five_hour_remaining_percent.is_none() {
+        return None;
+    }
+
+    let five_hour_reset = five_hour_bucket.and_then(bucket_reset_secs);
+    let weekly_reset = weekly_bucket.and_then(bucket_reset_secs);
+    let next_reset_epoch_secs = [five_hour_reset, weekly_reset]
+        .into_iter()
+        .flatten()
+        .filter(|&ts| ts > now_epoch_secs)
+        .min()
+        .or(five_hour_reset)
+        .or(weekly_reset);
+
+    Some(AgyQuotaTraySnapshot {
+        weekly_remaining_percent,
+        five_hour_remaining_percent,
+        next_reset_epoch_secs,
+        offline: false,
+    })
+}
+
+pub(crate) fn extract_tray_snapshot_from_accounts(
+    accounts: &[Value],
+    now_epoch_secs: i64,
+) -> Option<AgyQuotaTraySnapshot> {
+    let extract_account = |account: &Value| {
+        account
+            .get("groups")
+            .and_then(Value::as_array)
+            .and_then(|groups| extract_tray_snapshot_from_groups(groups, now_epoch_secs))
+    };
+    accounts
+        .iter()
+        .filter(|account| account.get("fresh").and_then(Value::as_bool) == Some(true))
+        .find_map(extract_account)
+        .or_else(|| accounts.iter().find_map(extract_account))
+}
+
+fn fetch_remote_accounts(client: &Client) -> std::result::Result<Vec<Value>, ReportError> {
+    let response = client
+        .get(format!("{HOST}/agy-quota"))
+        .timeout(REPORT_TIMEOUT)
+        .send()
+        .map_err(|_| ReportError::Failed("读取服务端 Agy 额度失败".into()))?;
+    let status = response.status().as_u16();
+    if status == 401 {
+        return Err(ReportError::Unauthorized);
+    }
+    if status == 403 {
+        return Err(ReportError::Forbidden);
+    }
+    if !response.status().is_success() {
+        return Err(ReportError::Failed(format!("读取服务端 Agy 额度失败（HTTP {status}）")));
+    }
+    let body: Value = response
+        .json()
+        .map_err(|_| ReportError::Failed("服务端 Agy 额度响应格式无效".into()))?;
+    if body.get("code").and_then(Value::as_i64) != Some(0) {
+        return Err(ReportError::Failed("服务端 Agy 额度返回业务错误".into()));
+    }
+    Ok(body
+        .get("data")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn update_tray_snapshot(app: &AppHandle, snap: AgyQuotaTraySnapshot) {
+    if let Some(shared) = app.try_state::<SharedAgyQuotaState>() {
+        if shared.update(snap) {
+            super::refresh_tray_menu(app);
+        }
+    }
+}
+
+fn mark_tray_snapshot_offline(app: &AppHandle) {
+    if let Some(shared) = app.try_state::<SharedAgyQuotaState>() {
+        if shared.mark_offline() {
+            super::refresh_tray_menu(app);
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum ReportError {
@@ -409,6 +607,11 @@ pub(super) fn sync_now(app: &AppHandle, state: &State, profile: &str, home: &Pat
     }
     match collect_and_report(&session.client, home) {
         Ok(data) => {
+            if let Some(groups) = data.get("groups").and_then(Value::as_array) {
+                if let Some(snap) = extract_tray_snapshot_from_groups(groups, current_epoch_secs()) {
+                    update_tray_snapshot(app, snap);
+                }
+            }
             emit_synced(app);
             Ok(data)
         }
@@ -423,6 +626,8 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
         let mut last_cookies: Option<Arc<reqwest::cookie::Jar>> = None;
         let mut last_success: Option<Instant> = None;
         let mut last_attempt: Option<Instant> = None;
+        let mut last_remote_success: Option<Instant> = None;
+        let mut last_remote_attempt: Option<Instant> = None;
         let mut forbidden_for_session = false;
 
         loop {
@@ -435,9 +640,12 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
                     last_cookies = Some(session.cookies.clone());
                     last_success = None;
                     last_attempt = None;
+                    last_remote_success = None;
+                    last_remote_attempt = None;
                     forbidden_for_session = false;
                 }
 
+                let mut updated_from_local = false;
                 let skip = forbidden_for_session || session.is_admin == Some(false);
                 if !skip {
                     let due_success = last_success
@@ -448,8 +656,18 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
                         last_attempt = Some(Instant::now());
                         if resolve_executable(&home).is_some() {
                             match collect_and_report(&session.client, &home) {
-                                Ok(_) => {
+                                Ok(data) => {
                                     last_success = Some(Instant::now());
+                                    last_remote_success = last_success;
+                                    if let Some(groups) = data.get("groups").and_then(Value::as_array) {
+                                        if let Some(snap) = extract_tray_snapshot_from_groups(
+                                            groups,
+                                            current_epoch_secs(),
+                                        ) {
+                                            update_tray_snapshot(&app, snap);
+                                            updated_from_local = true;
+                                        }
+                                    }
                                     emit_synced(&app);
                                 }
                                 Err(ReportError::Forbidden) => {
@@ -460,11 +678,33 @@ pub(super) fn start(app: AppHandle, home: PathBuf, state: State) {
                         }
                     }
                 }
+
+                if !updated_from_local {
+                    let due_remote_success = last_remote_success
+                        .is_none_or(|prev| prev.elapsed() >= SYNC_INTERVAL);
+                    let due_remote_retry = last_remote_attempt
+                        .is_none_or(|prev| prev.elapsed() >= RETRY_INTERVAL);
+                    if due_remote_success && due_remote_retry {
+                        last_remote_attempt = Some(Instant::now());
+                        if let Ok(accounts) = fetch_remote_accounts(&session.client) {
+                            last_remote_success = Some(Instant::now());
+                            let snap = extract_tray_snapshot_from_accounts(
+                                &accounts,
+                                current_epoch_secs(),
+                            )
+                            .unwrap_or_default();
+                            update_tray_snapshot(&app, snap);
+                        }
+                    }
+                }
             } else {
                 last_cookies = None;
                 last_success = None;
                 last_attempt = None;
+                last_remote_success = None;
+                last_remote_attempt = None;
                 forbidden_for_session = false;
+                mark_tray_snapshot_offline(&app);
             }
             thread::sleep(POLL_INTERVAL);
         }
@@ -586,5 +826,60 @@ mod tests {
         assert!(!is_admin_role(Some("成员")));
         assert!(!is_admin_role(Some("")));
         assert!(!is_admin_role(None));
+    }
+
+    #[test]
+    fn extracts_tray_snapshot_from_parsed_usage_and_server_accounts() {
+        let now = 1_797_600_000_i64;
+        let report = parse_usage(SAMPLE_USAGE_JSON, "mac", "Agy").expect("should parse usage");
+        let groups = report["groups"].as_array().unwrap();
+        let snap = extract_tray_snapshot_from_groups(groups, now)
+            .expect("should extract tray snapshot");
+        assert_eq!(snap.weekly_remaining_percent, Some(93));
+        assert_eq!(snap.five_hour_remaining_percent, Some(96));
+        // 5h reset (1797615334) is earlier than weekly reset (1798122115)
+        assert_eq!(snap.next_reset_epoch_secs, Some(1_797_615_334));
+        assert!(!snap.offline);
+
+        // Server accounts array: prefers fresh account over stale account
+        let accounts = vec![
+            json!({
+                "key": "stale",
+                "fresh": false,
+                "groups": [{
+                    "name": "Gemini Models",
+                    "buckets": [
+                        { "id": "gemini-weekly", "window": "weekly", "remainingPercent": 11, "resetsAt": 1798122115 },
+                        { "id": "gemini-5h", "window": "5h", "remainingPercent": 22, "resetsAt": 1797615334 }
+                    ]
+                }]
+            }),
+            json!({
+                "key": "fresh",
+                "fresh": true,
+                "groups": [{
+                    "name": "Gemini Models",
+                    "buckets": [
+                        { "id": "gemini-weekly", "window": "weekly", "remainingPercent": 88, "resetsAt": 1798122115 },
+                        { "id": "gemini-5h", "window": "5h", "remainingPercent": 79, "resetsAt": 1797615334 }
+                    ]
+                }]
+            }),
+        ];
+        let from_accounts = extract_tray_snapshot_from_accounts(&accounts, now)
+            .expect("should pick fresh account");
+        assert_eq!(from_accounts.weekly_remaining_percent, Some(88));
+        assert_eq!(from_accounts.five_hour_remaining_percent, Some(79));
+
+        // SharedAgyQuotaState offline transition preserves cached values and deduplicates updates
+        let shared = SharedAgyQuotaState::default();
+        assert!(shared.update(from_accounts.clone()));
+        assert!(!shared.update(from_accounts));
+        assert!(shared.mark_offline());
+        assert!(!shared.mark_offline());
+        let offline_snap = shared.snapshot();
+        assert!(offline_snap.offline);
+        assert_eq!(offline_snap.weekly_remaining_percent, Some(88));
+        assert_eq!(offline_snap.five_hour_remaining_percent, Some(79));
     }
 }

@@ -2191,6 +2191,26 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
     }
     return;
   }
+  if (kind === "auto-evolve") {
+    if (updating.value) return;
+    const w = getCurrentWindow();
+    await w.show();
+    await w.unminimize();
+    await w.setFocus();
+    if (updating.value || !session.value) return;
+    closeSettingsDialogIfIdle();
+    try {
+      window.dispatchEvent(new CustomEvent("wao-open-auto-evolve"));
+      window.dispatchEvent(
+        new CustomEvent("wao-local-quick", {
+          detail: { kind: "auto-evolve" },
+        }),
+      );
+    } catch {
+      /* 静默降级：未挂载前端监听时不抛错 */
+    }
+    return;
+  }
   if (kind === "voice-recordings") {
     if (updating.value) return;
     if (!session.value) {
