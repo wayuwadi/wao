@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import HomeRegiaDeck from '@/components/home/HomeRegiaDeck.vue'
 import { __resetOrcaHubForTest } from '@/composables/useOrcaHub'
+import { __resetRegiaCacheForTest, REGIA_CACHE_STORAGE_KEY } from '@/utils/regiaDeck'
 import type { RegiaSnapshotDto } from '@/utils/desktopHost'
 
 const fetchOrcaNodesMock = vi.fn()
@@ -133,6 +135,7 @@ describe('HomeRegiaDeck regia-deck-v2 全景拓扑与零泄漏门禁', () => {
     vi.useFakeTimers()
     setActivePinia(createPinia())
     __resetOrcaHubForTest()
+    __resetRegiaCacheForTest()
     fetchOrcaNodesMock.mockReset()
     delete window.waoOrcaBridge
     delete window.waoOpenExternalLink
@@ -141,6 +144,7 @@ describe('HomeRegiaDeck regia-deck-v2 全景拓扑与零泄漏门禁', () => {
   afterEach(() => {
     wrappers.splice(0).forEach((w) => w.unmount())
     __resetOrcaHubForTest()
+    __resetRegiaCacheForTest()
     delete window.waoOrcaBridge
     delete window.waoOpenExternalLink
     vi.useRealTimers()
@@ -274,6 +278,137 @@ describe('HomeRegiaDeck regia-deck-v2 全景拓扑与零泄漏门禁', () => {
     expect(wrapper.find('[data-testid="regia-tablist"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="regia-bot-card-relay-bot"]').text()).toContain('远程研发 Bot')
 
+    // 冲刷 jsdom localStorage.setItem 内部 0ms StorageEvent 队列，再断言卸载后 0 定时器残留
+    vi.advanceTimersByTime(0)
+    wrapper.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('0ms 秒开命中 localStorage / shallowRef 缓存，后台单飞静默 SWR 绝不清屏并平滑替换', async () => {
+    const cachedSnap = makeV2Snapshot()
+    window.localStorage.setItem(
+      REGIA_CACHE_STORAGE_KEY,
+      JSON.stringify({
+        version: 2,
+        mode: 'desktop',
+        savedAt: Date.now() - 10_000,
+        relayOnlineCount: 0,
+        snapshot: cachedSnap,
+      }),
+    )
+
+    let resolveFresh!: (val: RegiaSnapshotDto) => void
+    const pendingPromise = new Promise<RegiaSnapshotDto>((resolve) => {
+      resolveFresh = resolve
+    })
+    const getRegiaSnapshot = vi.fn().mockReturnValue(pendingPromise)
+
+    window.waoOrcaBridge = {
+      listBots: vi.fn(),
+      send: vi.fn(),
+      openBot: vi.fn().mockResolvedValue(true),
+      getRegiaSnapshot,
+    }
+
+    const wrapper = mount(HomeRegiaDeck, { attachTo: document.body })
+    wrappers.push(wrapper)
+
+    // 同步首帧（0ms，未等 Promise resolve）：直接渲染缓存快照，绝不出现空白等待或全零计数
+    expect(wrapper.text()).not.toContain('正在连接 Orca 拓扑状态')
+    expect(wrapper.get('[data-testid="regia-scoreboard"]').text()).toContain('主机在线 2')
+    expect(wrapper.get('[data-testid="regia-scoreboard"]').text()).toContain('工作中 2')
+    expect(wrapper.find('[data-testid="regia-bot-card-rd24"]').exists()).toBe(true)
+    await nextTick()
+    expect(wrapper.find('[data-testid="regia-refresh-btn"] .is-spinning').exists()).toBe(true)
+
+    // 单飞：刷新中再次触发非强制请求不会发出第二次 RPC
+    expect(getRegiaSnapshot).toHaveBeenCalledTimes(1)
+
+    // SWR 新数据返回后平滑原地替换
+    const freshSnap = makeV2Snapshot()
+    freshSnap.bots[0]!.currentTask = 'SWR 新任务已到位'
+    resolveFresh(freshSnap)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="regia-bot-card-rd24"]').text()).toContain('SWR 新任务已到位')
+    expect(wrapper.find('[data-testid="regia-refresh-btn"] .is-spinning').exists()).toBe(false)
+
+    vi.advanceTimersByTime(0)
+    wrapper.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('严格过滤 MERGED / CLOSED PR 仅留 OPEN，且待命 Worker 不误显数十小时已运行时长', async () => {
+    const snap = makeV2Snapshot()
+    snap.summary.openPrs = 3
+    snap.workers.push({
+      id: 'w-idle-old',
+      botId: 'davinci',
+      label: 'old-worktree',
+      state: 'idle',
+      branch: 'chore/already-merged',
+      prNumber: 468,
+      prUrl: 'https://github.com/wayuwadi/wao/pull/468',
+      environment: 'local',
+      elapsedSec: 48 * 3600,
+    })
+    snap.openPrs = [
+      {
+        number: 470,
+        title: '唯一未合并 PR',
+        url: 'https://github.com/wayuwadi/wao/pull/470',
+        repo: 'wayuwadi/wao',
+        branch: 'feat/regia-deck-v2-decision-center',
+        botId: 'rd24',
+        workerId: 'w-pacu',
+        state: 'OPEN',
+      },
+      {
+        number: 468,
+        title: '已合并 PR 不应出现',
+        url: 'https://github.com/wayuwadi/wao/pull/468',
+        repo: 'wayuwadi/wao',
+        branch: 'chore/already-merged',
+        botId: 'davinci',
+        workerId: 'w-idle-old',
+        state: 'MERGED',
+      },
+      {
+        number: 467,
+        title: '已关闭 PR 不应出现',
+        url: 'https://github.com/wayuwadi/wao/pull/467',
+        repo: 'wayuwadi/wao',
+        branch: 'chore/closed-pr',
+        botId: 'davinci',
+        state: 'CLOSED',
+      },
+    ]
+
+    window.waoOrcaBridge = {
+      listBots: vi.fn(),
+      send: vi.fn(),
+      openBot: vi.fn().mockResolvedValue(true),
+      getRegiaSnapshot: vi.fn().mockResolvedValue(snap),
+    }
+
+    const wrapper = mount(HomeRegiaDeck, { attachTo: document.body })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    // 顶部计数与底部汇总条均仅保留 OPEN PR
+    expect(wrapper.get('[data-testid="regia-scoreboard"]').text()).toContain('未合并 PR 1')
+    expect(wrapper.find('[data-testid="regia-pr-chip-470"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="regia-pr-chip-468"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="regia-pr-chip-467"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="regia-worker-pr-468"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('MERGED')
+    expect(wrapper.text()).not.toContain('CLOSED')
+
+    // 待命 Worker 不把 worktree 创建时长误显为 48h
+    expect(wrapper.get('[data-testid="regia-worker-w-idle-old"]').text()).not.toContain('48h')
+    // 运行中 Worker 正常展示 12m
+    expect(wrapper.get('[data-testid="regia-worker-w-pacu"]').text()).toContain('12m')
+
+    vi.advanceTimersByTime(0)
     wrapper.unmount()
     expect(vi.getTimerCount()).toBe(0)
   })
