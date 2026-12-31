@@ -1545,12 +1545,12 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(b4.waitForExistence(timeout: 6))
         XCTAssertTrue(b5.waitForExistence(timeout: 6))
 
-        XCTAssertTrue(b1.label.contains("Orca"))
-        XCTAssertTrue(b2.label.contains("Orca 待确认"))
+        XCTAssertTrue(b1.label.contains("已送达"))
+        XCTAssertTrue(b2.label.contains("待拍板"))
         XCTAssertTrue(todo3.label.contains("已转待办"))
-        XCTAssertTrue(b3.label.contains("Orca Done"))
-        XCTAssertTrue(b4.label.contains("Orca 失败"))
-        XCTAssertTrue(b5.label.contains("Orca Done"))
+        XCTAssertTrue(b3.label.contains("已完成"))
+        XCTAssertTrue(b4.label.contains("失败"))
+        XCTAssertTrue(b5.label.contains("已完成"))
 
         Thread.sleep(forTimeInterval: 0.4)
         snapshot("01-chat-orca-receipt-states")
@@ -1558,7 +1558,7 @@ final class WAOFlowTests: XCTestCase {
         // 02: Owner detail sheet in needs_you state with prominent bottom "标记已完成" button
         b2.tap()
         XCTAssertTrue(app.buttons["markOrcaDoneButton"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.staticTexts["待你拍板"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["待拍板"].waitForExistence(timeout: 4))
         Thread.sleep(forTimeInterval: 0.4)
         snapshot("02-detail-sheet-owner-action")
         tap(app.buttons["关闭"])
@@ -1588,15 +1588,69 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["关闭"])
         XCTAssertTrue(app.navigationBars["Orca 执行回执"].waitForNonExistence(timeout: 5))
 
-        // Functional end-to-end verification: owner taps "标记已完成" on seq 2 -> transitions in place to "Orca Done"
+        // Functional end-to-end verification: owner taps "标记已完成" on seq 2 -> transitions in place to "已完成"
         b2.tap()
         let markBtn = app.buttons["markOrcaDoneButton"]
         XCTAssertTrue(markBtn.waitForExistence(timeout: 6))
         markBtn.tap()
         XCTAssertTrue(markBtn.waitForNonExistence(timeout: 6))
-        let updatedPredicate = NSPredicate(format: "label CONTAINS %@", "Orca Done")
+        let updatedPredicate = NSPredicate(format: "label CONTAINS %@", "已完成")
         let updatedExpectation = expectation(for: updatedPredicate, evaluatedWith: b2)
         wait(for: [updatedExpectation], timeout: 6)
+        app.terminate()
+    }
+
+    func testOrcaBadge6StateSnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_ORCA_6STATE_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch("-orcaBadge6State", account: fixtureAccount + "-orca-6state")
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        tap(app.buttons["room-chat"])
+
+        let b101 = app.buttons["converted-orca-101"]
+        let b102 = app.buttons["converted-orca-102"]
+        let b103 = app.buttons["converted-orca-103"]
+        let b104 = app.buttons["converted-orca-104"]
+        let b105 = app.buttons["converted-orca-105"]
+        let b106 = app.buttons["converted-orca-106"]
+
+        XCTAssertTrue(b101.waitForExistence(timeout: 8))
+        XCTAssertTrue(b102.waitForExistence(timeout: 6))
+        XCTAssertTrue(b103.waitForExistence(timeout: 6))
+        XCTAssertTrue(b104.waitForExistence(timeout: 6))
+        XCTAssertTrue(b105.waitForExistence(timeout: 6))
+        XCTAssertTrue(b106.waitForExistence(timeout: 6))
+
+        XCTAssertTrue(b101.label.contains("排队中"))
+        XCTAssertTrue(b102.label.contains("已送达"))
+        XCTAssertTrue(b103.label.contains("执行中"))
+        XCTAssertTrue(b104.label.contains("待拍板 ·3条"))
+        XCTAssertTrue(b105.label.contains("已完成"))
+        XCTAssertTrue(b106.label.contains("失败"))
+
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("01-chat-orca-6state-bubbles.png")
+
+        b104.tap()
+        XCTAssertTrue(app.navigationBars["Orca 执行回执"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["合并转交 3 条消息（#102 – #104）"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["研发负责人"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["待拍板"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["markOrcaDoneButton"].waitForExistence(timeout: 5))
+
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("02-orca-batch-detail-sheet.png")
+
+        tap(app.buttons["关闭"])
+        XCTAssertTrue(app.navigationBars["Orca 执行回执"].waitForNonExistence(timeout: 5))
         app.terminate()
     }
 

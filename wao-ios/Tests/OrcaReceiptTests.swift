@@ -89,24 +89,27 @@ private final class OrcaReceiptStubProtocol: URLProtocol {
         )
     }
 
-    // MARK: - 1. All 7 Status Mappings & Legacy succeeded Guard
+    // MARK: - 1. All 6 Visual States, 7 Status Mappings & Legacy succeeded Guard
 
-    @Test func mapsAllSevenStatusesAndNeverMarksLegacySucceededAsDone() {
+    @Test func mapsAllSixStatesAndNeverMarksLegacySucceededAsDone() {
         let cases: [(status: String, visual: OrcaReceiptVisualState, icon: String, badge: String, detail: String)] = [
-            ("queued", .inProgress, "sparkles", "Orca", "已排队"),
-            ("running", .inProgress, "sparkles", "Orca", "执行中"),
-            ("delivered", .inProgress, "sparkles", "Orca", "已送达 · 执行中"),
-            ("succeeded", .inProgress, "sparkles", "Orca", "已送达"),
-            ("needs_you", .needsYou, "clock.badge.questionmark", "Orca 待确认", "待你拍板"),
-            ("done", .done, "checkmark.circle.fill", "Orca Done", "已完成"),
-            ("failed", .failed, "exclamationmark.triangle.fill", "Orca 失败", "执行失败")
+            ("queued", .queued, "clock", "排队中", "排队中"),
+            ("delivered", .delivered, "bolt", "已送达", "已送达"),
+            ("succeeded", .delivered, "bolt", "已送达", "已送达"),
+            ("running", .running, "bolt.fill", "执行中", "执行中"),
+            ("needs_you", .needsYou, "circle.fill", "待拍板", "待拍板"),
+            ("done", .done, "checkmark", "已完成", "已完成"),
+            ("failed", .failed, "exclamationmark.triangle", "失败", "失败")
         ]
 
         for entry in cases {
             #expect(OrcaReceiptPresentation.visualState(for: entry.status) == entry.visual)
             #expect(OrcaReceiptPresentation.badgeSystemImage(for: entry.status) == entry.icon)
             #expect(OrcaReceiptPresentation.badgeLabel(for: entry.status) == entry.badge)
+            #expect(OrcaReceiptPresentation.badgeLabel(for: entry.status, batchCount: 1) == entry.badge)
+            #expect(OrcaReceiptPresentation.badgeLabel(for: entry.status, batchCount: 3) == "\(entry.badge) ·3条")
             #expect(OrcaReceiptPresentation.badgeLabel(for: entry.status, count: 2) == "\(entry.badge) ×2")
+            #expect(OrcaReceiptPresentation.badgeLabel(for: entry.status, batchCount: 3, count: 2) == "\(entry.badge) ·3条 ×2")
             #expect(OrcaReceiptPresentation.statusLabel(for: entry.status) == entry.detail)
         }
 
@@ -115,10 +118,84 @@ private final class OrcaReceiptStubProtocol: URLProtocol {
         #expect(!OrcaReceiptPresentation.statusLabel(for: "succeeded").contains("已完成"))
         #expect(OrcaReceiptPresentation.visualState(for: "succeeded") != .done)
 
-        // Unknown status degrades safely to inProgress
-        #expect(OrcaReceiptPresentation.visualState(for: "future_state") == .inProgress)
-        #expect(OrcaReceiptPresentation.badgeLabel(for: "future_state") == "Orca")
+        // Unknown status degrades safely to delivered
+        #expect(OrcaReceiptPresentation.visualState(for: "future_state") == .delivered)
+        #expect(OrcaReceiptPresentation.badgeLabel(for: "future_state") == "已送达")
         #expect(OrcaReceiptPresentation.statusLabel(for: "   ") == "已转交")
+    }
+
+    // MARK: - 1b. Batch Count, Source Seqs Parsing, Tolerant JSON Decoding & Multi-Receipt Priority
+
+    @Test func parsesBatchCountSourceSeqsAndDecodesMixedMetaTypes() throws {
+        // Tolerant JSON decoding: integer batchCount + int-array sourceSeqs
+        let intMetaJSON = Data(#"""
+        {
+          "id": "conv-batch-int",
+          "seq": 104,
+          "kind": "orca",
+          "status": "needs_you",
+          "creatorId": "demo",
+          "creatorName": "阿林",
+          "mine": true,
+          "accessible": false,
+          "meta": {
+            "label": "研发负责人",
+            "batchCount": 3,
+            "sourceSeqs": [104, 102, 103, 102]
+          }
+        }
+        """#.utf8)
+        let decodedInt = try JSONDecoder().decode(MessageConversionItem.self, from: intMetaJSON)
+        #expect(OrcaReceiptPresentation.batchCount(for: decodedInt) == 3)
+        #expect(OrcaReceiptPresentation.sourceSeqs(for: decodedInt) == [102, 103, 104])
+        #expect(OrcaReceiptPresentation.badgeLabel(for: [decodedInt]) == "待拍板 ·3条")
+        #expect(OrcaReceiptPresentation.batchSummaryText(for: decodedInt) == "合并转交 3 条消息（#102 – #104）")
+
+        // String batchCount + JSON-array string sourceSeqs
+        let stringMetaItem = makeOrcaItem(
+            id: "conv-batch-str",
+            seq: 205,
+            status: "running",
+            meta: ["batchCount": "4", "sourceSeqs": "[202, 205, 203, 204]"]
+        )
+        #expect(OrcaReceiptPresentation.batchCount(for: stringMetaItem) == 4)
+        #expect(OrcaReceiptPresentation.sourceSeqs(for: stringMetaItem) == [202, 203, 204, 205])
+        #expect(OrcaReceiptPresentation.badgeLabel(for: [stringMetaItem]) == "执行中 ·4条")
+        #expect(OrcaReceiptPresentation.batchSummaryText(for: stringMetaItem) == "合并转交 4 条消息（#202 – #205）")
+
+        // Legacy payload without batchCount/sourceSeqs defaults cleanly to single message
+        let legacySingle = makeOrcaItem(id: "conv-legacy", seq: 10, status: "delivered", meta: ["label": "研发负责人"])
+        #expect(OrcaReceiptPresentation.batchCount(for: legacySingle) == 1)
+        #expect(OrcaReceiptPresentation.sourceSeqs(for: legacySingle).isEmpty)
+        #expect(OrcaReceiptPresentation.badgeLabel(for: [legacySingle]) == "已送达")
+        #expect(OrcaReceiptPresentation.batchSummaryText(for: legacySingle) == nil)
+
+        // Invalid/non-positive batchCount defaults to 1 when sourceSeqs is absent
+        let invalidBatch = makeOrcaItem(id: "conv-invalid", seq: 11, status: "queued", meta: ["batchCount": "0"])
+        #expect(OrcaReceiptPresentation.batchCount(for: invalidBatch) == 1)
+        #expect(OrcaReceiptPresentation.badgeLabel(for: [invalidBatch]) == "排队中")
+
+        // Missing batchCount falls back to sourceSeqs.count if > 1
+        let seqsOnly = makeOrcaItem(id: "conv-seqs-only", seq: 15, status: "done", meta: ["sourceSeqs": "14, 15"])
+        #expect(OrcaReceiptPresentation.batchCount(for: seqsOnly) == 2)
+        #expect(OrcaReceiptPresentation.badgeLabel(for: [seqsOnly]) == "已完成 ·2条")
+        #expect(OrcaReceiptPresentation.batchSummaryText(for: seqsOnly) == "合并转交 2 条消息（#14 – #15）")
+
+        // Multi-conversion on the same message selects highest-priority state and appends ×M
+        let multiItems = [
+            makeOrcaItem(id: "c-done", seq: 30, status: "done"),
+            makeOrcaItem(id: "c-needs", seq: 30, status: "needs_you", meta: ["batchCount": "3", "sourceSeqs": "28,29,30"]),
+            makeOrcaItem(id: "c-running", seq: 30, status: "running")
+        ]
+        #expect(OrcaReceiptPresentation.primaryItem(in: multiItems)?.id == "c-needs")
+        #expect(OrcaReceiptPresentation.badgeLabel(for: multiItems) == "待拍板 ·3条 ×3")
+
+        let failedOverQueued = [
+            makeOrcaItem(id: "c-q", seq: 31, status: "queued"),
+            makeOrcaItem(id: "c-f", seq: 31, status: "failed")
+        ]
+        #expect(OrcaReceiptPresentation.primaryItem(in: failedOverQueued)?.id == "c-f")
+        #expect(OrcaReceiptPresentation.badgeLabel(for: failedOverQueued) == "失败 ×2")
     }
 
     // MARK: - 2. doneAt Fallback to updatedAt / createdAt & Timezone Formatting

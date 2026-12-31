@@ -68,39 +68,55 @@ struct SyncStatusBar: View {
 }
 
 private enum OrcaReceiptPalette {
-    // In progress / queued / running / delivered / legacy succeeded
-    static let inProgressText = Color(red: 15/255, green: 118/255, blue: 110/255)      // #0F766E
-    static let inProgressIcon = Color(red: 13/255, green: 148/255, blue: 136/255)      // #0D9488
-    static let inProgressFill = Color(red: 240/255, green: 253/255, blue: 250/255)     // #F0FDFA
-    static let inProgressBorder = Color(red: 153/255, green: 246/255, blue: 228/255)   // #99F6E4
+    // 1. Queued (neutral soft gray)
+    static let queuedText = Color(red: 100/255, green: 116/255, blue: 139/255)          // #64748B
+    static let queuedIcon = Color(red: 100/255, green: 116/255, blue: 139/255)          // #64748B
+    static let queuedFill = Color(red: 244/255, green: 245/255, blue: 247/255)          // #F4F5F7
+    static let queuedBorder = Color(red: 226/255, green: 230/255, blue: 236/255)        // #E2E6EC
 
-    // Needs confirmation (soft amber)
-    static let needsYouText = Color(red: 180/255, green: 83/255, blue: 9/255)          // #B45309
-    static let needsYouIcon = Color(red: 217/255, green: 119/255, blue: 6/255)         // #D97706
-    static let needsYouFill = Color(red: 254/255, green: 243/255, blue: 199/255)       // #FEF3C7
-    static let needsYouBorder = Color(red: 245/255, green: 158/255, blue: 11/255).opacity(0.45)
+    // 2. Delivered / legacy succeeded (soft teal)
+    static let deliveredText = Color(red: 15/255, green: 118/255, blue: 110/255)        // #0F766E
+    static let deliveredIcon = Color(red: 13/255, green: 148/255, blue: 136/255)        // #0D9488
+    static let deliveredFill = Color(red: 240/255, green: 253/255, blue: 250/255)       // #F0FDFA
+    static let deliveredBorder = Color(red: 204/255, green: 251/255, blue: 241/255)     // #CCFBF1
 
-    // Done (cool emerald, bordered & semibold to clearly contrast borderless warm-green "已转待办")
-    static let doneText = Color(red: 4/255, green: 120/255, blue: 87/255)              // #047857
-    static let doneIcon = Color(red: 5/255, green: 150/255, blue: 105/255)             // #059669
-    static let doneFill = Color(red: 221/255, green: 247/255, blue: 236/255)           // #DDF7EC
-    static let doneBorder = Color(red: 16/255, green: 185/255, blue: 129/255).opacity(0.50)
-    static let doneButtonFill = Color(red: 5/255, green: 150/255, blue: 105/255)       // #059669
+    // 3. Running (soft brand blue)
+    static let runningText = Color(red: 43/255, green: 80/255, blue: 201/255)           // #2B50C9
+    static let runningIcon = Color(red: 59/255, green: 102/255, blue: 224/255)          // #3B66E0
+    static let runningFill = Color(red: 240/255, green: 245/255, blue: 255/255)         // #F0F5FF
+    static let runningBorder = Color(red: 214/255, green: 228/255, blue: 255/255)       // #D6E4FF
 
-    // Failed
-    static let failedText = Color(red: 185/255, green: 28/255, blue: 28/255)           // #B91C1C
-    static let failedIcon = Color(red: 220/255, green: 38/255, blue: 38/255)           // #DC2626
-    static let failedFill = Color(red: 254/255, green: 242/255, blue: 242/255)         // #FEF2F2
-    static let failedBorder = Color(red: 252/255, green: 165/255, blue: 165/255)       // #FCA5A5
+    // 4. Needs decision (soft amber — sole gentle attention cue in stream)
+    static let needsYouText = Color(red: 180/255, green: 83/255, blue: 9/255)           // #B45309
+    static let needsYouIcon = Color(red: 217/255, green: 119/255, blue: 6/255)          // #D97706
+    static let needsYouFill = Color(red: 254/255, green: 246/255, blue: 219/255)        // #FEF6DB
+    static let needsYouBorder = Color(red: 245/255, green: 158/255, blue: 11/255).opacity(0.42)
+
+    // 5. Done (soft emerald)
+    static let doneText = Color(red: 4/255, green: 120/255, blue: 87/255)               // #047857
+    static let doneIcon = Color(red: 5/255, green: 150/255, blue: 105/255)              // #059669
+    static let doneFill = Color(red: 236/255, green: 253/255, blue: 245/255)            // #ECFDF5
+    static let doneBorder = Color(red: 187/255, green: 247/255, blue: 208/255)          // #BBF7D0
+    static let doneButtonFill = Color(red: 5/255, green: 150/255, blue: 105/255)        // #059669
+
+    // 6. Failed (soft red)
+    static let failedText = Color(red: 185/255, green: 28/255, blue: 28/255)            // #B91C1C
+    static let failedIcon = Color(red: 220/255, green: 38/255, blue: 38/255)            // #DC2626
+    static let failedFill = Color(red: 254/255, green: 242/255, blue: 242/255)          // #FEF2F2
+    static let failedBorder = Color(red: 254/255, green: 202/255, blue: 202/255)        // #FECACA
 
     static func colors(for state: OrcaReceiptVisualState) -> (text: Color, icon: Color, fill: Color, border: Color, borderWidth: CGFloat) {
         switch state {
-        case .inProgress:
-            return (inProgressText, inProgressIcon, inProgressFill, inProgressBorder, 0.75)
+        case .queued:
+            return (queuedText, queuedIcon, queuedFill, queuedBorder, 0.75)
+        case .delivered:
+            return (deliveredText, deliveredIcon, deliveredFill, deliveredBorder, 0.75)
+        case .running:
+            return (runningText, runningIcon, runningFill, runningBorder, 0.75)
         case .needsYou:
-            return (needsYouText, needsYouIcon, needsYouFill, needsYouBorder, 1.0)
+            return (needsYouText, needsYouIcon, needsYouFill, needsYouBorder, 0.85)
         case .done:
-            return (doneText, doneIcon, doneFill, doneBorder, 1.0)
+            return (doneText, doneIcon, doneFill, doneBorder, 0.75)
         case .failed:
             return (failedText, failedIcon, failedFill, failedBorder, 0.75)
         }
@@ -116,7 +132,8 @@ struct MessageConversionBadges: View {
         let kind: ConversionKind
         let items: [MessageConversionItem]
         var id: String { kind.rawValue }
-        var orcaStatus: String { items.last?.status ?? "delivered" }
+        var primaryOrcaItem: MessageConversionItem? { OrcaReceiptPresentation.primaryItem(in: items) }
+        var orcaStatus: String { primaryOrcaItem?.status ?? "delivered" }
         var orcaState: OrcaReceiptVisualState { OrcaReceiptPresentation.visualState(for: orcaStatus) }
 
         var icon: String {
@@ -129,6 +146,13 @@ struct MessageConversionBadges: View {
             }
         }
 
+        var iconPointSize: CGFloat {
+            if kind == .orca && orcaState == .needsYou {
+                return 6.5
+            }
+            return 10.0
+        }
+
         var label: String {
             switch kind {
             case .todo:
@@ -138,7 +162,7 @@ struct MessageConversionBadges: View {
             case .note:
                 return items.count > 1 ? "已转小记 ×\(items.count)" : "已转小记"
             case .orca:
-                return OrcaReceiptPresentation.badgeLabel(for: orcaStatus, count: items.count)
+                return OrcaReceiptPresentation.badgeLabel(for: items)
             case .unknown:
                 return ""
             }
@@ -179,7 +203,7 @@ struct MessageConversionBadges: View {
         }
 
         var fontWeight: Font.Weight {
-            if kind == .orca && (orcaState == .done || orcaState == .needsYou) {
+            if kind == .orca && orcaState == .needsYou {
                 return .semibold
             }
             return .medium
@@ -219,7 +243,7 @@ struct MessageConversionBadges: View {
     private func badgeLabel(_ group: Group) -> some View {
         HStack(spacing: 4) {
             Image(systemName: group.icon)
-                .font(.system(size: 10.5, weight: group.fontWeight))
+                .font(.system(size: group.iconPointSize, weight: group.fontWeight))
                 .foregroundStyle(group.iconColor)
             Text(group.label)
                 .font(.caption2.weight(group.fontWeight))
@@ -421,6 +445,7 @@ struct ConversionDetailSheet: View {
         let palette = OrcaReceiptPalette.colors(for: visualState)
         let statusText = OrcaReceiptPresentation.statusLabel(for: item.status)
         let targetLabel = OrcaReceiptPresentation.targetLabel(for: item)
+        let batchSummary = OrcaReceiptPresentation.batchSummaryText(for: item)
         let timestamp = OrcaReceiptPresentation.formattedTimestamp(for: item)
         let timestampTitle = OrcaReceiptPresentation.timestampTitle(for: item)
         let errorCode = OrcaReceiptPresentation.errorCode(for: item)
@@ -434,7 +459,7 @@ struct ConversionDetailSheet: View {
             HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 5) {
                     Image(systemName: OrcaReceiptPresentation.badgeSystemImage(for: item.status))
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: visualState == .needsYou ? 7.5 : 11.5, weight: .semibold))
                         .foregroundStyle(palette.icon)
                     Text(statusText)
                         .font(.subheadline.weight(.semibold))
@@ -460,6 +485,10 @@ struct ConversionDetailSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 9) {
+                if let batchSummary {
+                    detailMetaRow(label: "转交范围", value: batchSummary)
+                        .accessibilityIdentifier("orcaReceiptBatch-\(item.id)")
+                }
                 if let targetLabel {
                     detailMetaRow(label: "目标分身", value: targetLabel)
                 }
@@ -514,7 +543,7 @@ struct ConversionDetailSheet: View {
 
                     HStack(alignment: .top, spacing: 10) {
                         Capsule()
-                            .fill(visualState == .done ? OrcaReceiptPalette.doneIcon : OrcaReceiptPalette.inProgressIcon)
+                            .fill(palette.icon)
                             .frame(width: 3)
                             .padding(.vertical, 2)
                         Text(summaryText)

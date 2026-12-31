@@ -147,6 +147,7 @@ final class FixtureProtocol: URLProtocol {
         return ([], [], [])
     }()
     private static let orcaReceipt = ProcessInfo.processInfo.arguments.contains("-orcaReceipt")
+    private static let orcaBadge6State = ProcessInfo.processInfo.arguments.contains("-orcaBadge6State")
     private static let weReadFixture = ProcessInfo.processInfo.arguments.contains("-weread")
     private static let peerReadingLongTitle = ProcessInfo.processInfo.arguments.contains("-peerReadingLongTitle")
     private static let chatTyping = ProcessInfo.processInfo.arguments.contains("-chatTyping")
@@ -702,14 +703,96 @@ final class FixtureProtocol: URLProtocol {
         ]
         return (msgs, convs)
     }()
-    private static var messages: [Object] = chatBranchFixture ? chatBranchMessages : (directCallFixture ? directCallMessages : (chatRichTextMd ? chatRichTextMdMessages : (weReadFixture ? weReadMessages : (orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
+    private static let orcaBadge6StateData: (messages: [Object], conversions: [Object]) = {
+        let msgs: [Object] = [
+            [
+                "seq": 101, "senderId": "peer", "author": "小雨",
+                "body": "拉一份本周回归清单，晚点核对。",
+                "createdAt": "2026-12-31T14:05:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 102, "senderId": "demo", "author": "阿林",
+                "body": "接口超时日志已同步给分身。",
+                "createdAt": "2026-12-31T14:10:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 103, "senderId": "peer", "author": "小雨",
+                "body": "正在跑 iOS 滚动帧率基线。",
+                "createdAt": "2026-12-31T14:16:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 104, "senderId": "demo", "author": "阿林",
+                "body": "这 3 条合并转交，请确认窗口。",
+                "createdAt": "2026-12-31T14:22:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 105, "senderId": "demo", "author": "阿林",
+                "body": "6 态低饱和胶囊已按规范收口。",
+                "createdAt": "2026-12-31T14:28:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 106, "senderId": "peer", "author": "小雨",
+                "body": "夜间巡检触发重跑，留意节点。",
+                "createdAt": "2026-12-31T14:35:00", "revision": 0, "recalled": false
+            ]
+        ]
+        let convs: [Object] = [
+            [
+                "id": "conv-6s-101", "seq": 101, "kind": "orca", "status": "queued",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                "meta": ["label": "测试负责人", "batchCount": 1, "sourceSeqs": [101]],
+                "createdAt": "2026-12-31T14:06:00", "updatedAt": "2026-12-31T14:06:00"
+            ],
+            [
+                "id": "conv-6s-102", "seq": 102, "kind": "orca", "status": "delivered",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                "meta": ["label": "研发负责人"],
+                "createdAt": "2026-12-31T14:11:00", "updatedAt": "2026-12-31T14:11:00"
+            ],
+            [
+                "id": "conv-6s-103", "seq": 103, "kind": "orca", "status": "running",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                "meta": ["label": "性能专项"],
+                "createdAt": "2026-12-31T14:17:00", "updatedAt": "2026-12-31T14:18:00"
+            ],
+            [
+                "id": "conv-6s-104", "seq": 104, "kind": "orca", "status": "needs_you",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                "meta": [
+                    "label": "研发负责人",
+                    "batchCount": 3,
+                    "sourceSeqs": [102, 103, 104],
+                    "summary": "已汇总 3 条上线前检查项，待你拍板今日 18:00 发布窗口。"
+                ],
+                "createdAt": "2026-12-31T14:23:00", "updatedAt": "2026-12-31T14:25:00"
+            ],
+            [
+                "id": "conv-6s-105", "seq": 105, "kind": "orca", "status": "done",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                "meta": [
+                    "label": "视觉评审",
+                    "doneAt": "2026-12-31T14:30:00",
+                    "summary": "已完成 6 态低饱和胶囊与浅色对比度复核。"
+                ],
+                "createdAt": "2026-12-31T14:29:00", "updatedAt": "2026-12-31T14:30:00"
+            ],
+            [
+                "id": "conv-6s-106", "seq": 106, "kind": "orca", "status": "failed",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                "meta": ["label": "夜间值守", "errorCode": "NODE_OFFLINE"],
+                "createdAt": "2026-12-31T14:36:00", "updatedAt": "2026-12-31T14:37:00"
+            ]
+        ]
+        return (msgs, convs)
+    }()
+    private static var messages: [Object] = chatBranchFixture ? chatBranchMessages : (directCallFixture ? directCallMessages : (chatRichTextMd ? chatRichTextMdMessages : (weReadFixture ? weReadMessages : (orcaBadge6State ? orcaBadge6StateData.messages : (orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
         ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","quote":"",
          "createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
         ["seq":2,"senderId":"demo","author":"阿林","body":"好呀，下午两点在河边见吧。",
          "replySeq":1,"quoteAuthor":"小雨","quote":"上次说的那家书店，这周末去吗？",
          "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
-    ])))))
+    ]))))))
     private static var deletedSeqsByRoom: [String: Set<Int>] = [:]
     private static let quoteDeletedFixture = ProcessInfo.processInfo.arguments.contains("-quoteDeleted")
     private static let groupOrcaTwin = ProcessInfo.processInfo.arguments.contains("-groupOrcaTwin")
@@ -1330,7 +1413,7 @@ final class FixtureProtocol: URLProtocol {
         ]
     }()
     private static var orcaDispatches: [Object] = []
-    private static var orcaConversions: [Object] = orcaReceipt ? orcaReceiptData.conversions : (hasInlineMediaFixture ? inlineMediaData.conversions : [])
+    private static var orcaConversions: [Object] = orcaBadge6State ? orcaBadge6StateData.conversions : (orcaReceipt ? orcaReceiptData.conversions : (hasInlineMediaFixture ? inlineMediaData.conversions : []))
     private static let flashcardDemoFixture = ProcessInfo.processInfo.arguments.contains("-flashcardDemo")
     private static var wordbook: [Object] = {
         var base: [Object] = [
@@ -1384,7 +1467,7 @@ final class FixtureProtocol: URLProtocol {
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
-    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt || weReadFixture || chatRichTextMd || directCallFixture || chatBranchFixture) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
+    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt || orcaBadge6State || weReadFixture || chatRichTextMd || directCallFixture || chatBranchFixture) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
     private static var lastBodiesByPath: [String: Data] = [:]
 
