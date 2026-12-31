@@ -573,4 +573,141 @@ describe('通知中心', () => {
     expect(orcaSource).toMatch(/\.orca-decision-title\s*\{[\s\S]*overflow-wrap:\s*anywhere/)
     expect(orcaSource).toMatch(/\.orca-decision-gist\s*\{[\s\S]*overflow-wrap:\s*anywhere/)
   })
+
+  it('任务评论 @ 提醒保留 &comment= 参数直达评论位置，重复点击仍可重开任务抽屉', async () => {
+    const commentPath = '/projects/p1?task=t1&comment=c-101'
+    const subCommentPath = '/projects/p1?task=t1&sub=s1&comment=sc-202'
+    api.fetch.mockResolvedValue({
+      ...sample,
+      events: [
+        {
+          ...sample.events[0]!,
+          id: 'mention-comment:t1:1',
+          type: 'INTERNAL',
+          title: '性能优化',
+          detail: '@娃弟 请看这条评论',
+          targetPath: commentPath,
+        },
+        {
+          ...sample.events[0]!,
+          id: 'mention-sub-comment:t1:s1:1',
+          type: 'INTERNAL',
+          title: '性能优化',
+          detail: '@娃弟 请看子任务评论',
+          targetPath: subCommentPath,
+        },
+      ],
+    })
+    const { wrapper, router, pinia } = await mounted()
+    const data = useDataStore(pinia)
+    const ui = useUiStore(pinia)
+    data.tasks = [{ id: 't1', title: '性能优化' } as Task]
+
+    await flushPromises()
+    await wrapper.get('.notification-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.event-row.clickable')[0]!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(commentPath)
+
+    // 关闭抽屉后再次点击同一条带 &comment= 的通知可重开任务
+    ui.closeTask()
+    await wrapper.get('.notification-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.event-row.clickable')[0]!.trigger('click')
+    await flushPromises()
+    expect(ui.openTaskId).toBe('t1')
+    expect(router.currentRoute.value.fullPath).toBe(commentPath)
+
+    // 点击子任务评论 @ 提醒直达 &sub=s1&comment=sc-202
+    await wrapper.get('.notification-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.event-row.clickable')[1]!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(subCommentPath)
+    wrapper.unmount()
+  })
+
+  it('顶部未读会话条与聊天通知均直达 /communication 深链，并自动升级遗留 /?chat=1', async () => {
+    api.fetch.mockResolvedValue({
+      ...sample,
+      unreadCount: 2,
+      events: [
+        {
+          ...sample.events[0]!,
+          id: 'mention-chat:im-42',
+          type: 'INTERNAL',
+          title: '聊天中有人 @ 你',
+          detail: '@娃弟 请看这条消息',
+          targetPath: '/communication?room=r-9&message=42',
+        },
+        {
+          ...sample.events[0]!,
+          id: 'mention-chat:legacy-1',
+          type: 'INTERNAL',
+          title: '聊天中有人 @ 你',
+          detail: '@娃弟 历史共享聊通知',
+          targetPath: '/?chat=1',
+        },
+      ],
+    })
+    const { wrapper, router, pinia } = await mounted()
+    const chats = useConversations(pinia)
+    chats.state = {
+      ...chats.state,
+      rooms: [
+        {
+          id: 'r-1',
+          unread: 3,
+          latestUnreadSeq: 56,
+          muted: false,
+          updatedAt: '2026-08-28T10:05:00+08:00',
+        } as ReturnType<typeof useConversations>['state']['rooms'][number],
+      ],
+    }
+    await flushPromises()
+
+    // 1. 顶部未读条有精确 seq 时直达 /communication?room=r-1&message=56
+    await wrapper.get('.notification-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="chat-unread-strip"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/communication?room=r-1&message=56')
+
+    // 2. 无精确 seq（如手动标未读）时仅带 room，不附带非法 message
+    chats.state = {
+      ...chats.state,
+      rooms: [
+        {
+          id: 'r-2',
+          unread: 0,
+          manualUnread: true,
+          latestUnreadSeq: null,
+          muted: false,
+          updatedAt: '2026-08-28T10:06:00+08:00',
+        } as ReturnType<typeof useConversations>['state']['rooms'][number],
+      ],
+    }
+    await flushPromises()
+    await wrapper.get('.notification-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="chat-unread-strip"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/communication?room=r-2')
+
+    // 3. 点击新会话消息通知直达 /communication?room=r-9&message=42
+    await wrapper.get('.notification-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.event-row.clickable')[0]!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/communication?room=r-9&message=42')
+
+    // 4. 点击历史遗留 /?chat=1 通知时自动升级为 /communication
+    await wrapper.get('.notification-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.event-row.clickable')[1]!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/communication')
+    wrapper.unmount()
+  })
 })

@@ -81,6 +81,33 @@ export function formatNotificationFullTime(value: string | null): string {
   }).format(time)
 }
 
+export function normalizeNotificationTargetPath(path: string | null): string | null {
+  if (!path) return null
+  const trimmed = path.trim()
+  if (!trimmed) return null
+  if (!trimmed.startsWith('/?')) return trimmed
+  try {
+    const parsed = new URL(trimmed, 'https://wao.local')
+    if (
+      parsed.pathname !== '/' ||
+      parsed.searchParams.get('chat') !== '1' ||
+      parsed.searchParams.get('review')
+    ) {
+      return trimmed
+    }
+    const room = parsed.searchParams.get('room')?.trim()
+    if (!room) return '/communication'
+    const next = new URLSearchParams({ room })
+    const message = parsed.searchParams.get('message')?.trim()
+    if (message && /^[1-9]\d*$/.test(message)) {
+      next.set('message', message)
+    }
+    return `/communication?${next.toString()}`
+  } catch {
+    return trimmed
+  }
+}
+
 export function useNotificationCenter(options: { onNavigate?: () => void } = {}) {
   const router = useRouter()
   const route = useRoute()
@@ -226,12 +253,13 @@ export function useNotificationCenter(options: { onNavigate?: () => void } = {})
   }
 
   async function navigate(path: string | null) {
-    if (!path) return
-    const target = router.resolve(path)
+    const resolvedPath = normalizeNotificationTargetPath(path)
+    if (!resolvedPath) return
+    const target = router.resolve(resolvedPath)
     const previousPath = route.fullPath
     const identity = `${session.account?.accountId}:${session.currentUser.id}`
     options.onNavigate?.()
-    await router.push(path)
+    await router.push(resolvedPath)
     // A repeated task link does not change the query, so the layout's query watcher cannot reopen it.
     const id = target.query.task
     if (

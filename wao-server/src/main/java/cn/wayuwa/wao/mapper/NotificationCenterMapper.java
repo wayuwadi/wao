@@ -18,7 +18,9 @@ public interface NotificationCenterMapper {
             long aiRunCount, LocalDateTime maxAiRunAt,
             long loginCount, LocalDateTime maxLoginAt) {}
 
-    // Only explicit personal date, habit, task reminders and branch-thread @ mentions join the feed; legacy organization cards stay hidden.
+    record TaskDetailRow(String id, String detailJson) {}
+
+    // Only explicit personal date, habit, task reminders and conversation notifications join the feed; legacy organization cards stay hidden.
     String PERSONAL_ROUTINE_EVENTS = """
             SELECT CONCAT('routine:', n.id) AS event_id, 'INTERNAL' AS event_type,
                    n.title, n.body AS detail, NULL AS actor_name,
@@ -35,7 +37,7 @@ public interface NotificationCenterMapper {
                    n.created_at AS occurred_at, n.target_path, 'INFO' AS severity
               FROM internal_notification n
              WHERE n.member_id = #{memberId}
-               AND n.target_path LIKE '/communication?room=%&threadRootSeq=%'
+               AND n.target_path LIKE '/communication?room=%'
             """;
     String TASK_MENTION_EVENTS = """
             SELECT tm.event_id,
@@ -58,7 +60,7 @@ public interface NotificationCenterMapper {
     String EVENT_UNION = PERSONAL_ROUTINE_EVENTS + " UNION ALL " + THREAD_MENTION_EVENTS + " UNION ALL " + """
             SELECT CONCAT('mention-chat:', c.id) AS event_id, 'INTERNAL' AS event_type,
                    '聊天中有人 @ 你' AS title, c.content AS detail, sender.name AS actor_name,
-                   c.created_at AS occurred_at, '/?chat=1' AS target_path, 'INFO' AS severity
+                   c.created_at AS occurred_at, '/communication' AS target_path, 'INFO' AS severity
               FROM shared_chat_message c
               JOIN member recipient ON recipient.id = #{memberId}
               LEFT JOIN member sender ON sender.id = c.member_id
@@ -90,12 +92,12 @@ public interface NotificationCenterMapper {
                 WHERE n.member_id = #{memberId}
                   AND (n.target_path = '/countdowns' OR n.target_path LIKE '/habits?habit=%'
                        OR n.target_path LIKE '/todo?task=_%'
-                       OR n.target_path LIKE '/communication?room=%&threadRootSeq=%')) AS routine_count,
+                       OR n.target_path LIKE '/communication?room=%')) AS routine_count,
               (SELECT MAX(n.created_at) FROM internal_notification n
                 WHERE n.member_id = #{memberId}
                   AND (n.target_path = '/countdowns' OR n.target_path LIKE '/habits?habit=%'
                        OR n.target_path LIKE '/todo?task=_%'
-                       OR n.target_path LIKE '/communication?room=%&threadRootSeq=%')) AS max_routine_at,
+                       OR n.target_path LIKE '/communication?room=%')) AS max_routine_at,
               (SELECT COUNT(*) FROM shared_chat_message c
                 WHERE c.source = 'WAO' AND c.deleted = 0 AND c.member_id <> #{memberId}) AS chat_count,
               (SELECT MAX(c.created_at) FROM shared_chat_message c
@@ -120,6 +122,18 @@ public interface NotificationCenterMapper {
     @Select("SELECT events.* FROM (" + EVENT_UNION + ") events "
             + "ORDER BY events.occurred_at DESC, events.event_id DESC LIMIT #{limit}")
     List<NotificationEventRow> recentEvents(@Param("limit") int limit, @Param("memberId") String memberId);
+
+    /** 批量读取任务 detail_json，用于在服务层为任务评论 @ 提醒补齐 &comment=<commentId> 深链参数。 */
+    @Select("""
+            <script>
+            SELECT id, detail_json FROM task
+            WHERE id IN
+            <foreach collection="taskIds" item="id" open="(" separator="," close=")">
+              #{id}
+            </foreach>
+            </script>
+            """)
+    List<TaskDetailRow> taskDetailsByIds(@Param("taskIds") List<String> taskIds);
 
     @Select("SELECT COUNT(*) FROM (" + EVENT_UNION + ") events WHERE events.occurred_at > #{since}")
     long countEventsSince(@Param("since") LocalDateTime since, @Param("memberId") String memberId);
