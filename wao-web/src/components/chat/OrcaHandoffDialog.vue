@@ -20,6 +20,7 @@ import {
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
+import { toast } from '@/composables/toast'
 import { copyText } from '@/utils/clipboard'
 import {
   buildOrcaClipboardFallback,
@@ -33,12 +34,29 @@ import {
   type OrcaLocalRecord,
 } from '@/utils/chatOrcaHandoff'
 import type {
+  OrcaBotGroup,
   OrcaBotInfo,
   OrcaSendMode,
   OrcaSendRequest,
   OrcaSendResult,
   OrcaStagedFile,
+  OrcaStatusAndBots,
+  QueuedHandoff,
 } from '@/utils/desktopHost'
+import {
+  filterOrcaBotGroups,
+  findOrcaBotSelection,
+  flattenOrcaBotGroups,
+  formatOrcaGroupHint,
+  formatOrcaGroupLabel,
+  formatQueuedHandoffStatus,
+  groupOrcaBots,
+  loadCachedOrcaBots,
+  pickDefaultOrcaBot,
+  refreshOrcaBotsSingleFlight,
+  saveCachedOrcaBots,
+  shouldShowOrcaGroupHeaders,
+} from '@/utils/orcaHandoffGroups'
 
 const props = defineProps<{
   payload: ChatOrcaHandoffPayload
@@ -51,6 +69,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   sent: [result: OrcaSendResult]
+  queued: [result: OrcaSendResult]
   dispatched: [result: CreateOrcaDispatchResponse]
   cancelled: [seqs: number[]]
 }>()
@@ -74,6 +93,14 @@ const running = ref(true)
 const loadError = ref('')
 const submitError = ref('')
 const bots = ref<OrcaBotInfo[]>([])
+const botGroups = ref<OrcaBotGroup[]>([])
+const selectedBotEnv = ref('')
+const botSearchQuery = ref('')
+const botSearchInputRef = ref<HTMLInputElement | null>(null)
+const activeBotOptionKey = ref('')
+const localQueuedHandoffs = ref<QueuedHandoff[]>([])
+const retryingQueueId = ref('')
+const cancellingQueueId = ref('')
 const nodes = ref<OrcaNode[]>([])
 const selectedNodeId = ref('')
 const queuedDispatches = ref<OrcaDispatch[]>([])
@@ -153,14 +180,28 @@ const selectedNode = computed(() => nodes.value.find((node) => node.deviceId ===
 const selectedAggregatedBot = computed(() =>
   aggregatedBots.value.find((entry) => entry.bot.id === selectedBotId.value),
 )
+const selectedLocalEntry = computed(() =>
+  !isRemoteMode.value ? findOrcaBotSelection(botGroups.value, selectedBotId.value, selectedBotEnv.value) : undefined,
+)
+const selectedBotGroup = computed<OrcaBotGroup | undefined>(() => selectedLocalEntry.value?.group)
+const filteredBotGroups = computed<OrcaBotGroup[]>(() =>
+  filterOrcaBotGroups(botGroups.value, botSearchQuery.value),
+)
+const showBotGroupHeaders = computed(() => shouldShowOrcaGroupHeaders(filteredBotGroups.value))
+const showBotSearch = computed(() => !isRemoteMode.value && bots.value.length > 1)
 const selectedBot = computed<OrcaBotInfo | undefined>(() => {
   if (!isRemoteMode.value) {
-    return bots.value.find((bot) => bot.id === selectedBotId.value)
+    return selectedLocalEntry.value?.bot ?? bots.value.find((bot) => bot.id === selectedBotId.value)
   }
   const onNode = selectedNode.value?.bots.find((bot) => bot.id === selectedBotId.value)
   const raw = onNode ?? selectedAggregatedBot.value?.bot
   return raw ? { ...raw, chatCount: raw.hasHomeChat ? 1 : 0 } : undefined
 })
+const hasLocalQueuedHandoffs = computed(
+  () => !isRemoteMode.value && localQueuedHandoffs.value.length > 0,
+)
+const canRetryLocalQueue = computed(() => Boolean(window.waoOrcaBridge?.retryQueuedHandoff))
+const canCancelLocalQueue = computed(() => Boolean(window.waoOrcaBridge?.cancelQueuedHandoff))
 const hasRemoteSelectableBots = computed(() => aggregatedBots.value.length > 0)
 const botSelectDisabled = computed(
   () =>
@@ -257,6 +298,9 @@ const nodeStatusHint = computed(() => {
 const selectedBotDotClass = computed(() => {
   if (!selectedBot.value) return 'is-muted'
   if (selectedBot.value.paused) return 'is-paused'
+  if (!isRemoteMode.value && selectedBotGroup.value && !selectedBotGroup.value.reachable) {
+    return 'is-muted'
+  }
   if (isRemoteMode.value && selectedNode.value) {
     return `is-${selectedNode.value.onlineState}`
   }
@@ -264,13 +308,28 @@ const selectedBotDotClass = computed(() => {
 })
 const selectedBotTriggerPill = computed(() => {
   if (selectedBot.value?.paused) return '已暂停'
+  if (!isRemoteMode.value && selectedBotGroup.value && shouldShowOrcaGroupHeaders(botGroups.value)) {
+    const hint = formatOrcaGroupHint(selectedBotGroup.value)
+    if (hint) return hint
+    if (!selectedBotGroup.value.isLocal && selectedBotGroup.value.hostName) {
+      return selectedBotGroup.value.hostName
+    }
+  }
   return ''
 })
+const selectedBotTriggerPillClass = computed(() =>
+  selectedBot.value?.paused ? 'is-paused' : 'is-subtle',
+)
 const selectedBotTitle = computed(() => {
   const bot = selectedBot.value
   if (!bot) return '选择目标 Bot'
   const parts = [bot.name]
   if (bot.paused) parts.push('已暂停')
+  if (!isRemoteMode.value && selectedBotGroup.value && shouldShowOrcaGroupHeaders(botGroups.value)) {
+    const groupLabel = formatOrcaGroupLabel(selectedBotGroup.value)
+    const hint = formatOrcaGroupHint(selectedBotGroup.value)
+    parts.push(hint ? `${groupLabel} · ${hint}` : groupLabel)
+  }
   if (isRemoteMode.value && selectedNode.value) {
     parts.push(`${selectedNode.value.deviceLabel} · ${NODE_STATE_LABELS[selectedNode.value.onlineState]}`)
   }
@@ -313,9 +372,50 @@ function platformIconClass(platform?: string | null): string {
   return 'ri-computer-line'
 }
 
-function botDotClass(paused: boolean, state?: OrcaNodeOnlineState): string {
+function botDotClass(paused: boolean, state?: OrcaNodeOnlineState, reachable = true): string {
   if (paused) return 'is-paused'
+  if (!reachable) return 'is-muted'
   return state ? `is-${state}` : 'is-online'
+}
+
+function botOptionKey(environment: string, botId: string): string {
+  return `${environment}::${botId}`
+}
+
+function isLocalBotSelected(group: OrcaBotGroup, bot: OrcaBotInfo): boolean {
+  if (bot.id !== selectedBotId.value) return false
+  if (!selectedBotEnv.value) return true
+  return group.environment === selectedBotEnv.value
+}
+
+function enabledFilteredLocalBots(): Array<{ key: string; group: OrcaBotGroup; bot: OrcaBotInfo }> {
+  const list: Array<{ key: string; group: OrcaBotGroup; bot: OrcaBotInfo }> = []
+  for (const group of filteredBotGroups.value) {
+    for (const bot of group.bots) {
+      if (!bot.paused) {
+        list.push({ key: botOptionKey(group.environment, bot.id), group, bot })
+      }
+    }
+  }
+  return list
+}
+
+function syncActiveBotOption(prefer: 'selected' | 'first' | 'last' = 'selected') {
+  const enabled = enabledFilteredLocalBots()
+  if (!enabled.length) {
+    activeBotOptionKey.value = ''
+    return
+  }
+  if (prefer === 'first') {
+    activeBotOptionKey.value = enabled[0]!.key
+    return
+  }
+  if (prefer === 'last') {
+    activeBotOptionKey.value = enabled[enabled.length - 1]!.key
+    return
+  }
+  const current = enabled.find((entry) => isLocalBotSelected(entry.group, entry.bot))
+  activeBotOptionKey.value = current?.key ?? enabled[0]!.key
 }
 
 function activeBotCount(node: OrcaNode): number {
@@ -331,12 +431,28 @@ function optionButtons(listEl: HTMLElement | null): HTMLButtonElement[] {
   return [...(listEl?.querySelectorAll<HTMLButtonElement>('button[role="option"]:not(:disabled)') ?? [])]
 }
 
+function findOptionButtonByKey(key: string): HTMLButtonElement | undefined {
+  if (!key || !botListRef.value) return undefined
+  return [...botListRef.value.querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(
+    (btn) => btn.dataset.optionKey === key,
+  )
+}
+
 async function openBotMenu(focusTarget: 'selected' | 'first' | 'last' = 'selected') {
   if (botSelectDisabled.value) return
   nodeMenuOpen.value = false
+  botSearchQuery.value = ''
   botMenuWidth.value = measureMenuWidth(botTriggerRef.value, 360)
   botMenuOpen.value = true
+  if (!isRemoteMode.value) {
+    syncActiveBotOption(focusTarget)
+  }
   await nextTick()
+  if (showBotSearch.value && botSearchInputRef.value) {
+    botSearchInputRef.value.focus({ preventScroll: true })
+    findOptionButtonByKey(activeBotOptionKey.value)?.scrollIntoView?.({ block: 'nearest' })
+    return
+  }
   const buttons = optionButtons(botListRef.value)
   if (!buttons.length) return
   const target =
@@ -351,6 +467,8 @@ async function openBotMenu(focusTarget: 'selected' | 'first' | 'last' = 'selecte
 
 function closeBotMenu(restoreFocus = false) {
   botMenuOpen.value = false
+  botSearchQuery.value = ''
+  activeBotOptionKey.value = ''
   if (restoreFocus) botTriggerRef.value?.focus({ preventScroll: true })
 }
 
@@ -360,10 +478,12 @@ function toggleBotMenu() {
   else void openBotMenu('selected')
 }
 
-function selectBot(nextBotId: string, paused = false) {
+function selectBot(nextBotId: string, paused = false, environment?: string) {
   if (paused) return
   selectedBotId.value = nextBotId
-  if (isRemoteMode.value) {
+  if (!isRemoteMode.value) {
+    selectedBotEnv.value = environment ?? ''
+  } else {
     const entry = aggregatedBots.value.find((item) => item.bot.id === nextBotId)
     if (entry) {
       selectedNodeId.value = entry.preferredNode.deviceId
@@ -371,6 +491,51 @@ function selectBot(nextBotId: string, paused = false) {
   }
   closeBotMenu(true)
 }
+
+function onBotSearchKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    if (botSearchQuery.value) {
+      botSearchQuery.value = ''
+      syncActiveBotOption('selected')
+    } else {
+      closeBotMenu(true)
+    }
+    return
+  }
+  const enabled = enabledFilteredLocalBots()
+  if (!enabled.length) return
+  const currentIndex = enabled.findIndex((entry) => entry.key === activeBotOptionKey.value)
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    const next = enabled[(currentIndex + 1 + enabled.length) % enabled.length]!
+    activeBotOptionKey.value = next.key
+    void nextTick(() => {
+      findOptionButtonByKey(next.key)?.scrollIntoView?.({ block: 'nearest' })
+    })
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    const prev = enabled[(currentIndex - 1 + enabled.length) % enabled.length]!
+    activeBotOptionKey.value = prev.key
+    void nextTick(() => {
+      findOptionButtonByKey(prev.key)?.scrollIntoView?.({ block: 'nearest' })
+    })
+  } else if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) {
+    event.preventDefault()
+    const chosen = enabled[currentIndex >= 0 ? currentIndex : 0]
+    if (chosen) {
+      selectBot(chosen.bot.id, chosen.bot.paused, chosen.group.environment)
+    }
+  }
+}
+
+watch(botSearchQuery, () => {
+  if (botMenuOpen.value && !isRemoteMode.value) {
+    syncActiveBotOption(botSearchQuery.value.trim() ? 'first' : 'selected')
+  }
+})
 
 async function openNodeMenu(focusTarget: 'selected' | 'first' | 'last' = 'selected') {
   if (sending.value) return
@@ -551,33 +716,117 @@ async function fetchRemoteNodes() {
   }
 }
 
+function applyDesktopBotStatus(status: OrcaStatusAndBots) {
+  installed.value = status.installed
+  running.value = status.running
+  const groups = groupOrcaBots(status)
+  botGroups.value = groups
+  bots.value = flattenOrcaBotGroups(groups)
+  const picked = pickDefaultOrcaBot(groups, selectedBotId.value, selectedBotEnv.value)
+  selectedBotId.value = picked?.bot.id ?? ''
+  selectedBotEnv.value = picked?.group.environment ?? ''
+}
+
+async function fetchLocalQueuedHandoffs() {
+  const bridge = window.waoOrcaBridge
+  if (!bridge?.listQueuedHandoffs) return
+  try {
+    const items = await bridge.listQueuedHandoffs()
+    if (!dialogUnmounted && Array.isArray(items)) {
+      localQueuedHandoffs.value = items
+    }
+  } catch {
+    // 队列查询失败时静默降级，不打断主流程
+  }
+}
+
 async function fetchBots() {
   const bridge = window.waoOrcaBridge
   if (!bridge) {
     await fetchRemoteNodes()
     return
   }
-  loading.value = true
   loadError.value = ''
-  try {
-    const status = await bridge.listBots()
-    installed.value = status.installed
-    running.value = status.running
-    bots.value = status.bots ?? []
-    if (!status.installed || !status.running) {
-      loadError.value = status.error || (!status.installed ? '未检测到本机 Orca' : 'Orca 当前未运行')
-      return
-    }
-    if (status.error) {
-      loadError.value = status.error
-    }
-    const remembered = bots.value.find((bot) => bot.id === selectedBotId.value && !bot.paused)
-    const fallback = bots.value.find((bot) => !bot.paused)
-    selectedBotId.value = remembered?.id ?? fallback?.id ?? ''
-  } catch (error) {
-    loadError.value = formatOrcaDispatchError(error, '读取本机 Orca 状态失败，请重试。')
-  } finally {
+  const cached = loadCachedOrcaBots(props.memberId)
+  if (cached) {
+    applyDesktopBotStatus(cached)
     loading.value = false
+  } else {
+    loading.value = true
+  }
+
+  try {
+    const [botsResult, queueResult] = await Promise.allSettled([
+      refreshOrcaBotsSingleFlight(bridge),
+      bridge.listQueuedHandoffs ? bridge.listQueuedHandoffs() : Promise.resolve<QueuedHandoff[]>([]),
+    ])
+    if (dialogUnmounted) return
+
+    if (queueResult.status === 'fulfilled' && Array.isArray(queueResult.value)) {
+      localQueuedHandoffs.value = queueResult.value
+    }
+
+    if (botsResult.status === 'fulfilled') {
+      const status = botsResult.value
+      if (!status.installed || !status.running) {
+        installed.value = status.installed
+        running.value = status.running
+        bots.value = status.bots ?? []
+        botGroups.value = []
+        loadError.value = status.error || (!status.installed ? '未检测到本机 Orca' : 'Orca 当前未运行')
+        return
+      }
+      loadError.value = status.error || ''
+      applyDesktopBotStatus(status)
+      saveCachedOrcaBots(props.memberId, status)
+    } else if (bots.value.length > 0) {
+      botGroups.value = botGroups.value.map((group) => ({ ...group, stale: true }))
+    } else {
+      loadError.value = formatOrcaDispatchError(botsResult.reason, '读取本机 Orca 状态失败，请重试。')
+    }
+  } finally {
+    if (!dialogUnmounted) loading.value = false
+  }
+}
+
+async function retryLocalQueued(item: QueuedHandoff) {
+  const bridge = window.waoOrcaBridge
+  if (!bridge?.retryQueuedHandoff || retryingQueueId.value || cancellingQueueId.value) return
+  retryingQueueId.value = item.queueId
+  try {
+    const res = await bridge.retryQueuedHandoff(item.queueId)
+    if (res?.ok && res.status === 'sent') {
+      localQueuedHandoffs.value = localQueuedHandoffs.value.filter((q) => q.queueId !== item.queueId)
+      toast('已重新送达', 'ri-checkbox-circle-line')
+    } else if (res?.ok && res.status === 'queued') {
+      await fetchLocalQueuedHandoffs()
+      toast('已重新尝试，连网后自动送达', 'ri-time-line')
+    } else {
+      toast('当前仍无法送达，稍后会自动重试', 'ri-time-line')
+    }
+  } catch {
+    toast('当前仍无法送达，稍后会自动重试', 'ri-time-line')
+  } finally {
+    retryingQueueId.value = ''
+  }
+}
+
+async function cancelLocalQueued(item: QueuedHandoff) {
+  const bridge = window.waoOrcaBridge
+  if (!bridge?.cancelQueuedHandoff || cancellingQueueId.value || retryingQueueId.value) return
+  cancellingQueueId.value = item.queueId
+  try {
+    const res = await bridge.cancelQueuedHandoff(item.queueId)
+    if (res?.ok) {
+      localQueuedHandoffs.value = localQueuedHandoffs.value.filter((q) => q.queueId !== item.queueId)
+      toast('已取消排队投递', 'ri-information-line')
+    } else {
+      toast('取消排队失败，请稍后重试', 'ri-information-line')
+    }
+  } catch {
+    toast('取消排队失败，请稍后重试', 'ri-information-line')
+  } finally {
+    cancellingQueueId.value = ''
   }
 }
 
@@ -704,6 +953,10 @@ async function submit() {
         mode: mode.value,
       })
       saveOrcaPrefs(props.memberId, { botId: bot.id, mode: mode.value })
+      const group = selectedBotGroup.value
+      const hasHostMeta = Boolean(
+        group && (!group.isLocal || group.hostName || group.serverId || (group.environment && group.environment !== 'local')),
+      )
       request = {
         botId: bot.id,
         botName: bot.name,
@@ -711,10 +964,26 @@ async function submit() {
         subject,
         body,
         attachments: selectedAttachments,
+        roomId: props.payload.roomId,
+        messageIds: props.payload.seqs.map(String),
+        ...(hasHostMeta && group
+          ? {
+              targetEnvironment: group.environment,
+              hostName: group.hostName || undefined,
+              serverId: group.serverId,
+            }
+          : {}),
       }
     }
 
     const result = await bridge.send(request)
+    if (result.status === 'queued') {
+      pendingRetry.value = null
+      toast('已转入后台投递，连网后自动送达', 'ri-time-line')
+      emit('queued', result)
+      emit('close')
+      return
+    }
     if (result.ok) {
       pendingRetry.value = null
       emit('sent', result)
@@ -730,6 +999,11 @@ async function submit() {
           subject: request.subject,
           body: request.body,
           attachments: request.attachments,
+          targetEnvironment: request.targetEnvironment,
+          hostName: request.hostName,
+          serverId: request.serverId,
+          roomId: request.roomId,
+          messageIds: request.messageIds,
         },
         retryRequestId: result.retryRequestId,
         retryHandoffId: result.handoffId,
@@ -888,7 +1162,7 @@ watch(
                 <span class="orca-status-dot" :class="selectedBotDotClass" aria-hidden="true" />
                 <span class="orca-picker-name">{{ selectedBot?.name || '未发现可用 Bot' }}</span>
               </span>
-              <span v-if="selectedBotTriggerPill" class="orca-picker-pill is-paused">
+              <span v-if="selectedBotTriggerPill" class="orca-picker-pill" :class="selectedBotTriggerPillClass">
                 {{ selectedBotTriggerPill }}
               </span>
               <i class="ri-arrow-down-s-line orca-picker-caret" aria-hidden="true" />
@@ -951,32 +1225,77 @@ watch(
                   </button>
                 </template>
                 <template v-else>
-                  <p v-if="!bots.length" class="orca-picker-empty">未发现可用 Bot</p>
-                  <button
-                    v-for="bot in bots"
-                    :key="bot.id"
-                    type="button"
-                    class="orca-picker-option"
-                    role="option"
-                    :data-value="bot.id"
-                    :aria-selected="bot.id === selectedBotId"
-                    :disabled="bot.paused"
-                    @click="selectBot(bot.id, bot.paused)"
-                  >
-                    <span class="orca-status-dot" :class="botDotClass(bot.paused)" aria-hidden="true" />
-                    <span class="orca-option-copy">
-                      <span class="orca-option-row">
-                        <span class="orca-option-title">{{ bot.name }}</span>
-                        <span v-if="bot.paused" class="orca-option-badge is-paused">已暂停</span>
-                      </span>
-                      <small v-if="bot.specialty" class="orca-option-desc" :title="bot.specialty">{{ bot.specialty }}</small>
-                    </span>
-                    <i
-                      v-if="bot.id === selectedBotId"
-                      class="ri-check-line orca-option-check"
-                      aria-hidden="true"
+                  <div v-if="showBotSearch" class="orca-picker-search-wrap">
+                    <i class="ri-search-line orca-picker-search-icon" aria-hidden="true" />
+                    <input
+                      ref="botSearchInputRef"
+                      v-model="botSearchQuery"
+                      type="search"
+                      class="orca-picker-search"
+                      placeholder="搜索 Bot 或机器…"
+                      aria-label="搜索目标 Bot 或机器"
+                      @keydown="onBotSearchKeydown"
                     />
-                  </button>
+                  </div>
+                  <p v-if="!bots.length" class="orca-picker-empty">未发现可用 Bot</p>
+                  <p v-else-if="!filteredBotGroups.length" class="orca-picker-empty">未找到匹配的 Bot</p>
+                  <template v-else>
+                    <div
+                      v-for="group in filteredBotGroups"
+                      :key="`${group.isLocal ? 'local' : 'remote'}-${group.serverId || group.environment}-${group.hostName}`"
+                      class="orca-picker-group"
+                      role="group"
+                      :aria-label="formatOrcaGroupLabel(group)"
+                    >
+                      <div v-if="showBotGroupHeaders" class="orca-picker-group-head">
+                        <span class="orca-picker-group-title">
+                          <i
+                            :class="group.isLocal ? 'ri-computer-line' : 'ri-server-line'"
+                            aria-hidden="true"
+                          />
+                          <span>{{ formatOrcaGroupLabel(group) }}</span>
+                        </span>
+                        <span v-if="formatOrcaGroupHint(group)" class="orca-picker-group-hint">
+                          {{ formatOrcaGroupHint(group) }}
+                        </span>
+                      </div>
+                      <button
+                        v-for="bot in group.bots"
+                        :key="botOptionKey(group.environment, bot.id)"
+                        type="button"
+                        class="orca-picker-option"
+                        :class="{
+                          'is-keyboard-active': botOptionKey(group.environment, bot.id) === activeBotOptionKey,
+                        }"
+                        role="option"
+                        :data-value="bot.id"
+                        :data-environment="group.environment"
+                        :data-option-key="botOptionKey(group.environment, bot.id)"
+                        :aria-selected="isLocalBotSelected(group, bot)"
+                        :disabled="bot.paused"
+                        @mouseenter="activeBotOptionKey = botOptionKey(group.environment, bot.id)"
+                        @click="selectBot(bot.id, bot.paused, group.environment)"
+                      >
+                        <span
+                          class="orca-status-dot"
+                          :class="botDotClass(bot.paused, undefined, group.reachable)"
+                          aria-hidden="true"
+                        />
+                        <span class="orca-option-copy">
+                          <span class="orca-option-row">
+                            <span class="orca-option-title">{{ bot.name }}</span>
+                            <span v-if="bot.paused" class="orca-option-badge is-paused">已暂停</span>
+                          </span>
+                          <small v-if="bot.specialty" class="orca-option-desc" :title="bot.specialty">{{ bot.specialty }}</small>
+                        </span>
+                        <i
+                          v-if="isLocalBotSelected(group, bot)"
+                          class="ri-check-line orca-option-check"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
+                  </template>
                 </template>
               </div>
             </WaoPopover>
@@ -1257,6 +1576,53 @@ watch(
           </div>
         </div>
 
+        <div v-if="hasLocalQueuedHandoffs" class="orca-queue orca-local-queue" role="region" aria-label="待投递队列">
+          <div class="orca-queue-head">
+            <i class="ri-time-line" aria-hidden="true" />
+            <strong class="wao-tabular">待投递队列（{{ localQueuedHandoffs.length }}）</strong>
+          </div>
+          <div
+            v-for="item in localQueuedHandoffs"
+            :key="item.queueId"
+            class="orca-queue-item orca-local-queue-item"
+            :data-queue-id="item.queueId"
+          >
+            <span class="orca-queue-meta">
+              <span class="orca-queue-bot">{{ item.targetBot }}</span>
+              <template v-if="item.hostName || item.targetEnvironment">
+                <span class="orca-queue-sep" aria-hidden="true">·</span>
+                <span class="orca-queue-host">{{ item.hostName || item.targetEnvironment }}</span>
+              </template>
+              <span class="orca-queue-status" :class="`is-${item.status}`">
+                {{ formatQueuedHandoffStatus(item.status) }}
+              </span>
+              <span class="orca-queue-detail wao-tabular">
+                {{ item.messageIds.length }} 条<template v-if="formatShortTime(item.queuedAt)"> · {{ formatShortTime(item.queuedAt) }}</template>
+              </span>
+            </span>
+            <span class="orca-local-queue-actions">
+              <button
+                v-if="canRetryLocalQueue"
+                type="button"
+                class="orca-queue-action-btn"
+                :disabled="sending || item.status === 'sending' || retryingQueueId === item.queueId || cancellingQueueId === item.queueId"
+                @click="retryLocalQueued(item)"
+              >
+                {{ retryingQueueId === item.queueId ? '重试中…' : '重试' }}
+              </button>
+              <button
+                v-if="canCancelLocalQueue"
+                type="button"
+                class="orca-queue-action-btn is-muted"
+                :disabled="sending || retryingQueueId === item.queueId || cancellingQueueId === item.queueId"
+                @click="cancelLocalQueued(item)"
+              >
+                {{ cancellingQueueId === item.queueId ? '取消中…' : '取消' }}
+              </button>
+            </span>
+          </div>
+        </div>
+
         <div v-if="isRemoteMode && queuedDispatches.length" class="orca-queue">
           <div class="orca-queue-head">
             <i class="ri-time-line" aria-hidden="true" />
@@ -1520,6 +1886,11 @@ watch(
   color: var(--wao-warning-strong);
 }
 
+.orca-picker-pill.is-subtle {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text-3);
+}
+
 .orca-picker-caret {
   flex-shrink: 0;
   color: var(--wao-text-3);
@@ -1690,10 +2061,97 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 224px;
+  max-height: 268px;
   padding: 4px 4px 8px;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.orca-picker-search-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 2px 4px;
+  padding: 0 9px;
+  min-height: 32px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+}
+
+.orca-picker-search-wrap:focus-within {
+  border-color: var(--wao-primary);
+  box-shadow: var(--wao-focus-ring);
+}
+
+.orca-picker-search-icon {
+  flex-shrink: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+}
+
+.orca-picker-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text);
+  font-family: inherit;
+  font-size: var(--wao-font-help);
+  outline: none;
+}
+
+.orca-picker-search::placeholder {
+  color: var(--wao-text-3);
+}
+
+.orca-picker-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.orca-picker-group + .orca-picker-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--wao-divider);
+}
+
+.orca-picker-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 10px 2px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+
+.orca-picker-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-weight: var(--wao-weight-heading);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-picker-group-hint {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .orca-picker-empty {
@@ -1735,7 +2193,8 @@ watch(
 }
 
 .orca-picker-option:hover:not(:disabled),
-.orca-picker-option:focus-visible {
+.orca-picker-option:focus-visible,
+.orca-picker-option.is-keyboard-active:not(:disabled) {
   background: var(--wao-bg-hover);
   outline: none;
 }
@@ -2253,6 +2712,84 @@ watch(
   min-height: 28px;
   padding: 4px 10px;
   font-size: var(--wao-font-caption);
+}
+
+.orca-local-queue-item {
+  gap: 8px;
+}
+
+.orca-queue-host,
+.orca-queue-detail {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+}
+
+.orca-queue-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+
+.orca-queue-status {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.orca-queue-status.is-sending {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+
+.orca-local-queue-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.orca-queue-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-primary-text);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.orca-queue-action-btn.is-muted {
+  color: var(--wao-text-3);
+  font-weight: var(--wao-weight-body);
+}
+
+.orca-queue-action-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.orca-queue-action-btn:focus-visible {
+  box-shadow: var(--wao-focus-ring);
+  outline: none;
+}
+
+.orca-queue-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .orca-error {
