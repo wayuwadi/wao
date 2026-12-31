@@ -38,6 +38,7 @@ import org.springframework.util.StringUtils;
 public class TaskService {
 
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(TaskService.class);
+    private static final java.security.SecureRandom TASK_ID_RANDOM = new java.security.SecureRandom();
     /** 已完成状态：进入时记完成时间，离开时清掉。 */
     public static final String DONE = "已完成";
     /** 想让同伴一起补充创意的状态：任务一进这个状态就自动分享到飞书群。 */
@@ -163,7 +164,7 @@ public class TaskService {
         String projectId = StringUtils.hasText(req.project()) ? req.project().trim() : "";
         requireProjectVisible(projectId, createdBy);
         TaskEntity e = new TaskEntity();
-        e.setId("t" + System.currentTimeMillis());
+        e.setId(nextTaskId());
         e.setTitle(req.title().trim());
         e.setProjectId(projectId);
         e.setStatus("待办");
@@ -563,7 +564,7 @@ public class TaskService {
     public TaskDto createFromChat(String projectId, String title, String desc, String ownerId, String source) {
         requireProjectVisible(projectId, ownerId);
         TaskEntity e = new TaskEntity();
-        e.setId("t" + System.currentTimeMillis());
+        e.setId(nextTaskId());
         e.setTitle(title);
         e.setProjectId(projectId);
         e.setStatus("待办");
@@ -1283,5 +1284,12 @@ public class TaskService {
     /** 库里的日期：null 与空串在这里是同一件事（都表示没设置）。 */
     private static String nz(String value) {
         return value == null ? "" : value;
+    }
+
+    /** 毫秒时间戳 + 6 位随机 base36 后缀（总长 20，满足 ^t[0-9]{13}[0-9a-z]*$ 且避免同毫秒并发主键冲突）。 */
+    private static String nextTaskId() {
+        String suffix = Long.toUnsignedString(TASK_ID_RANDOM.nextLong(), 36);
+        if (suffix.length() > 6) suffix = suffix.substring(0, 6);
+        return "t" + System.currentTimeMillis() + suffix;
     }
 }

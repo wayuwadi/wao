@@ -141,6 +141,8 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
         if ("GET".equals(method) && path.equals("/api/edge/ready")) return true;
         // 飞书事件订阅与卡片交互回调没有 WAO 会话，真实性由 Verification Token / Encrypt Key 保证
+        // 外部入站任务同步（如飞书多维表格自动化）无浏览器 Cookie，由控制器校验 Bearer / X-Wao-Token 与细粒度权限
+        if ("POST".equals(method) && path.equals("/api/integrations/tasks/upsert")) return true;
         if (path.equals("/api/hello") || path.startsWith("/api/auth/") || ("GET".equals(method) && path.startsWith("/api/share/"))
                 || path.equals("/api/codex-archive/status") || path.equals("/api/codex-archive/batches")
                 || path.startsWith("/api/public/") || path.equals("/api/mcp")

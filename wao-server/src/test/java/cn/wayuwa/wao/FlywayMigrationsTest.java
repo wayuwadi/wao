@@ -837,4 +837,26 @@ class FlywayMigrationsTest {
                 .contains("idx_auto_evolve_owner_updated")
                 .doesNotContain("DROP TABLE", "DELETE FROM", "TRUNCATE");
     }
+
+    @Test
+    void taskExternalSyncMigrationCreatesIsolatedMappingTableAndSafeConditionalPrebinds() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V266__task_external_sync.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("CREATE TABLE task_external_sync")
+                .contains("source_table_id        VARCHAR(128) /*!50000 COLLATE utf8mb4_bin */ NOT NULL DEFAULT ''")
+                .contains("record_id              VARCHAR(128) /*!50000 COLLATE utf8mb4_bin */ NULL")
+                .contains("ux_task_external_sync_record")
+                .contains("ux_task_external_sync_ticket")
+                .contains("ix_task_external_sync_task")
+                .contains("work_item_number")
+                .contains("p1797476396032")
+                .contains("Amer2026123031", "Amer2026123032", "Amer2026123033", "Amer2026123034", "Amer2026123035")
+                .contains("NOT EXISTS")
+                .doesNotContain("ALTER TABLE task", "UPDATE task", "DELETE FROM", "DROP TABLE", "TRUNCATE");
+    }
 }

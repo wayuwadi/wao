@@ -41,6 +41,9 @@ public class TaskEntity {
     private String waiting;
     private String description;
     private String detailJson;
+    // 任务从「已完成」重开时需要显式清空 completed_at；MyBatis-Plus 默认跳过 null 字段，必须用 ALWAYS 写透 NULL。
+    @com.baomidou.mybatisplus.annotation.TableField(
+        updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private LocalDateTime completedAt;
 
     public String getId() { return id; }

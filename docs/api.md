@@ -688,3 +688,48 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 | `POST /api/auto-evolve/runs` | 启动自进化会话 `{ durationMinutes?, stopAt?, maxRounds, minQuotaPct, scope, focusPrompt?, autoDecide }`；单活防重入（已有 `RUNNING`/`STOPPING` 返回 `409`），`maxRounds` 硬上限 `10`，`scope` 硬锁白名单 `all`/`pc`/`ios`/`polish`；落库后通过既有 Orca 中继下发结构化指令（桌面离线时返回友好 `notice` 而不报 `500`）并广播 SSE `auto_evolve_updated` |
 | `POST /api/auto-evolve/runs/{id}/stop` | 一键急停（Kill Switch）：置 `STOPPING/STOPPED`（`stopReason = MANUAL_STOP`），通过既有中继发送急停指令，生成收口战报并广播 SSE `auto_evolve_updated` |
 | `POST /api/auto-evolve/runs/{id}/heartbeat` | 供既有 `relay:node` Bearer 令牌或当前登录态上报每轮进展、已交付 PR 与收口战报；服务端实时校验 4 闸门（`status != RUNNING`、`now >= stopAt`、`currentRound >= maxRounds`、剩余额度 `<= minQuotaPct`），任一命中即自动刹车返回 `{ shouldContinue: false, stopReason, run }` 并收敛状态 |
+
+## 飞书多维表格到 WAO 任务入站幂等同步（`V266 task_external_sync`）
+
+供飞书多维表格自动化「发送 HTTP 请求」（新增 / 修改触发）云端直推同步 WAO 任务。新增独立映射表 `task_external_sync`（不修改 `task` 表结构），不改变旧工作区令牌权限（仍复用现有 `create_task` 与 `update_task` 逐项授权）。
+
+- **入口**：`POST /api/integrations/tasks/upsert`（公网免浏览器 Cookie / CSRF / Origin 限制，响应用扁平 JSON，`Cache-Control: no-store`，请求体上限 `256 KiB`）。
+- **双头鉴权**（复用 `WorkspaceMcpTokenService.authenticate`，永不回显令牌，不向日志打印令牌或工单正文）：
+  1. 优先读取 `Authorization: Bearer <token>`（忽略 `Bearer` 大小写）；若 `Authorization` 非空但格式非法则直接返回 `401`；
+  2. `Authorization` 缺失或空白时回退读取备用头 `X-Wao-Token`（支持纯令牌或带 `Bearer ` 前缀）；
+  3. 令牌缺失、无效或已吊销返回 HTTP `401`（`{ "ok": false, "error": "...", "errorCode": "unauthorized" }`）；
+  4. 令牌必须**同时**具备 `create_task` 与 `update_task` 权限，否则返回 HTTP `403`（`insufficient_permissions`）；
+  5. **目标清单 `project_id` 判定**：请求体传入 `project_id` 时校验令牌 `projectIds` 范围及令牌所属成员的项目可见性（越界或无权均返回 `403`）；省略 `project_id` 时，仅当令牌 `projectIds` 恰好限定为**单个项目**时自动推导，否则返回 HTTP `400`。
+- **请求字段与多态容错**（兼容下划线与驼峰别名；自动兼容字符串、字符串数组、人员对象数组 `[{name, id, en_name}]`、富文本段数组 `[{text, type}]`、超链接对象 `{link, text}`、单选对象、秒/毫秒时间戳与日期字符串）：
+
+| 字段 | 必填/可选 | 说明 |
+| --- | --- | --- |
+| `project_id` / `projectId` | 条件必填 | 目标 WAO 项目 ID；省略且令牌仅限单项目时自动推导 |
+| `source_type` / `sourceType` | 可选 | 默认 `"feishu_bitable"`，归一化小写，限 `[a-z0-9_-]{1,32}` |
+| `source_table_id` / `sourceTableId` | 可选 | 外部表 ID，空时兜底 `"default"`（建议传飞书 `table_id` 如 `tblHWw1UdP4oFKiE`） |
+| `record_id` / `recordId` | 必填* | 外部记录 ID（与 `ticket_no` 至少提供一个非空值，否则返回 `400`）；优先按 `(project_id, source_type, source_table_id, record_id)` 命中，未命中再按 `(project_id, source_type, ticket_no)` 命中预绑定记录并原子回填 `record_id` |
+| `ticket_no` / `ticketNo` | 可选 | 工单编号（如 `Amer2026123031`）；若已被另一不同 `record_id` 占用返回 `409 Conflict`（`ticket_record_conflict`） |
+| `title` | 必填（空值安全跳过） | 任务标题；为空、纯空白、`null` 或 `[]` 时不建脏单、不改原任务，直接返回 `200`（`action: "skipped", reason: "empty_title"`）；非空按 Unicode 码点安全截断至 200 字 |
+| `description` / `desc` | 可选 | 问题描述正文；更新时未传或为 `null` 则保留任务原有描述正文仅刷新末尾同步信息块；传入非空/空字符串则替换正文并重新挂接同步信息块 |
+| `status` | 可选 | 映射：`待处理→待办`、`处理中→进行中`、`待确认→待验证`、`已完成→已完成`（亦兼容直传 WAO 状态 `待办`/`收集中`/`进行中`/`AI 进行中`/`待验证`/`已完成`）；空值新建默认 `待办`、更新不覆盖；非法值返回 `400`。新建即 `已完成` 或更新迁入 `已完成` 时自动写入系统 `completedAt`，重开时自动清空 `completedAt` |
+| `priority` | 可选 | 忽略大小写匹配 `P0`–`P3` 及带说明前缀（如 `P0 重要紧急`、`P1-重要不紧急`、`P2：普通`），过渡期兼容 `高→P0`、`中→P1`、`低→P3`；空值新建默认 `P2`、更新不覆盖；非法值返回 `400` |
+| `issue_type` / `submitted_by` / `assignee`（`owner_name`） / `effort_days` / `submitted_at` / `completed_at` / `record_url` | 可选 | 全部写入描述底部幂等同步信息块（`---` + `**飞书工单同步信息**` + 列表项，经 WAO Tiptap Markdown 编辑器保存后仍可稳定原地替换且不重复叠加，且仅替换已知同步字段行、不误删下方手写列表，超 20000 字时安全截断正文保留同步块）。`assignee` 不强绑 WAO 成员 ID；`submitted_at`/`completed_at` 按 `Asia/Shanghai` 展示，**`completed_at` 仅作参考展示绝不改写系统 `completedAt`**；`record_url` 仅放行长度 ≤ 2048 的 `http://` 与 `https://`（自动过滤 `javascript:` 等危险协议与超长链接） |
+| `updated_at` / `updatedAt` | 可选 | 来源毫秒/秒/ISO 或本地日期时间（缺省 `Asia/Shanghai`）；若新值 `< last_source_updated_at`，直接返回 `200`（`action: "skipped", reason: "stale_event"`），绝不覆盖较新状态 |
+
+- **幂等、并发与删除保护**：
+  - 并发创建同一 `(project_id, source_type, source_table_id, record_id)` 或 `ticket_no` 触发唯一索引冲突时，当前独立事务完整回滚孤儿任务，并在新事务中查出已提交映射转为幂等更新，保证零重复任务、零孤儿行。
+  - 若映射的 WAO 任务已被用户手工删除或移出目标项目，返回 HTTP `409 Conflict`（`mapped_task_deleted` / `mapped_task_project_mismatch`），绝不报 `500`、不静默重建或跨项目修改。
+- **成功响应（HTTP `200` 扁平 JSON）**：
+
+```json
+{
+  "ok": true,
+  "action": "created",
+  "taskId": "t1798620000000ab12cd",
+  "projectId": "p1797476396032",
+  "recordId": "recXXX",
+  "ticketNo": "Amer2026123031"
+}
+```
+
+（`action` 为 `"created"`、`"updated"` 或 `"skipped"`；`"skipped"` 时额外返回 `"reason": "empty_title"` 或 `"stale_event"`。错误响应返回对应 HTTP `400`/`401`/`403`/`409`/`413`/`500` 与 `{ "ok": false, "error": "...", "errorCode": "..." }`。）
