@@ -67,6 +67,24 @@ export interface OrcaBotInfo {
   specialty: string
   hasHomeChat: boolean
   chatCount: number
+  environment?: string
+  hostName?: string
+  isLocal?: boolean
+  serverId?: string
+  reachable?: boolean
+  cachedAt?: string
+  stale?: boolean
+}
+
+export interface OrcaBotGroup {
+  environment: string
+  hostName: string
+  isLocal: boolean
+  serverId?: string
+  reachable: boolean
+  cachedAt?: string
+  stale?: boolean
+  bots: OrcaBotInfo[]
 }
 
 export interface OrcaStatusAndBots {
@@ -74,10 +92,17 @@ export interface OrcaStatusAndBots {
   running: boolean
   executable?: string
   bots: OrcaBotInfo[]
+  cachedAt?: string
+  stale?: boolean
+  groups?: OrcaBotGroup[]
   error?: string
 }
 
 export type OrcaSendMode = 'home' | 'new_chat'
+
+export type OrcaSendStatus = 'sent' | 'queued'
+
+export type OrcaQueueReason = 'offline' | 'network_retry' | 'attachment_pending'
 
 export interface OrcaStageAttachment {
   marker: string
@@ -98,6 +123,11 @@ export interface OrcaSendRequest {
   subject: string
   body: string
   attachments: OrcaStageAttachment[]
+  targetEnvironment?: string
+  hostName?: string
+  serverId?: string
+  roomId?: string
+  messageIds?: string[]
   retryRequestId?: string
   retryHandoffId?: string
   retryStagedFiles?: OrcaStagedFile[]
@@ -105,6 +135,11 @@ export interface OrcaSendRequest {
 
 export interface OrcaSendResult {
   ok: boolean
+  status?: OrcaSendStatus
+  queueId?: string
+  queuedAt?: string
+  targetEnvironment?: string
+  reason?: OrcaQueueReason
   channel?: 'agent_send' | 'orchestration_send'
   mode?: OrcaSendMode
   botId?: string
@@ -118,6 +153,32 @@ export interface OrcaSendResult {
   retryable?: boolean
   retryRequestId?: string | null
   error?: string
+}
+
+export type QueuedHandoffStatus = 'queued' | 'sending' | 'failed'
+
+export interface QueuedHandoff {
+  queueId: string
+  roomId: string
+  messageIds: string[]
+  targetBot: string
+  targetEnvironment?: string
+  hostName?: string
+  queuedAt: string
+  attempts: number
+  nextRetryAt?: string
+  status: QueuedHandoffStatus
+}
+
+export interface RetryQueuedHandoffResult {
+  ok: boolean
+  status: OrcaSendStatus
+  queueId: string
+}
+
+export interface CancelQueuedHandoffResult {
+  ok: boolean
+  queueId: string
 }
 
 export interface OrcaOpenBotRequest {
@@ -332,6 +393,9 @@ export interface WaoOrcaBridge {
   getMonitorPrefs?(): Promise<OrcaMonitorPrefs>
   setMonitorPrefs?(prefs: Partial<OrcaMonitorPrefs>): Promise<OrcaMonitorPrefs>
   getRegiaSnapshot?(options?: { force?: boolean; targetEnv?: string }): Promise<RegiaSnapshotDto>
+  listQueuedHandoffs?(): Promise<QueuedHandoff[]>
+  retryQueuedHandoff?(queueId: string): Promise<RetryQueuedHandoffResult>
+  cancelQueuedHandoff?(queueId: string): Promise<CancelQueuedHandoffResult>
 }
 
 export interface ChatConversionsBridgeRequest {
