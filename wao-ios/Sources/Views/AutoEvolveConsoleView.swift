@@ -90,12 +90,27 @@ struct AutoEvolveConsoleView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var scope: AutoEvolveScope = .all
+    @State private var maxConcurrency: AutoEvolveConcurrencyOption = .dual
+    @State private var laneMode: AutoEvolveLaneMode = .auto
+    @State private var selectedLanes: [String] = ["web_ux", "ios_native"]
     @State private var durationPreset: AutoEvolveDurationPreset = .m120
     @State private var customMinutes: Int = 180
     @State private var minQuotaPct: Int = AutoEvolvePresentation.defaultMinQuotaPct
     @State private var maxRounds: Int = AutoEvolvePresentation.defaultMaxRounds
     @State private var autoDecide: Bool = true
     @State private var focusPrompt: String = ""
+
+    private var effectiveConcurrency: Int {
+        AutoEvolvePresentation.effectiveConcurrency(
+            requested: maxConcurrency.rawValue,
+            laneMode: laneMode.rawValue,
+            selectedLanes: selectedLanes
+        )
+    }
+
+    private var isConcurrencyConverged: Bool {
+        laneMode == .custom && selectedLanes.count < maxConcurrency.rawValue
+    }
 
     @State private var selectedSummaryRun: AutoEvolveRun?
     @State private var expandedHistoryId: String?
@@ -342,6 +357,9 @@ struct AutoEvolveConsoleView: View {
 
     private var idleConfigContent: some View {
         VStack(alignment: .leading, spacing: 10) {
+            // 并发线程与 6 条正交泳道配置（0 套娃描边）
+            concurrencyAndLanesCard
+
             // 范围选择器（白名单硬锁）
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -567,6 +585,159 @@ struct AutoEvolveConsoleView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("autoEvolveIdlePanel")
+    }
+
+    private var concurrencyAndLanesCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // 标题 + 智能分轨 / 自选方向 切换
+            HStack(spacing: 8) {
+                Text("并发线程与泳道")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AutoEvolvePalette.ink)
+                Spacer(minLength: 4)
+                HStack(spacing: 2) {
+                    ForEach(AutoEvolveLaneMode.allCases) { mode in
+                        let selected = laneMode == mode
+                        Button {
+                            laneMode = mode
+                            if mode == .custom && selectedLanes.isEmpty {
+                                selectedLanes = ["web_ux", "ios_native"]
+                            }
+                        } label: {
+                            Text(mode.label)
+                                .font(.caption2.weight(selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? AutoEvolvePalette.brand : AutoEvolvePalette.mutedInk)
+                                .padding(.horizontal, 9)
+                                .frame(height: 26)
+                                .background(
+                                    selected ? Color.white : Color.clear,
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("autoEvolveLaneMode-\(mode.rawValue)")
+                    }
+                }
+                .padding(2)
+                .background(AutoEvolvePalette.slateFill, in: Capsule())
+            }
+
+            // 4 档分段胶囊（1 单线 / 2 双线 / 4 四线 / 6 六线）
+            HStack(spacing: 3) {
+                ForEach(AutoEvolveConcurrencyOption.allCases) { option in
+                    let selected = maxConcurrency == option
+                    Button {
+                        maxConcurrency = option
+                    } label: {
+                        Text(option.label)
+                            .font(.caption.weight(selected ? .semibold : .medium).monospacedDigit())
+                            .foregroundStyle(selected ? AutoEvolvePalette.brand : AutoEvolvePalette.secondaryInk)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 32)
+                            .background(
+                                selected ? Color.white : Color.clear,
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("autoEvolveConcurrency-\(option.rawValue)")
+                }
+            }
+            .padding(3)
+            .background(AutoEvolvePalette.slateFill, in: Capsule())
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("autoEvolveConcurrencySegment")
+
+            // 6 枚正交方向紧凑胶囊（0 套娃描边）
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                spacing: 7
+            ) {
+                ForEach(AutoEvolvePresentation.orthogonalLanes) { lane in
+                    let isSelected = laneMode == .custom && selectedLanes.contains(lane.id)
+                    let isAutoPreview = laneMode == .auto
+                    Button {
+                        toggleLaneSelection(lane.id)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(
+                                    isSelected
+                                        ? AutoEvolvePalette.brand
+                                        : (isAutoPreview ? AutoEvolvePalette.brand.opacity(0.45) : AutoEvolvePalette.slateBorder)
+                                )
+                                .frame(width: 6, height: 6)
+                            Text(lane.label)
+                                .font(.caption.weight(isSelected ? .semibold : .medium))
+                                .foregroundStyle(
+                                    isSelected ? AutoEvolvePalette.brand : AutoEvolvePalette.secondaryInk
+                                )
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.9)
+                            Spacer(minLength: 2)
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(AutoEvolvePalette.brand)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                        .background(
+                            isSelected ? AutoEvolvePalette.brandSoft : AutoEvolvePalette.surfaceSub,
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("autoEvolveLane-\(lane.id)")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("autoEvolveLaneGrid")
+
+            // 并发收敛克制轻提示
+            if isConcurrencyConverged {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "info.circle")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AutoEvolvePalette.amberText)
+                    Text("已选 \(selectedLanes.count) 条方向，实际并发自动收敛为 \(effectiveConcurrency) 线，避免空跑线程")
+                        .font(.caption2)
+                        .foregroundStyle(AutoEvolvePalette.amberText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityIdentifier("autoEvolveConcurrencyConvergenceHint")
+            } else if laneMode == .auto {
+                Text("智能分轨将按目录互斥自动编排 \(effectiveConcurrency) 条并行泳道")
+                    .font(.caption2)
+                    .foregroundStyle(AutoEvolvePalette.mutedInk)
+            } else {
+                Text("已选 \(selectedLanes.count) 条方向，按 \(effectiveConcurrency) 线并发互斥推进")
+                    .font(.caption2)
+                    .foregroundStyle(AutoEvolvePalette.mutedInk)
+            }
+        }
+        .cardContainer()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("autoEvolveConcurrencyCard")
+    }
+
+    private func toggleLaneSelection(_ laneId: String) {
+        if laneMode == .auto {
+            laneMode = .custom
+            selectedLanes = [laneId]
+            return
+        }
+        if let idx = selectedLanes.firstIndex(of: laneId) {
+            if selectedLanes.count > 1 {
+                selectedLanes.remove(at: idx)
+            }
+        } else {
+            selectedLanes.append(laneId)
+        }
     }
 
     private var historyRecapCard: some View {
@@ -822,6 +993,14 @@ struct AutoEvolveConsoleView: View {
                         .padding(.vertical, 4)
                         .background(AutoEvolvePalette.brandSoft, in: Capsule())
 
+                    Text("\(run.effectiveConcurrencyCount) 线并行")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(AutoEvolvePalette.secondaryInk)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(AutoEvolvePalette.slateFill, in: Capsule())
+                        .accessibilityIdentifier("autoEvolveActiveConcurrencyBadge")
+
                     if run.autoDecide {
                         Text("自动拍板")
                             .font(.caption2.weight(.medium))
@@ -888,6 +1067,11 @@ struct AutoEvolveConsoleView: View {
             }
             .cardContainer()
 
+            // 并行泳道紧凑列表（静态状态微点 + 当前任务 + 已合 PR 数，0 套娃描边）
+            if !run.laneStates.isEmpty {
+                parallelLanesCard(run, isStopping: isStopping)
+            }
+
             // 已交付 PR 列表
             deliveredPrsCard(run.deliveredPrs, emptyText: "暂未合入新 PR，Orca 正在按护栏编排执行…")
 
@@ -896,6 +1080,116 @@ struct AutoEvolveConsoleView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("autoEvolveRunningPanel")
+    }
+
+    private func parallelLanesCard(_ run: AutoEvolveRun, isStopping: Bool) -> some View {
+        let activeCount = run.laneStates.filter { $0.status == .running || $0.status == .stopping }.count
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("并行泳道")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AutoEvolvePalette.ink)
+                Spacer()
+                Text("\(activeCount)/\(run.laneStates.count) 运行 · \(run.resolvedLaneMode.label)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(AutoEvolvePalette.mutedInk)
+            }
+
+            VStack(spacing: 0) {
+                ForEach(Array(run.laneStates.enumerated()), id: \.element.id) { index, laneState in
+                    if index > 0 {
+                        Divider()
+                            .overlay(AutoEvolvePalette.divider)
+                            .padding(.vertical, 7)
+                    }
+                    parallelLaneRow(laneState, isRunStopping: isStopping)
+                }
+            }
+        }
+        .cardContainer()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("autoEvolveParallelLanesCard")
+    }
+
+    private func parallelLaneRow(_ state: AutoEvolveLaneStateDto, isRunStopping: Bool) -> some View {
+        let displayStatus: AutoEvolveLaneStatus = (isRunStopping && state.status.isActive) ? .stopping : state.status
+        let dotColor = laneStatusDotColor(displayStatus)
+        let textColor = laneStatusTextColor(displayStatus)
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 7) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+
+                Text(state.label)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(AutoEvolvePalette.ink)
+                    .lineLimit(1)
+
+                Text(displayStatus.label)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(textColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(laneStatusBgColor(displayStatus), in: Capsule())
+
+                Spacer(minLength: 4)
+
+                Text("\(state.mergedPrCount) PR")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(state.mergedPrCount > 0 ? AutoEvolvePalette.brand : AutoEvolvePalette.mutedInk)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        state.mergedPrCount > 0 ? AutoEvolvePalette.brandSoft : AutoEvolvePalette.slateFill,
+                        in: Capsule()
+                    )
+            }
+
+            if let task = state.currentTask?.trimmed, !task.isEmpty {
+                Text(task)
+                    .font(.caption)
+                    .foregroundStyle(AutoEvolvePalette.secondaryInk)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 14)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("autoEvolveLaneRow-\(state.lane)")
+    }
+
+    private func laneStatusDotColor(_ status: AutoEvolveLaneStatus) -> Color {
+        switch status {
+        case .queued: return AutoEvolvePalette.placeholderInk
+        case .running: return AutoEvolvePalette.greenText
+        case .stopping: return AutoEvolvePalette.amberText
+        case .stopped: return AutoEvolvePalette.mutedInk
+        case .completed: return AutoEvolvePalette.brand
+        case .failed: return AutoEvolvePalette.dangerFill
+        }
+    }
+
+    private func laneStatusTextColor(_ status: AutoEvolveLaneStatus) -> Color {
+        switch status {
+        case .queued: return AutoEvolvePalette.mutedInk
+        case .running: return AutoEvolvePalette.greenText
+        case .stopping: return AutoEvolvePalette.amberText
+        case .stopped: return AutoEvolvePalette.secondaryInk
+        case .completed: return AutoEvolvePalette.brand
+        case .failed: return AutoEvolvePalette.dangerPressed
+        }
+    }
+
+    private func laneStatusBgColor(_ status: AutoEvolveLaneStatus) -> Color {
+        switch status {
+        case .queued, .stopped: return AutoEvolvePalette.slateFill
+        case .running: return AutoEvolvePalette.greenFill
+        case .stopping: return AutoEvolvePalette.amberFill
+        case .completed: return AutoEvolvePalette.brandSoft
+        case .failed: return AutoEvolvePalette.dangerSoft
+        }
     }
 
     // MARK: - 3. Stopped / Completed Summary State
@@ -1369,6 +1663,7 @@ struct AutoEvolveConsoleView: View {
         defer { submitting = false }
 
         let trimmedFocus = focusPrompt.trimmed
+        let requestedLanes: [String]? = laneMode == .custom ? selectedLanes : nil
         let request: StartAutoEvolveRequest
         if durationPreset == .midnight {
             request = StartAutoEvolveRequest(
@@ -1378,7 +1673,10 @@ struct AutoEvolveConsoleView: View {
                 minQuotaPct: minQuotaPct,
                 scope: scope,
                 focusPrompt: trimmedFocus.isEmpty ? nil : trimmedFocus,
-                autoDecide: autoDecide
+                autoDecide: autoDecide,
+                maxConcurrency: maxConcurrency.rawValue,
+                laneMode: laneMode.rawValue,
+                lanes: requestedLanes
             )
         } else {
             let minutes = durationPreset.fixedMinutes
@@ -1391,7 +1689,10 @@ struct AutoEvolveConsoleView: View {
                 minQuotaPct: minQuotaPct,
                 scope: scope,
                 focusPrompt: trimmedFocus.isEmpty ? nil : trimmedFocus,
-                autoDecide: autoDecide
+                autoDecide: autoDecide,
+                maxConcurrency: maxConcurrency.rawValue,
+                laneMode: laneMode.rawValue,
+                lanes: requestedLanes
             )
         }
 

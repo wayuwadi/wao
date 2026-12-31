@@ -2342,6 +2342,62 @@ final class WAOFlowTests: XCTestCase {
         app.terminate()
     }
 
+    // MARK: - Auto-Evolve V2 Concurrency & 6 Orthogonal Lanes L2 Review Snapshots (2 Core 393pt Light-Mode PNGs)
+
+    func testAutoEvolveV2ConcurrencySnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_AUTO_EVOLVE_V2_SHOT_DIR"]
+            ?? ProcessInfo.processInfo.environment["WAO_AUTO_EVOLVE_SHOT_DIR"]
+            ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch(account: fixtureAccount + "-autoevolve-v2")
+        // Hard Baseline: 5-Tab bar intact
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        tap(app.tabBars.buttons["设置"])
+
+        let entry = app.buttons["autoEvolveConsoleEntry"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 6))
+        tap(entry)
+
+        // 1. Idle concurrency & 6 orthogonal lanes configuration state
+        XCTAssertTrue(app.buttons["autoEvolveStartButton"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["autoEvolveConcurrency-4"].waitForExistence(timeout: 4))
+        tap(app.buttons["autoEvolveConcurrency-4"])
+        tap(app.buttons["autoEvolveLaneMode-custom"])
+        XCTAssertTrue(app.staticTexts["autoEvolveConcurrencyConvergenceHint"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["autoEvolveLane-web_ux"].exists)
+        XCTAssertTrue(app.buttons["autoEvolveLane-knowledge_tools"].exists)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("01-autoevolve-idle-concurrency-config.png")
+
+        // 2. Running state with 3 parallel lanes + high-contrast red Kill Switch
+        tap(app.buttons["autoEvolveLane-server_sync"])
+        tap(app.buttons["autoEvolveStartButton"])
+        let killSwitch = app.buttons["autoEvolveKillSwitchButton"]
+        XCTAssertTrue(killSwitch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["autoEvolveParallelLanesCard"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["autoEvolveActiveConcurrencyBadge"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["autoEvolveLaneRow-web_ux"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["autoEvolveLaneRow-ios_native"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["autoEvolveLaneRow-server_sync"].exists)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("02-autoevolve-running-parallel-lanes.png")
+
+        // 3. Emergency stop synchronizes all parallel lanes to stopped summary
+        tap(killSwitch)
+        let restartBtn = app.buttons["autoEvolveRestartButton"]
+        XCTAssertTrue(restartBtn.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["autoEvolveSummaryCard"].exists)
+        app.terminate()
+    }
+
     // MARK: - Wave 4 Unified Search & Knowledge Base L2 Review Snapshots (4 Core 393pt Light-Mode PNGs)
 
     func testWave4SearchAndKBSnapshots() {

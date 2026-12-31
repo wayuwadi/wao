@@ -2512,9 +2512,61 @@ final class FixtureProtocol: URLProtocol {
             let minQuotaPct = json["minQuotaPct"] as? Int ?? 15
             let autoDecide = json["autoDecide"] as? Bool ?? true
             let focus = (json["focusPrompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let requestedConcurrency = json["maxConcurrency"] as? Int ?? AutoEvolvePresentation.defaultMaxConcurrency
+            let rawLaneMode = (json["laneMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let laneMode = rawLaneMode == AutoEvolveLaneMode.custom.rawValue
+                ? AutoEvolveLaneMode.custom.rawValue
+                : AutoEvolveLaneMode.auto.rawValue
+            let requestedLanes = (json["lanes"] as? [String] ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
             let startedAt = Self.autoEvolveTimestamp(addingMinutes: -28)
             let stopAt = Self.autoEvolveTimestamp(addingMinutes: 92)
             let updatedAt = Self.autoEvolveTimestamp(addingMinutes: 0)
+
+            let effectiveConcurrency = AutoEvolvePresentation.effectiveConcurrency(
+                requested: requestedConcurrency,
+                laneMode: laneMode,
+                selectedLanes: requestedLanes
+            )
+            let defaultOrder = ["ios_native", "web_ux", "server_sync", "perf_stability", "mac_desktop", "knowledge_tools"]
+            let activeLaneIds: [String]
+            if laneMode == AutoEvolveLaneMode.custom.rawValue && !requestedLanes.isEmpty {
+                var seen = Set<String>()
+                activeLaneIds = requestedLanes.filter { seen.insert($0).inserted }
+            } else {
+                activeLaneIds = Array(defaultOrder.prefix(max(1, min(defaultOrder.count, effectiveConcurrency))))
+            }
+
+            let laneTaskMap: [String: (task: String, prs: Int)] = [
+                "ios_native": ("适配自进化并发泳道与 L2 视觉验证", 1),
+                "web_ux": ("精简设置页与工作台视觉噪音", 1),
+                "server_sync": ("补齐并发泳道状态心跳与急停事务", 0),
+                "perf_stability": ("优化列表滚动与离线缓存读写耗时", 0),
+                "mac_desktop": ("收敛桌面托盘状态同步与热更新检查", 0),
+                "knowledge_tools": ("增强知识库双向引用与待办筛选性能", 0)
+            ]
+
+            let laneStates: [Object] = activeLaneIds.enumerated().map { idx, laneId in
+                let def = AutoEvolvePresentation.laneDefinition(for: laneId)
+                let meta = laneTaskMap[laneId] ?? ("执行目录互斥并行演进任务", 0)
+                let laneStatus: String
+                if idx < effectiveConcurrency {
+                    laneStatus = "RUNNING"
+                } else {
+                    laneStatus = "QUEUED"
+                }
+                return [
+                    "lane": laneId,
+                    "label": def?.label ?? laneId,
+                    "exclusivePaths": def?.exclusivePaths ?? [],
+                    "status": laneStatus,
+                    "currentTask": meta.task,
+                    "mergedPrCount": meta.prs,
+                    "updatedAt": updatedAt
+                ] as Object
+            }
+
             let run: Object = [
                 "id": "ae-run-ios-v11",
                 "ownerMemberId": "demo",
@@ -2528,6 +2580,10 @@ final class FixtureProtocol: URLProtocol {
                 "minQuotaPct": minQuotaPct,
                 "dispatchId": "disp_ae_v11_001",
                 "stopReason": NSNull(),
+                "maxConcurrency": requestedConcurrency,
+                "laneMode": laneMode,
+                "lanes": activeLaneIds,
+                "laneStates": laneStates,
                 "deliveredPrs": [
                     [
                         "number": 429,
@@ -2595,6 +2651,17 @@ final class FixtureProtocol: URLProtocol {
             current["endedAt"] = endedAt
             current["updatedAt"] = endedAt
             current["events"] = events
+            if let existingLanes = current["laneStates"] as? [Object] {
+                current["laneStates"] = existingLanes.map { laneObj -> Object in
+                    var updated = laneObj
+                    let status = (laneObj["status"] as? String)?.uppercased() ?? "QUEUED"
+                    if status == "QUEUED" || status == "RUNNING" || status == "STOPPING" {
+                        updated["status"] = "STOPPED"
+                        updated["updatedAt"] = endedAt
+                    }
+                    return updated
+                }
+            }
             current["summaryMarkdown"] = """
             ### WAO 自进化收口战报
             - **状态**：已停止（手动一键急停）

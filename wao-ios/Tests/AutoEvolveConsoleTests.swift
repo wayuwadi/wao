@@ -273,5 +273,208 @@ struct AutoEvolveConsoleTests {
         #expect(content.contains("PRODUCT_BUNDLE_IDENTIFIER: cn.wayuwa.wao.iphone"))
         #expect(content.contains("INFOPLIST_KEY_UIUserInterfaceStyle: Light"))
     }
+
+    // MARK: - 6. auto-evolve-v2-concurrency: 6 Orthogonal Lanes, Backward-Compatible Decoding & Effective Concurrency
+
+    @Test func sixOrthogonalLaneConstantsMatchFrozenContract() {
+        let lanes = AutoEvolvePresentation.orthogonalLanes
+        #expect(lanes.count == 6)
+        #expect(lanes.map(\.id) == [
+            "web_ux",
+            "perf_stability",
+            "ios_native",
+            "mac_desktop",
+            "server_sync",
+            "knowledge_tools"
+        ])
+        #expect(lanes.map(\.label) == [
+            "Web 体验与减噪",
+            "性能与稳定性",
+            "iOS 原生端",
+            "Mac 桌面端",
+            "服务端与同步",
+            "知识库与效率工具"
+        ])
+        for lane in lanes {
+            #expect(!lane.exclusivePaths.isEmpty)
+        }
+        #expect(AutoEvolvePresentation.laneDefinition(for: "ios_native")?.exclusivePaths == ["wao-ios/"])
+        #expect(AutoEvolvePresentation.laneDefinition(for: "mac_desktop")?.exclusivePaths == ["wao-client/"])
+        #expect(AutoEvolvePresentation.laneDefinition(for: "server_sync")?.exclusivePaths == ["wao-server/", "docs/api.md"])
+    }
+
+    @Test func legacyV1JsonDecodesWithSafeV2Fallbacks() throws {
+        let legacyRunJson = #"""
+        {
+          "id": "run-legacy-v1",
+          "ownerMemberId": "demo",
+          "status": "RUNNING",
+          "scope": "all",
+          "autoDecide": true,
+          "stopAt": "2026-12-31T23:00:00",
+          "maxRounds": 5,
+          "currentRound": 1,
+          "minQuotaPct": 15,
+          "deliveredPrs": [],
+          "events": [],
+          "startedAt": "2026-12-31T21:00:00",
+          "updatedAt": "2026-12-31T21:10:00",
+          "orcaOnline": true
+        }
+        """#
+        let decoded = try JSONDecoder().decode(AutoEvolveRun.self, from: Data(legacyRunJson.utf8))
+        #expect(decoded.maxConcurrency == 2)
+        #expect(decoded.laneMode == "auto")
+        #expect(decoded.resolvedLaneMode == .auto)
+        #expect(decoded.lanes.isEmpty)
+        #expect(decoded.laneStates.isEmpty)
+        #expect(decoded.effectiveConcurrencyCount == 2)
+    }
+
+    @Test func v2ConcurrencyAndLaneStatesRoundTripCodable() throws {
+        let req = StartAutoEvolveRequest(
+            durationMinutes: 120,
+            maxRounds: 5,
+            minQuotaPct: 15,
+            scope: .all,
+            focusPrompt: "多线程并行演进",
+            autoDecide: true,
+            maxConcurrency: 4,
+            laneMode: "custom",
+            lanes: ["ios_native", "web_ux", "server_sync"]
+        )
+        let encodedReq = try JSONEncoder().encode(req)
+        let decodedReq = try JSONDecoder().decode(StartAutoEvolveRequest.self, from: encodedReq)
+        #expect(decodedReq.maxConcurrency == 4)
+        #expect(decodedReq.laneMode == "custom")
+        #expect(decodedReq.lanes == ["ios_native", "web_ux", "server_sync"])
+
+        let runJson = #"""
+        {
+          "id": "run-v2-01",
+          "ownerMemberId": "demo",
+          "status": "RUNNING",
+          "scope": "all",
+          "autoDecide": true,
+          "stopAt": "2026-12-31T23:30:00",
+          "maxRounds": 6,
+          "currentRound": 2,
+          "minQuotaPct": 15,
+          "maxConcurrency": 4,
+          "laneMode": "custom",
+          "lanes": ["ios_native", "web_ux", "server_sync"],
+          "laneStates": [
+            {
+              "lane": "ios_native",
+              "label": "iOS 原生端",
+              "exclusivePaths": ["wao-ios/"],
+              "status": "RUNNING",
+              "currentTask": "适配自进化并发泳道与 L2 视觉验证",
+              "mergedPrCount": 1,
+              "updatedAt": "2026-12-31T21:40:00"
+            },
+            {
+              "lane": "web_ux",
+              "label": "Web 体验与减噪",
+              "exclusivePaths": ["wao-web/src/components/", "wao-web/src/views/"],
+              "status": "COMPLETED",
+              "currentTask": "精简工作台噪音",
+              "mergedPrCount": 2,
+              "updatedAt": "2026-12-31T21:35:00"
+            },
+            {
+              "lane": "server_sync",
+              "label": "服务端与同步",
+              "exclusivePaths": ["wao-server/", "docs/api.md"],
+              "status": "QUEUED",
+              "currentTask": "等待并发槽位",
+              "mergedPrCount": 0,
+              "updatedAt": "2026-12-31T21:30:00"
+            }
+          ],
+          "deliveredPrs": [],
+          "events": [],
+          "startedAt": "2026-12-31T21:00:00",
+          "updatedAt": "2026-12-31T21:40:00",
+          "orcaOnline": true
+        }
+        """#
+        let decodedRun = try JSONDecoder().decode(AutoEvolveRun.self, from: Data(runJson.utf8))
+        #expect(decodedRun.maxConcurrency == 4)
+        #expect(decodedRun.laneMode == "custom")
+        #expect(decodedRun.resolvedLaneMode == .custom)
+        #expect(decodedRun.lanes == ["ios_native", "web_ux", "server_sync"])
+        #expect(decodedRun.effectiveConcurrencyCount == 3)
+        #expect(decodedRun.laneStates.count == 3)
+        #expect(decodedRun.laneStates[0].status == .running)
+        #expect(decodedRun.laneStates[0].mergedPrCount == 1)
+        #expect(decodedRun.laneStates[1].status == .completed)
+        #expect(decodedRun.laneStates[2].status == .queued)
+    }
+
+    @Test func effectiveConcurrencyConvergesCorrectlyForCustomAndAutoModes() {
+        // Auto mode follows requested concurrency (clamped 1...6)
+        #expect(AutoEvolvePresentation.effectiveConcurrency(requested: 1, laneMode: "auto", selectedLanes: []) == 1)
+        #expect(AutoEvolvePresentation.effectiveConcurrency(requested: 2, laneMode: "auto", selectedLanes: []) == 2)
+        #expect(AutoEvolvePresentation.effectiveConcurrency(requested: 4, laneMode: "auto", selectedLanes: ["ios_native"]) == 4)
+        #expect(AutoEvolvePresentation.effectiveConcurrency(requested: 6, laneMode: "auto", selectedLanes: []) == 6)
+
+        // Custom mode with fewer selected lanes converges to selectedLanes.count (at least 1)
+        #expect(AutoEvolvePresentation.effectiveConcurrency(requested: 6, laneMode: "custom", selectedLanes: ["ios_native", "web_ux"]) == 2)
+        #expect(AutoEvolvePresentation.effectiveConcurrency(requested: 4, laneMode: "custom", selectedLanes: ["ios_native"]) == 1)
+        #expect(AutoEvolvePresentation.effectiveConcurrency(requested: 4, laneMode: "custom", selectedLanes: []) == 1)
+
+        // Custom mode deduplicates lanes
+        #expect(AutoEvolvePresentation.effectiveConcurrency(requested: 4, laneMode: "custom", selectedLanes: ["ios_native", "ios_native", " "]) == 1)
+
+        // Custom mode with >= requested lanes stays at requested
+        #expect(AutoEvolvePresentation.effectiveConcurrency(requested: 2, laneMode: "custom", selectedLanes: ["ios_native", "web_ux", "server_sync"]) == 2)
+    }
+
+    @Test func emergencyStopTransitionsAllActiveLanesAndPreservesTerminalStates() async throws {
+        let initialStates: [AutoEvolveLaneStateDto] = [
+            AutoEvolveLaneStateDto(lane: "ios_native", status: .running, currentTask: "任务 A", mergedPrCount: 1),
+            AutoEvolveLaneStateDto(lane: "web_ux", status: .queued, currentTask: "任务 B", mergedPrCount: 0),
+            AutoEvolveLaneStateDto(lane: "server_sync", status: .stopping, currentTask: "任务 C", mergedPrCount: 0),
+            AutoEvolveLaneStateDto(lane: "mac_desktop", status: .completed, currentTask: "已完成", mergedPrCount: 2),
+            AutoEvolveLaneStateDto(lane: "perf_stability", status: .failed, currentTask: "失败", mergedPrCount: 0)
+        ]
+
+        let stoppedStates = AutoEvolvePresentation.applyEmergencyStop(
+            to: initialStates,
+            updatedAt: "2026-12-31T22:00:00"
+        )
+        #expect(stoppedStates[0].status == .stopped)
+        #expect(stoppedStates[1].status == .stopped)
+        #expect(stoppedStates[2].status == .stopped)
+        #expect(stoppedStates[3].status == .completed)
+        #expect(stoppedStates[4].status == .failed)
+        #expect(stoppedStates[0].updatedAt == "2026-12-31T22:00:00")
+
+        // Full API round-trip with custom lanes + emergency stop
+        FixtureProtocol.resetAutoEvolveFixture()
+        defer { FixtureProtocol.resetAutoEvolveFixture() }
+        let api = makeFixtureClient()
+
+        let started = try await api.startAutoEvolve(StartAutoEvolveRequest(
+            durationMinutes: 120,
+            maxRounds: 5,
+            minQuotaPct: 15,
+            scope: .all,
+            autoDecide: true,
+            maxConcurrency: 4,
+            laneMode: "custom",
+            lanes: ["ios_native", "web_ux", "server_sync"]
+        ))
+        #expect(started.maxConcurrency == 4)
+        #expect(started.laneMode == "custom")
+        #expect(started.laneStates.count == 3)
+        #expect(started.laneStates.allSatisfy { $0.status == .running })
+
+        let stopped = try await api.stopAutoEvolve(runId: started.id)
+        #expect(stopped.status == .stopped)
+        #expect(stopped.laneStates.count == 3)
+        #expect(stopped.laneStates.allSatisfy { $0.status == .stopped })
+    }
 }
 #endif
