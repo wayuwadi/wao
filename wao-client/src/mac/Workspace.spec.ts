@@ -3029,11 +3029,17 @@ it("wave5: 托盘「全局搜索（⌘K）」与「今日复盘」安全聚焦�
     };
 
     // 1. 未解锁时触发托盘直达项：仅安全聚焦主窗，不派发业务事件
+    const lockedAutoEvolveEvents: Event[] = [];
+    const onLockedAutoEvolve = (e: Event) => lockedAutoEvolveEvents.push(e);
+    window.addEventListener("wao-open-auto-evolve", onLockedAutoEvolve);
     tauriListeners.get("quick")?.({ payload: "global-search" });
     tauriListeners.get("quick")?.({ payload: "daily-review" });
+    tauriListeners.get("quick")?.({ payload: "auto-evolve" });
     await flushPromises();
+    window.removeEventListener("wao-open-auto-evolve", onLockedAutoEvolve);
     expect(searchEvents).toHaveLength(0);
     expect(reviewEvents).toHaveLength(0);
+    expect(lockedAutoEvolveEvents).toHaveLength(0);
     expect(keydownKs).toHaveLength(0);
 
     // 2. 解锁后触发「全局搜索（⌘K）」：派发 wao-open-global-search、wao-local-quick 与兼容 ⌘K keydown
@@ -3056,6 +3062,21 @@ it("wave5: 托盘「全局搜索（⌘K）」与「今日复盘」安全聚焦�
       floating: false,
     });
 
+    // 3.5 触发「✨ 开启自进化…」：派发 wao-open-auto-evolve 与 wao-local-quick
+    const autoEvolveEvents: Event[] = [];
+    const onAutoEvolve = (e: Event) => {
+      autoEvolveEvents.push(e);
+    };
+    window.addEventListener("wao-open-auto-evolve", onAutoEvolve);
+    try {
+      tauriListeners.get("quick")?.({ payload: "auto-evolve" });
+      await flushPromises();
+      expect(autoEvolveEvents).toHaveLength(1);
+      expect(quickEvents.at(-1)).toEqual({ kind: "auto-evolve" });
+    } finally {
+      window.removeEventListener("wao-open-auto-evolve", onAutoEvolve);
+    }
+
     // 4. 移除全部前端监听后再次触发：静默降级无报错
     window.removeEventListener("wao-open-global-search", onSearch);
     window.removeEventListener("wao-open-daily-review", onReview);
@@ -3064,6 +3085,7 @@ it("wave5: 托盘「全局搜索（⌘K）」与「今日复盘」安全聚焦�
     expect(() => {
       tauriListeners.get("quick")?.({ payload: "global-search" });
       tauriListeners.get("quick")?.({ payload: "daily-review" });
+      tauriListeners.get("quick")?.({ payload: "auto-evolve" });
     }).not.toThrow();
     await flushPromises();
 

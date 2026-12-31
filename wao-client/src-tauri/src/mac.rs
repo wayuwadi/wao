@@ -3160,6 +3160,10 @@ fn build_tray_menu_entries(
     app: &tauri::AppHandle,
     orca_snapshot: Option<&orca_monitor::OrcaNeedsYouSnapshot>,
 ) -> Vec<tray_hub::TrayMenuEntry> {
+    let agy_quota = app
+        .try_state::<agy_quota::SharedAgyQuotaState>()
+        .map(|s| s.snapshot())
+        .unwrap_or_default();
     let auto_evolve = app
         .try_state::<auto_evolve_relay::SharedAutoEvolveState>()
         .map(|s| s.snapshot())
@@ -3173,7 +3177,13 @@ fn build_tray_menu_entries(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    tray_hub::build_tray_menu_entries(orca_snapshot, &auto_evolve, &update, now_epoch_secs)
+    tray_hub::build_tray_menu_entries(
+        orca_snapshot,
+        &agy_quota,
+        &auto_evolve,
+        &update,
+        now_epoch_secs,
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -3218,6 +3228,7 @@ pub fn run() {
     let builder = builder
         .manage(orca_monitor::OrcaMonitorState::default())
         .manage(orca_picker::OrcaPickerState::default())
+        .manage(agy_quota::SharedAgyQuotaState::default())
         .manage(auto_evolve_relay::SharedAutoEvolveState::default())
         .manage(wetype_voice_sync::WeTypeVoiceSyncState::default());
     builder
@@ -3495,8 +3506,6 @@ pub fn run() {
                             screenshot::trigger_from_tray(app, id);
                             return;
                         }
-                        id @ ("file-pick" | "file-folder") => id,
-                        "wao-settings" => "settings",
                         "communication" => {
                             let chat_floating = app
                                 .state::<global_shortcuts::GlobalShortcutState>()
@@ -3511,8 +3520,24 @@ pub fn run() {
                             }
                             return;
                         }
-                        id @ ("open" | "home" | "global-search" | "daily-review" | "voice-recordings" | "tray-update-restart" | "task" | "todo" | "note" | "drawing" | "vault" | "calendar" | "lookup") => id,
-                        _ => return,
+                        other => {
+                            #[cfg(target_os = "macos")]
+                            {
+                                let Some(mapped) = tray_hub::resolve_tray_quick_action(other) else {
+                                    return;
+                                };
+                                mapped
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                match other {
+                                    id @ ("file-pick" | "file-folder" | "open" | "home" | "global-search" | "daily-review" | "voice-recordings" | "tray-update-restart" | "task" | "todo" | "note" | "drawing" | "vault" | "calendar" | "lookup") => id,
+                                    "wao-settings" => "settings",
+                                    "auto-evolve-open" => "auto-evolve",
+                                    _ => return,
+                                }
+                            }
+                        }
                     };
                     show_main_for_quick_action(app, action);
                 })

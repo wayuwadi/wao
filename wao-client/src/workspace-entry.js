@@ -233,6 +233,13 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
     window.waoDesktopIdleSeconds = () => invoke('desktop_idle_seconds')
   }
   installTransport(http, host, network)
+  window.addEventListener('wao-open-auto-evolve', () => {
+    void import('../../wao-web/src/composables/useAutoEvolve')
+      .then(({ useAutoEvolve }) => {
+        useAutoEvolve().openModal()
+      })
+      .catch(() => {})
+  })
   void import('../../wao-web/src/main').then(async ({ mounted, firstRouteReady }) => {
     await Promise.all([mounted, firstRouteReady])
     if (params.has('reader')) protectPeer()
