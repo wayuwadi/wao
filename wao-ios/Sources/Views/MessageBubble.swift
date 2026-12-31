@@ -466,10 +466,8 @@ struct FileView: View {
     let file: Attachment
     private var audioID: String { "\(room)-\(file.seq)-\(file.idx)" }
     private var isVoice: Bool { file.mediaType?.hasPrefix("audio/") == true }
-    private var durationLabel: String {
-        guard file.fileName.hasPrefix("voice-"), file.fileName.hasSuffix("s.m4a"),
-              let seconds = Int(file.fileName.dropFirst(6).dropLast(5)) else { return "语音" }
-        return "\(seconds)″"
+    private var voiceDurationSeconds: TimeInterval? {
+        VoicePlaybackMath.parseDurationSeconds(fromFileName: file.fileName)
     }
     let room: String
     let nonce: String?
@@ -484,37 +482,70 @@ struct FileView: View {
     @State private var temporaryDirectory: URL?
 
     var body: some View {
-        Button {
-            if isImage { openPhoto(file) }
-            else if audio.playing == audioID { audio.stop() }
-            else { requestingPreview = true }
-        } label: {
-            if isVoice && !loading {
-                VoiceLabel(title: durationLabel, playing: audio.playing == audioID, progress: audio.progress)
-            } else if file.isVideo {
-                if let poster = pictures.cached(imageKey) {
-                    Image(uiImage: poster).resizable().scaledToFit()
-                        .frame(maxWidth: 218, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 10))
-                        .overlay {
-                            if loading { ProgressView().tint(.white) }
-                            else { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white).shadow(radius: 4) }
+        Group {
+            if isVoice {
+                VoiceMessagePlayerView(
+                    audioID: audioID,
+                    fallbackSeconds: voiceDurationSeconds,
+                    loading: loading,
+                    isPlaying: audio.playing == audioID,
+                    progress: audio.progress,
+                    currentTime: audio.currentTime,
+                    duration: audio.duration,
+                    speedPreset: audio.speedPreset,
+                    onTogglePlay: {
+                        if audio.playing == audioID {
+                            audio.stop()
+                        } else {
+                            requestingPreview = true
                         }
-                } else if loading { ProgressView("正在加载视频") }
-                else { Label("播放视频", systemImage: "play.circle.fill").padding(8) }
-            } else if let image = image ?? pictures.cached(imageKey) {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .frame(maxWidth: 218, maxHeight: 240)
-            } else if isImage {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10).fill(.secondary.opacity(0.08))
-                    if problem != nil { Label("重新加载", systemImage: "arrow.clockwise") }
-                    else { ProgressView("加载图片").font(.caption) }
-                }.frame(width: 174, height: 112)
-            } else if loading { ProgressView() }
-            else { FileLabel(name: file.fileName) }
+                    },
+                    onToggleSpeed: {
+                        audio.changeSpeed()
+                    },
+                    onBeginScrub: {
+                        audio.beginScrubbing()
+                    },
+                    onScrub: { value in
+                        audio.scrub(to: value)
+                    },
+                    onCommitScrub: { value in
+                        audio.commitScrub(to: value)
+                    }
+                )
+            } else {
+                Button {
+                    if isImage { openPhoto(file) }
+                    else { requestingPreview = true }
+                } label: {
+                    if file.isVideo {
+                        if let poster = pictures.cached(imageKey) {
+                            Image(uiImage: poster).resizable().scaledToFit()
+                                .frame(maxWidth: 218, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay {
+                                    if loading { ProgressView().tint(.white) }
+                                    else { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white).shadow(radius: 4) }
+                                }
+                        } else if loading { ProgressView("正在加载视频") }
+                        else { Label("播放视频", systemImage: "play.circle.fill").padding(8) }
+                    } else if let image = image ?? pictures.cached(imageKey) {
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .frame(maxWidth: 218, maxHeight: 240)
+                    } else if isImage {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10).fill(.secondary.opacity(0.08))
+                            if problem != nil { Label("重新加载", systemImage: "arrow.clockwise") }
+                            else { ProgressView("加载图片").font(.caption) }
+                        }.frame(width: 174, height: 112)
+                    } else if loading { ProgressView() }
+                    else { FileLabel(name: file.fileName) }
+                }
+                .disabled(loading && !isImage)
+                .accessibilityLabel(file.isVideo ? "播放视频" : "查看 " + file.fileName)
+                .accessibilityValue(isImage && image == nil ? (problem == nil ? "加载中" : "加载失败") : "")
+            }
         }
-        .disabled(loading && !isImage)
         .task(id: requestingPreview && phase == .active) {
             guard requestingPreview, phase == .active else { return }
             defer { requestingPreview = false }
@@ -526,8 +557,6 @@ struct FileView: View {
                 if isVoice || file.isVideo { preview = nil }
             }
         }
-        .accessibilityLabel(isVoice ? (audio.playing == audioID ? "停止播放" : "播放语音") : file.isVideo ? "播放视频" : "查看 " + file.fileName)
-        .accessibilityValue(isImage && image == nil ? (problem == nil ? "加载中" : "加载失败") : "")
         .quickLookPreview($preview)
         .onChange(of: preview) { if preview == nil { cleanup() } }
         .onDisappear {
@@ -540,12 +569,6 @@ struct FileView: View {
             // Avoid starting downloads for cells skipped during a fast scroll.
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
             await fetch()
-        }
-        if isVoice && audio.playing == audioID {
-            Button(action: audio.changeSpeed) {
-                Text(audio.speed == 1 ? "1×" : audio.speed == 1.5 ? "1.5×" : "2×")
-                    .font(.subheadline.monospacedDigit()).frame(minWidth: 44, minHeight: 36)
-            }.buttonStyle(.borderless).accessibilityLabel("切换语音倍速")
         }
         if let problem, !isImage || image != nil { Text(problem).font(.caption).foregroundStyle(.secondary) }
     }
@@ -582,7 +605,7 @@ struct FileView: View {
                 }
                 try Task.checkCancellation()
                 guard requestingPreview else { return }
-                do { try audio.play(data, id: audioID); return }
+                do { try audio.play(data, id: audioID, fallbackDuration: voiceDurationSeconds ?? 0); return }
                 catch { problem = "此格式请用系统预览或在 Mac 上播放" }
             }
             let data = try await space.api.file(room, attachment: file)

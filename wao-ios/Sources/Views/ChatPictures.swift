@@ -181,14 +181,21 @@ struct ChatPhotoPage: View {
     @EnvironmentObject private var pictures: ChatPictures
     @State private var draftThumbnail: UIImage?
     @State private var original: UIImage?
+    @State private var originalData: Data?
     @State private var failed = false
     @State private var attempt = 0
     @State private var savingPhoto = false
+    @State private var showingForwardSheet = false
     @State private var feedback: String?
 
     private var thumbnail: UIImage? {
         if case .remote(let file, let nonce) = photo { return pictures.cached(file.previewKey(room: room, nonce: nonce)) }
         return draftThumbnail
+    }
+
+    private var forwardPayloadData: Data? {
+        if let originalData, !originalData.isEmpty { return originalData }
+        return original?.jpegData(compressionQuality: 0.92) ?? original?.pngData()
     }
 
     var body: some View {
@@ -203,70 +210,41 @@ struct ChatPhotoPage: View {
             if selected {
                 if failed {
                     Button("原图加载失败，点按重试") { attempt += 1 }
-                        .foregroundStyle(.white).padding(12).background(.black.opacity(0.65), in: Capsule())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.black.opacity(0.68), in: Capsule())
                 } else if let original {
                     VStack {
                         if let feedback {
                             Text(feedback)
-                                .font(.footnote.weight(.medium))
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
-                                .background(Color.black.opacity(0.75), in: Capsule())
-                                .padding(.top, 56)
+                                .background(Color.black.opacity(0.78), in: Capsule())
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75))
+                                .padding(.top, 60)
                                 .transition(.opacity)
                                 .allowsHitTesting(false)
+                                .accessibilityIdentifier("galleryFeedbackToast")
                         }
                         Spacer()
-                        HStack(spacing: 10) {
-                            Spacer()
-                            Button {
-                                ChatMessageClipboard.copyImage(original)
-                                showFeedback("已复制图片")
-                            } label: {
-                                Image(systemName: "doc.on.doc").frame(width: 44, height: 44)
-                                    .background(.black.opacity(0.45), in: Circle())
-                            }
-                            .accessibilityLabel("复制图片")
-                            .accessibilityIdentifier("copyGalleryPhoto")
-                            .foregroundStyle(.white)
-
-                            Button {
-                                guard !savingPhoto else { return }
-                                savingPhoto = true
-                                Task {
-                                    defer { savingPhoto = false }
-                                    do {
-                                        try await ChatMessageClipboard.saveImageToPhotos(original)
-                                        showFeedback("已保存到相册")
-                                    } catch {
-                                        showFeedback(error.localizedDescription)
-                                    }
-                                }
-                            } label: {
-                                Group {
-                                    if savingPhoto {
-                                        ProgressView().tint(.white)
-                                    } else {
-                                        Image(systemName: "square.and.arrow.down")
-                                    }
-                                }
-                                .frame(width: 44, height: 44)
-                                .background(.black.opacity(0.45), in: Circle())
-                            }
-                            .disabled(savingPhoto)
-                            .accessibilityLabel("保存图片")
-                            .accessibilityIdentifier("saveGalleryPhoto")
-                            .foregroundStyle(.white)
-
-                            let image = Image(uiImage: original)
-                            ShareLink(item: image, preview: SharePreview("聊天图片", image: image)) {
-                                Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
-                                    .background(.black.opacity(0.45), in: Circle())
-                            }.accessibilityLabel("分享图片").foregroundStyle(.white)
-                        }
-                    }.padding(16)
-                } else { ProgressView().tint(.white) }
+                        galleryBottomActionBar(original: original)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
+                } else {
+                    ProgressView().tint(.white)
+                }
+            }
+        }
+        .sheet(isPresented: $showingForwardSheet) {
+            if let data = forwardPayloadData {
+                ChatImageForwardSheet(imageData: data, previewImage: original) { message in
+                    showFeedback(message)
+                }
+                .environmentObject(space)
             }
         }
         .task(id: feedback) {
@@ -281,6 +259,7 @@ struct ChatPhotoPage: View {
         }
         .task(id: selected ? attempt : -1) {
             original = nil
+            originalData = nil
             failed = false
             guard selected else { return }
             do {
@@ -301,14 +280,310 @@ struct ChatPhotoPage: View {
                 try Task.checkCancellation()
                 let image = try await ChatPictures.decode(bytes, edge: 4096)
                 try Task.checkCancellation()
+                originalData = bytes
                 original = image
             } catch { if !Task.isCancelled { failed = true } }
         }
     }
 
+    private func galleryBottomActionBar(original: UIImage) -> some View {
+        HStack(spacing: 8) {
+            // 1. 保存相册
+            Button {
+                guard !savingPhoto else { return }
+                savingPhoto = true
+                Task {
+                    defer { savingPhoto = false }
+                    do {
+                        try await ChatMessageClipboard.saveImageToPhotos(original)
+                        showFeedback("已保存到相册")
+                    } catch {
+                        showFeedback(error.localizedDescription)
+                    }
+                }
+            } label: {
+                VStack(spacing: 4) {
+                    if savingPhoto {
+                        ProgressView().controlSize(.small).tint(.white)
+                            .frame(height: 18)
+                    } else {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(height: 18)
+                    }
+                    Text("保存相册")
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(savingPhoto)
+            .accessibilityLabel("保存图片")
+            .accessibilityIdentifier("saveGalleryPhoto")
+
+            // 2. 转发
+            Button {
+                showingForwardSheet = true
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "arrowshape.turn.up.right.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(height: 18)
+                    Text("转发")
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .background(Color(red: 67/255, green: 88/255, blue: 214/255), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(forwardPayloadData == nil)
+            .accessibilityLabel("转发图片")
+            .accessibilityIdentifier("forwardGalleryPhoto")
+
+            // 3. 复制
+            Button {
+                ChatMessageClipboard.copyImage(original)
+                showFeedback("已复制图片")
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(height: 18)
+                    Text("复制")
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("复制图片")
+            .accessibilityIdentifier("copyGalleryPhoto")
+
+            // 4. 系统分享
+            let image = Image(uiImage: original)
+            ShareLink(item: image, preview: SharePreview("聊天图片", image: image)) {
+                VStack(spacing: 4) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(height: 18)
+                    Text("分享")
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .accessibilityLabel("分享图片")
+        }
+        .padding(8)
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.white.opacity(0.16), lineWidth: 0.8)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("galleryBottomActionBar")
+    }
+
     private func showFeedback(_ message: String) {
         withAnimation(.easeOut(duration: 0.2)) {
             feedback = message
+        }
+    }
+}
+
+/// 图片画廊转发面板：支持一键发到「我」或转发至任意已有聊天会话
+struct ChatImageForwardSheet: View {
+    @EnvironmentObject private var space: Workspace
+    @Environment(\.dismiss) private var dismiss
+
+    let imageData: Data
+    let previewImage: UIImage?
+    let onFinished: (String) -> Void
+
+    @State private var query = ""
+    @State private var sendingRoomId: String?
+    @State private var errorMessage: String?
+
+    private var rooms: [Room] {
+        let term = query.trimmed
+        return space.inbox.rooms.filter { room in
+            !room.isLegacyTopic && !space.isSelfChatRoom(room)
+                && (term.isEmpty || space.roomTitle(for: room).localizedCaseInsensitiveContains(term))
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let previewImage {
+                    Section {
+                        HStack(spacing: 12) {
+                            Image(uiImage: previewImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 56, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("转发聊天图片")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("将原图发送到所选会话")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Section("快捷转发") {
+                    Button {
+                        Task { await forwardToSelf() }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "person.crop.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(Color.wao)
+                                .frame(width: 36, height: 36)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("发到「我」")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("保存到个人自我对话空间")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if sendingRoomId == "__self__" {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "paperplane.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color.wao)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(sendingRoomId != nil)
+                    .accessibilityIdentifier("forwardImageToSelf")
+                }
+
+                Section("选择会话") {
+                    if rooms.isEmpty {
+                        Text(query.trimmed.isEmpty ? "暂无其他会话" : "没有匹配的会话")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(rooms) { room in
+                        let name = space.roomTitle(for: room)
+                        let peer = space.peer(in: room.id)
+                        Button {
+                            Task { await forward(to: room.id, title: name) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Avatar(
+                                    name: name,
+                                    group: !room.direct,
+                                    size: 38,
+                                    source: room.direct ? peer?.memberId : room.id,
+                                    version: room.direct ? peer?.avatarVersion : room.avatarVersion
+                                )
+                                Text(name)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if sendingRoomId == room.id {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(sendingRoomId != nil)
+                        .accessibilityIdentifier("forwardImageRoom-\(room.id)")
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "搜索会话")
+            .navigationTitle("转发图片")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(sendingRoomId != nil)
+                }
+            }
+        }
+        .preferredColorScheme(.light)
+        .task {
+            if !space.loadedInbox {
+                await space.refreshInbox()
+            }
+        }
+    }
+
+    private func forwardToSelf() async {
+        guard sendingRoomId == nil else { return }
+        guard space.network.isOnline else {
+            errorMessage = "当前离线，联网后才能转发图片"
+            return
+        }
+        sendingRoomId = "__self__"
+        errorMessage = nil
+        defer { sendingRoomId = nil }
+        do {
+            let roomId = try await space.api.ensureSelfChat()
+            let draft = ChatDraft(media: [DraftMedia(imageData)])
+            _ = try await space.api.post(draft, to: roomId)
+            Task { await space.refreshInbox() }
+            onFinished("已转发到「我」")
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func forward(to roomId: String, title: String) async {
+        guard sendingRoomId == nil else { return }
+        guard space.network.isOnline else {
+            errorMessage = "当前离线，联网后才能转发图片"
+            return
+        }
+        sendingRoomId = roomId
+        errorMessage = nil
+        defer { sendingRoomId = nil }
+        do {
+            let draft = ChatDraft(media: [DraftMedia(imageData)])
+            _ = try await space.api.post(draft, to: roomId)
+            Task { await space.refreshInbox() }
+            onFinished("已转发给 \(title)")
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

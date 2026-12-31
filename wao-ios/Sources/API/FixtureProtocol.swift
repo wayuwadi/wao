@@ -1007,6 +1007,7 @@ final class FixtureProtocol: URLProtocol {
     ]
     private static let gallery = ProcessInfo.processInfo.arguments.contains("-gallery")
     private static let chatPhotos = ProcessInfo.processInfo.arguments.contains("-chatPhotos")
+    private static let wave6VoiceGallery = ProcessInfo.processInfo.arguments.contains("-wave6VoiceGallery")
     private static var sentPhoto: ChatDraft?
     private static let anchorScenario: String? = {
         let args = ProcessInfo.processInfo.arguments
@@ -1450,6 +1451,24 @@ final class FixtureProtocol: URLProtocol {
             let image = Self.syntheticFixtureImage(seq: seq, idx: idx)
             let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                            headerFields: ["Content-Type":"image/png"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: image.pngData()!)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        if let url = request.url, Self.wave6VoiceGallery, url.path == "/api/conversations/chat/files/2" {
+            let wav = Self.syntheticSilentWav(seconds: 24)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type": "audio/wav"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: wav)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        if let url = request.url, Self.wave6VoiceGallery, url.path == "/api/conversations/chat/files/3" {
+            let image = Self.syntheticFixtureImage(seq: 3, idx: 0)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type": "image/png"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: image.pngData()!)
             client?.urlProtocolDidFinishLoading(self)
@@ -2161,6 +2180,32 @@ final class FixtureProtocol: URLProtocol {
                 let doc = row(6, "https://wao.wayuwa.cn/kb/work?doc=t2")
                 return (200, ["messages":[note,task,doc]])
             }
+            if wave6VoiceGallery {
+                let wave6Msgs: [Object] = [
+                    [
+                        "seq": 1, "senderId": "peer", "author": "小雨",
+                        "body": "今天复盘的语音纪要和设计图发你，语音支持 1.0x / 1.5x / 2.0x 倍速与进度拖拽了。",
+                        "createdAt": "2026-12-31T09:12:00", "revision": 0, "recalled": false
+                    ],
+                    [
+                        "seq": 2, "senderId": "peer", "author": "小雨",
+                        "body": "",
+                        "fileName": "voice-24s.wav", "mediaType": "audio/wav",
+                        "createdAt": "2026-12-31T09:13:00", "revision": 0, "recalled": false
+                    ],
+                    [
+                        "seq": 3, "senderId": "demo", "author": "阿林",
+                        "body": "收到，我顺便看下大图双指缩放、保存相册和转发链路。",
+                        "fileName": "wave6-preview.png", "mediaType": "image/png",
+                        "createdAt": "2026-12-31T09:15:00", "revision": 0, "recalled": false
+                    ]
+                ]
+                let wave6Atts: [Object] = [
+                    ["seq": 2, "idx": 0, "fileName": "voice-24s.wav", "mediaType": "audio/wav"],
+                    ["seq": 3, "idx": 0, "fileName": "wave6-preview.png", "mediaType": "image/png"]
+                ]
+                return (200, ["messages": wave6Msgs, "attachments": wave6Atts, "reactions": [] as [Object]])
+            }
             if gallery {
                 let pictures: [Object] = [
                     ["seq":2, "idx":0, "fileName":"first.png", "mediaType":"image/png"],
@@ -2236,6 +2281,8 @@ final class FixtureProtocol: URLProtocol {
             messages.append(["seq": messages.count + 1, "senderId": "demo", "author": "阿林", "body": text, "quote": "",
                              "createdAt": WorkDate.time(.now), "revision": 0, "recalled": false, "nonce": nonce])
             return (200, messages.count)
+        case ("POST", "/api/conversations/self-chat/files"):
+            return (200, 43)
         case ("POST", "/api/conversations/chat/files"):
             if chatPhotos, let draft = sentPhoto {
                 // No GET fixture for this file. Its bubble must render from the local upload.
@@ -2342,7 +2389,9 @@ final class FixtureProtocol: URLProtocol {
             return (200, Self.voiceRecordingsFixture)
         case ("GET", "/api/auto-evolve/current"):
             let recentRuns: [Object]
-            if ProcessInfo.processInfo.arguments.contains("-dailyReview") && Self.autoEvolveRecent.isEmpty {
+            if Self.wave6VoiceGallery && Self.autoEvolveRecent.isEmpty {
+                recentRuns = Self.wave6AutoEvolveHistoryFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("-dailyReview") && Self.autoEvolveRecent.isEmpty {
                 recentRuns = [Self.dailyReviewAutoEvolveFixture()]
             } else {
                 recentRuns = Self.autoEvolveRecent
@@ -3461,6 +3510,158 @@ final class FixtureProtocol: URLProtocol {
             "updatedAt": "\(today)T18:30:00+08:00",
             "orcaOnline": true,
             "notice": NSNull()
+        ]
+    }
+
+    private static func syntheticSilentWav(seconds: Int) -> Data {
+        let sampleRate: UInt32 = 8000
+        let numChannels: UInt16 = 1
+        let bitsPerSample: UInt16 = 8
+        let byteRate = sampleRate * UInt32(numChannels) * UInt32(bitsPerSample / 8)
+        let blockAlign = numChannels * (bitsPerSample / 8)
+        let dataSize = sampleRate * UInt32(max(1, seconds))
+        let chunkSize = 36 + dataSize
+
+        var data = Data()
+        data.reserveCapacity(Int(44 + dataSize))
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: "RIFF".utf8)
+        appendLE(chunkSize)
+        data.append(contentsOf: "WAVE".utf8)
+        data.append(contentsOf: "fmt ".utf8)
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(numChannels)
+        appendLE(sampleRate)
+        appendLE(byteRate)
+        appendLE(blockAlign)
+        appendLE(bitsPerSample)
+        data.append(contentsOf: "data".utf8)
+        appendLE(dataSize)
+        data.append(Data(repeating: 0x80, count: Int(dataSize)))
+        return data
+    }
+
+    private static func wave6AutoEvolveHistoryFixture() -> [Object] {
+        let today = WorkDate.day()
+        let yesterday = WorkDate.day(.now, offset: -1)
+        let twoDaysAgo = WorkDate.day(.now, offset: -2)
+        return [
+            [
+                "id": "ae-run-wave6-01",
+                "ownerMemberId": "demo",
+                "status": "COMPLETED",
+                "scope": "ios",
+                "focusPrompt": "Wave 5 收官：原生今日/本周复盘轻卡与 PR #435 P2 清零",
+                "autoDecide": true,
+                "stopAt": "\(today)T23:00:00+08:00",
+                "maxRounds": 5,
+                "currentRound": 5,
+                "minQuotaPct": 15,
+                "dispatchId": "disp_ae_wave6_01",
+                "stopReason": "MAX_ROUNDS_REACHED",
+                "deliveredPrs": [
+                    [
+                        "number": 440,
+                        "title": "Wave 5 原生今日/本周复盘轻卡与 P2 清零",
+                        "url": "https://github.com/wayuwadi/wao/pull/440",
+                        "sha": "9e8d7c6b"
+                    ] as Object,
+                    [
+                        "number": 436,
+                        "title": "Wave 3E 视觉交互抛光清零",
+                        "url": "https://github.com/wayuwadi/wao/pull/436",
+                        "sha": "caa33d51"
+                    ] as Object
+                ] as [Object],
+                "events": [
+                    ["at": "\(today)T09:05:00+08:00", "stage": "STARTED", "summary": "已下发至本机 Orca 编排引擎"] as Object,
+                    ["at": "\(today)T11:20:00+08:00", "stage": "COMPLETED", "summary": "完成 5/5 轮验证，L2 视觉门禁零 P0 放行"] as Object
+                ] as [Object],
+                "summaryMarkdown": """
+                ### WAO 自进化收口战报
+                - **状态**：已完成（5/5 轮全部过门禁）
+                - **交付**：合入 PR #440 与 PR #436，全量单测与 393pt 浅色验收通过
+                - **基线**：浅色锁定、底部 5 Tab、project.yml 零破坏
+                """,
+                "startedAt": "\(today)T09:00:00+08:00",
+                "endedAt": "\(today)T11:20:00+08:00",
+                "updatedAt": "\(today)T11:20:00+08:00",
+                "orcaOnline": true,
+                "notice": NSNull()
+            ],
+            [
+                "id": "ae-run-wave6-02",
+                "ownerMemberId": "demo",
+                "status": "STOPPED",
+                "scope": "all",
+                "focusPrompt": "跨模块统一秒搜与知识库轻查阅",
+                "autoDecide": true,
+                "stopAt": "\(yesterday)T23:30:00+08:00",
+                "maxRounds": 6,
+                "currentRound": 3,
+                "minQuotaPct": 15,
+                "dispatchId": "disp_ae_wave6_02",
+                "stopReason": "MANUAL_STOP",
+                "deliveredPrs": [
+                    [
+                        "number": 435,
+                        "title": "跨模块统一秒搜与知识库轻查阅",
+                        "url": "https://github.com/wayuwadi/wao/pull/435",
+                        "sha": "caaef814"
+                    ] as Object
+                ] as [Object],
+                "events": [
+                    ["at": "\(yesterday)T20:10:00+08:00", "stage": "STARTED", "summary": "启动全端协同演进"] as Object,
+                    ["at": "\(yesterday)T22:05:00+08:00", "stage": "MANUAL_STOP", "summary": "收到一键急停指令，已归档 PR #435"] as Object
+                ] as [Object],
+                "summaryMarkdown": """
+                ### WAO 自进化收口战报
+                - **状态**：已停止（手动一键急停）
+                - **交付**：归档 PR #435，保留已通过单测与截图留档
+                """,
+                "startedAt": "\(yesterday)T20:10:00+08:00",
+                "endedAt": "\(yesterday)T22:05:00+08:00",
+                "updatedAt": "\(yesterday)T22:05:00+08:00",
+                "orcaOnline": true,
+                "notice": NSNull()
+            ],
+            [
+                "id": "ae-run-wave6-03",
+                "ownerMemberId": "demo",
+                "status": "COMPLETED",
+                "scope": "polish",
+                "focusPrompt": "体验抛光与测试债清零",
+                "autoDecide": false,
+                "stopAt": "\(twoDaysAgo)T22:00:00+08:00",
+                "maxRounds": 3,
+                "currentRound": 3,
+                "minQuotaPct": 20,
+                "dispatchId": "disp_ae_wave6_03",
+                "stopReason": "DEADLINE_REACHED",
+                "deliveredPrs": [
+                    [
+                        "number": 429,
+                        "title": "Wave 2B iOS 体验拉齐与待办四象限优化",
+                        "url": "https://github.com/wayuwadi/wao/pull/429",
+                        "sha": "1a471736"
+                    ] as Object
+                ] as [Object],
+                "events": [] as [Object],
+                "summaryMarkdown": """
+                ### WAO 自进化收口战报
+                - **状态**：已完成（到达截止时刻自动收口）
+                - **交付**：合入 PR #429，清零历史视觉 P2 留档
+                """,
+                "startedAt": "\(twoDaysAgo)T19:30:00+08:00",
+                "endedAt": "\(twoDaysAgo)T21:40:00+08:00",
+                "updatedAt": "\(twoDaysAgo)T21:40:00+08:00",
+                "orcaOnline": true,
+                "notice": NSNull()
+            ]
         ]
     }
 }
