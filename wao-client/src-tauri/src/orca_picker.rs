@@ -458,8 +458,13 @@ pub(super) fn orca_picker_control(
                 if bot_item.is_none() {
                     return Err("Orca 待决定编号无效".into());
                 }
-                super::orca_bridge::open_bot_item(&app, bot_id, bot_item)
-                    .map_err(|e| e.to_string())?;
+                super::orca_bridge::open_bot_item_in_env(
+                    &app,
+                    bot_id,
+                    bot_item,
+                    payload["environment"].as_str(),
+                )
+                .map_err(|e| e.to_string())?;
                 hide(&app);
                 Ok(json!(true))
             }

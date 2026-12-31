@@ -15,10 +15,12 @@ fn guard_orca_monitor_poll_bounds_and_schedule_redlines() {
     );
     assert!(orca_monitor::FAST_ACTIVE_INTERVAL >= Duration::from_secs(30));
     assert!(orca_monitor::FAST_UNFOCUSED_INTERVAL >= Duration::from_secs(120));
-    assert!(orca_monitor::REMOTE_ACTIVE_INTERVAL >= Duration::from_secs(120));
+    assert!(orca_monitor::REMOTE_ACTIVE_INTERVAL >= Duration::from_secs(180));
     assert!(orca_monitor::WORKTREE_INTERVAL >= Duration::from_secs(60));
     assert!(orca_monitor::WORKTREE_CACHE_TTL >= Duration::from_secs(30));
-    assert!(orca_monitor::FOCUS_REFRESH_MIN_AGE >= Duration::from_secs(30));
+    assert!(orca_monitor::FOCUS_REFRESH_MIN_AGE >= Duration::from_secs(45));
+    assert!(orca_monitor::EVENT_REFRESH_DEBOUNCE >= Duration::from_secs(2));
+    assert!(orca_monitor::PENDING_RETURN_TTL <= Duration::from_secs(600));
     assert!(orca_monitor::MAX_CONCURRENT_ITEM_LISTS <= 4);
     assert!(orca_monitor::REMOTE_CLI_TIMEOUT <= Duration::from_secs(6));
 
@@ -139,6 +141,7 @@ fn guard_orca_regia_single_flight_and_inactive_ttl_redlines() {
                         bots: Vec::new(),
                         workers: Vec::new(),
                         items: Vec::new(),
+                        open_prs: Vec::new(),
                     }
                 })
             })

@@ -29,6 +29,9 @@ pub(super) const FAST_ACTIVE_INTERVAL: Duration = Duration::from_secs(45);
 pub(super) const FAST_UNFOCUSED_INTERVAL: Duration = Duration::from_secs(180);
 pub(super) const REMOTE_ACTIVE_INTERVAL: Duration = Duration::from_secs(180);
 pub(super) const FOCUS_REFRESH_MIN_AGE: Duration = Duration::from_secs(45);
+pub(super) const EVENT_REFRESH_DEBOUNCE: Duration = Duration::from_millis(2500);
+pub(super) const PENDING_RETURN_TTL: Duration = Duration::from_secs(600);
+const EVENT_BOT_LIST_MIN_AGE: Duration = Duration::from_secs(60);
 const IDLE_THRESHOLD_SECS: i32 = 120;
 const TRIGGER_CACHE_FRESH: Duration = Duration::from_secs(5);
 const TRIGGER_WAIT_BUDGET: Duration = Duration::from_millis(1500);
@@ -171,8 +174,168 @@ pub(super) struct GroupedFetchOutcome<T> {
     pub(super) queried_remote: bool,
 }
 
-pub(super) fn fetch_items_grouped_by_env<T, F>(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingReturnTarget {
+    pub(crate) target_env: String,
+    pub(crate) bot_id: Option<String>,
+    pub(crate) bot_item: Option<u64>,
+    pub(crate) recorded_at: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FocusRefreshPlan {
+    None,
+    StandardFast,
+    TargetedReturn { target_env: String },
+}
+
+#[derive(Debug, Clone, Default)]
+struct RefreshOptions {
+    force_bots: bool,
+    include_worktrees: bool,
+    force_worktrees: bool,
+    include_remote_envs: bool,
+    force_remote: bool,
+    target_env: Option<String>,
+    is_event_refresh: bool,
+}
+
+pub(super) fn bot_matches_target_env(bot: &CachedBot, target_env: &str) -> bool {
+    let norm_target = RemoteEnvBackoffTracker::normalize_env_key(target_env);
+    let norm_bot = RemoteEnvBackoffTracker::normalize_env_key(&bot.environment);
+    if norm_bot.eq_ignore_ascii_case(norm_target) {
+        return true;
+    }
+    if norm_target != "local" {
+        return bot
+            .server_name
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case(norm_target));
+    }
+    false
+}
+
+pub(super) fn resolve_target_env_against_bots(raw_env: &str, bots: &[CachedBot]) -> String {
+    let norm_target = RemoteEnvBackoffTracker::normalize_env_key(raw_env);
+    if norm_target == "local" {
+        return "local".to_owned();
+    }
+    for bot in bots {
+        if bot_matches_target_env(bot, norm_target) {
+            return RemoteEnvBackoffTracker::normalize_env_key(&bot.environment).to_owned();
+        }
+    }
+    norm_target.to_owned()
+}
+
+pub(crate) fn evaluate_focus_refresh(
+    wake_requested: bool,
+    now: Instant,
+    last_fast_at: Option<Instant>,
+    pending_return: &mut Option<PendingReturnTarget>,
+    last_env_refresh_at: Option<Instant>,
+) -> FocusRefreshPlan {
+    if pending_return
+        .as_ref()
+        .is_some_and(|t| now.saturating_duration_since(t.recorded_at) > PENDING_RETURN_TTL)
+    {
+        *pending_return = None;
+    }
+    if !wake_requested {
+        return FocusRefreshPlan::None;
+    }
+    if let Some(target) = pending_return.as_ref() {
+        let recently_refreshed_after_click = last_env_refresh_at.is_some_and(|at| {
+            at >= target.recorded_at && now.saturating_duration_since(at) < EVENT_REFRESH_DEBOUNCE
+        });
+        if recently_refreshed_after_click {
+            return FocusRefreshPlan::None;
+        }
+        return FocusRefreshPlan::TargetedReturn {
+            target_env: target.target_env.clone(),
+        };
+    }
+    if last_fast_at.is_none_or(|at| now.saturating_duration_since(at) >= FOCUS_REFRESH_MIN_AGE) {
+        FocusRefreshPlan::StandardFast
+    } else {
+        FocusRefreshPlan::None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn should_debounce_event_refresh(
+    now: Instant,
+    target_env: Option<&str>,
+    include_worktrees: bool,
+    last_global_event_at: Option<Instant>,
+    last_worktrees_at: Option<Instant>,
+    last_env_at: Option<Instant>,
+    pending_return: Option<&PendingReturnTarget>,
+    has_running_snapshot: bool,
+) -> bool {
+    if !has_running_snapshot {
+        return false;
+    }
+    if let Some(env) = target_env {
+        let click_at = pending_return
+            .filter(|p| {
+                now.saturating_duration_since(p.recorded_at) <= PENDING_RETURN_TTL
+                    && p.target_env.eq_ignore_ascii_case(env)
+            })
+            .map(|p| p.recorded_at);
+        if let Some(at) = last_env_at {
+            if click_at.is_some_and(|rec| at < rec) {
+                return false;
+            }
+            if now.saturating_duration_since(at) < EVENT_REFRESH_DEBOUNCE {
+                return true;
+            }
+        }
+        return false;
+    }
+    if last_global_event_at
+        .is_some_and(|at| now.saturating_duration_since(at) < EVENT_REFRESH_DEBOUNCE)
+    {
+        if include_worktrees
+            && last_worktrees_at
+                .is_none_or(|wt| now.saturating_duration_since(wt) >= WORKTREE_CACHE_TTL)
+        {
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+pub(crate) fn reconcile_pending_return(
+    pending_return: &mut Option<PendingReturnTarget>,
+    snap: &OrcaNeedsYouSnapshot,
+    now: Instant,
+    targeted_refreshed: bool,
+) {
+    let Some(target) = pending_return.as_ref() else {
+        return;
+    };
+    if now.saturating_duration_since(target.recorded_at) > PENDING_RETURN_TTL {
+        *pending_return = None;
+        return;
+    }
+    if let (Some(bid), Some(num)) = (target.bot_id.as_deref(), target.bot_item) {
+        let still_pending = snap
+            .items
+            .iter()
+            .any(|it| it.bot_id == bid && it.number == num);
+        if !still_pending || snap.needs_you_count == 0 {
+            *pending_return = None;
+        }
+    } else if targeted_refreshed || snap.needs_you_count == 0 {
+        *pending_return = None;
+    }
+}
+
+pub(super) fn fetch_items_grouped_by_env_for_target<T, F>(
     bots: &[CachedBot],
+    target_env: Option<&str>,
     include_remote: bool,
     force_remote: bool,
     backoff: &mut RemoteEnvBackoffTracker,
@@ -190,6 +353,11 @@ where
     let mut had_backed_off_remote = false;
 
     for bot in bots {
+        if let Some(target) = target_env {
+            if !bot_matches_target_env(bot, target) {
+                continue;
+            }
+        }
         let env_key = RemoteEnvBackoffTracker::normalize_env_key(&bot.environment);
         if env_key == "local" {
             local_bots.push(bot.clone());
@@ -273,6 +441,29 @@ where
     }
 }
 
+pub(super) fn fetch_items_grouped_by_env<T, F>(
+    bots: &[CachedBot],
+    include_remote: bool,
+    force_remote: bool,
+    backoff: &mut RemoteEnvBackoffTracker,
+    now: Instant,
+    fetch_one: F,
+) -> GroupedFetchOutcome<T>
+where
+    T: Send,
+    F: Fn(&CachedBot, Duration) -> std::result::Result<T, RunError> + Sync,
+{
+    fetch_items_grouped_by_env_for_target(
+        bots,
+        None,
+        include_remote,
+        force_remote,
+        backoff,
+        now,
+        fetch_one,
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct OrcaMonitorPrefs {
@@ -321,6 +512,8 @@ pub(super) struct OrcaNeedsYouItem {
     pub(super) environment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) server_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) host_name: Option<String>,
     pub(super) title: String,
     pub(super) status: String,
     pub(super) last_event_id: String,
@@ -344,10 +537,16 @@ pub(super) struct OrcaBotRuntime {
     pub(super) environment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) server_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) host_name: Option<String>,
     pub(super) agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) model: Option<String>,
     pub(super) paused: bool,
     pub(super) specialty: String,
     pub(super) needs_you_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) worker_count: Option<usize>,
     pub(super) working: bool,
     pub(super) state: String,
     pub(super) unread: bool,
@@ -394,6 +593,7 @@ pub(super) struct CachedBot {
     pub(super) server_name: Option<String>,
     pub(super) is_local_hosted: bool,
     pub(super) agent: String,
+    pub(super) model: Option<String>,
     pub(super) paused: bool,
     pub(super) specialty: String,
     pub(super) has_home_chat: bool,
@@ -431,6 +631,8 @@ struct CachedWorktreeState {
     working: bool,
     state: String,
     unread: bool,
+    worker_count: usize,
+    model: Option<String>,
     last_summary: String,
     last_activity_at: i64,
 }
@@ -540,6 +742,9 @@ struct MonitorCache {
     worktrees_updated_at: i64,
     last_fast_at: Option<Instant>,
     last_remote_at: Option<Instant>,
+    last_global_event_at: Option<Instant>,
+    last_env_refresh_at: HashMap<String, Instant>,
+    pending_return: Option<PendingReturnTarget>,
     env_backoff: RemoteEnvBackoffTracker,
     offline_backoff_secs: u64,
     next_poll_at: Option<Instant>,
@@ -617,6 +822,44 @@ pub(super) fn notify_system_wake(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<OrcaMonitorState>() {
         signal_loop_wake(&state, true);
     }
+}
+
+pub(super) fn record_pending_return(
+    app: &tauri::AppHandle,
+    environment: Option<&str>,
+    bot_id: Option<&str>,
+    bot_item: Option<u64>,
+) {
+    let Some(state) = app.try_state::<OrcaMonitorState>() else {
+        return;
+    };
+    let Ok(mut cache) = state.cache.lock() else {
+        return;
+    };
+    let raw_env = environment
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && orca_bridge::is_valid_environment(s));
+    let target_env = if let Some(env) = raw_env {
+        resolve_target_env_against_bots(env, &cache.bots)
+    } else if let Some(bid) = bot_id.map(str::trim).filter(|s| !s.is_empty()) {
+        cache
+            .bots
+            .iter()
+            .find(|b| b.id == bid)
+            .map(|b| RemoteEnvBackoffTracker::normalize_env_key(&b.environment).to_owned())
+            .unwrap_or_else(|| "local".to_owned())
+    } else {
+        "local".to_owned()
+    };
+    cache.pending_return = Some(PendingReturnTarget {
+        target_env,
+        bot_id: bot_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        bot_item,
+        recorded_at: Instant::now(),
+    });
 }
 
 pub(super) fn should_skip_remote_env(app: &tauri::AppHandle, env: &str) -> bool {
@@ -784,6 +1027,16 @@ where
         .collect()
 }
 
+fn extract_bot_model(entry: &Value) -> Option<String> {
+    entry["model"]
+        .as_str()
+        .or_else(|| entry["defaultModel"].as_str())
+        .or_else(|| entry["config"]["model"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(48).collect())
+}
+
 fn parse_bots(
     stdout: &str,
     local_hosted_ids: &HashSet<String>,
@@ -844,6 +1097,7 @@ fn parse_bots(
             server_name,
             is_local_hosted,
             agent: entry["agent"].as_str().unwrap_or("").trim().to_owned(),
+            model: extract_bot_model(entry),
             paused: entry["paused"].as_bool() == Some(true),
             specialty: entry["specialty"].as_str().unwrap_or("").trim().to_owned(),
             has_home_chat: entry["chats"]["home"].as_bool().unwrap_or(false),
@@ -896,6 +1150,7 @@ fn parse_environment_bots(stdout: &str, env: &SavedEnvironment) -> Option<Vec<Ca
             server_name: Some(env.name.clone()),
             is_local_hosted: false,
             agent: entry["agent"].as_str().unwrap_or("").trim().to_owned(),
+            model: extract_bot_model(entry),
             paused: entry["paused"].as_bool() == Some(true),
             specialty: entry["specialty"].as_str().unwrap_or("").trim().to_owned(),
             has_home_chat: entry["chats"]["home"].as_bool().unwrap_or(false),
@@ -1281,6 +1536,7 @@ pub(crate) fn parse_needs_you_items(
             bot_name: item_bot_name.to_owned(),
             environment: stored_env.clone(),
             server_name: stored_server.clone(),
+            host_name: stored_server.clone(),
             title: entry["title"].as_str().unwrap_or("未命名问题").trim().to_owned(),
             status: "needs_you".to_owned(),
             last_event_id: last_event_id.to_owned(),
@@ -1319,19 +1575,48 @@ fn parse_worktrees(stdout: &str) -> Option<HashMap<String, CachedWorktreeState>>
                 .as_array()
                 .is_some_and(|agents| agents.iter().any(|a| a["activity"]["unread"].as_bool() == Some(true)));
         let agents = wt["agents"].as_array();
+        let mut active_worker_ids = HashSet::new();
+        let mut wt_model: Option<String> = None;
+        if let Some(arr) = agents {
+            for (idx, a) in arr.iter().enumerate() {
+                if wt_model.is_none() {
+                    wt_model = a["model"]
+                        .as_str()
+                        .or_else(|| a["agentType"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.chars().take(48).collect());
+                }
+                let active = matches!(
+                    a["state"].as_str(),
+                    Some("working" | "running" | "thinking")
+                ) || matches!(
+                    a["mainAgent"]["state"].as_str(),
+                    Some("working" | "running" | "thinking")
+                );
+                if active {
+                    let wid = a["orcaSessionId"]
+                        .as_str()
+                        .or_else(|| a["paneKey"].as_str())
+                        .or_else(|| a["address"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("wt-{idx}"));
+                    active_worker_ids.insert(wid);
+                }
+            }
+        }
         let any_working = wt["sidebarStatus"].as_str() == Some("working")
             || wt["status"].as_str() == Some("working")
-            || agents.is_some_and(|arr| {
-                arr.iter().any(|a| {
-                    matches!(
-                        a["state"].as_str(),
-                        Some("working" | "running" | "thinking")
-                    ) || matches!(
-                        a["mainAgent"]["state"].as_str(),
-                        Some("working" | "running" | "thinking")
-                    )
-                })
-            });
+            || !active_worker_ids.is_empty();
+        let wt_worker_count = if !active_worker_ids.is_empty() {
+            active_worker_ids.len()
+        } else if any_working {
+            1
+        } else {
+            0
+        };
         let last_activity_at = wt["lastActivityAt"].as_i64().unwrap_or(0);
         let summary = agents
             .and_then(|arr| {
@@ -1353,6 +1638,10 @@ fn parse_worktrees(stdout: &str) -> Option<HashMap<String, CachedWorktreeState>>
         let entry = by_bot.entry(bot_name.to_owned()).or_default();
         entry.working |= any_working;
         entry.unread |= is_unread;
+        entry.worker_count = entry.worker_count.saturating_add(wt_worker_count);
+        if entry.model.is_none() && wt_model.is_some() {
+            entry.model = wt_model;
+        }
         if last_activity_at >= entry.last_activity_at {
             entry.last_activity_at = last_activity_at;
             if !summary.is_empty() {
@@ -1546,10 +1835,17 @@ fn build_snapshot(
                 name: bot.name.clone(),
                 environment: (bot.environment != "local").then(|| bot.environment.clone()),
                 server_name: bot.server_name.clone(),
+                host_name: bot.server_name.clone(),
                 agent: bot.agent.clone(),
+                model: bot
+                    .model
+                    .clone()
+                    .or_else(|| wt.and_then(|w| w.model.clone()))
+                    .or_else(|| (!bot.agent.is_empty()).then(|| bot.agent.clone())),
                 paused: bot.paused,
                 specialty: bot.specialty.clone(),
                 needs_you_count: counts.get(bot.id.as_str()).copied().unwrap_or(0),
+                worker_count: running.then(|| wt.map(|w| w.worker_count).unwrap_or(0)),
                 working,
                 state,
                 unread: running && wt.is_some_and(|w| w.unread),
@@ -1706,10 +2002,7 @@ fn ensure_paths_loaded(app: &tauri::AppHandle, state: &OrcaMonitorState) {
 fn refresh_inner(
     app: &tauri::AppHandle,
     home: &Path,
-    force_bots: bool,
-    include_worktrees: bool,
-    include_remote_envs: bool,
-    force_remote: bool,
+    opts: RefreshOptions,
 ) -> OrcaNeedsYouSnapshot {
     let state = app.state::<OrcaMonitorState>();
     ensure_paths_loaded(app, &state);
@@ -1741,25 +2034,39 @@ fn refresh_inner(
         need_worktrees,
         remote_due,
         mut backoff_snapshot,
+        resolved_target_env,
     ) = {
         let Ok(cache) = state.cache.lock() else {
             return cached_snapshot(app);
         };
+        let resolved_target = opts
+            .target_env
+            .as_deref()
+            .map(|t| resolve_target_env_against_bots(t, &cache.bots));
         let bot_ttl = if cache.has_unreachable_servers {
             UNREACHABLE_BOT_LIST_TTL
         } else {
             BOT_LIST_TTL
         };
-        let need_bots = force_bots
-            || cache.bots_fetched_at.is_none_or(|t| t.elapsed() >= bot_ttl)
-            || cache.offline_backoff_secs > 0;
-        let need_wt = include_worktrees
-            && cache
-                .worktrees_fetched_at
-                .is_none_or(|t| t.elapsed() >= WORKTREE_CACHE_TTL);
-        let remote_due = force_remote
-            || force_bots
-            || (include_remote_envs
+        let missing_target_bot = resolved_target
+            .as_deref()
+            .is_some_and(|target| !cache.bots.iter().any(|b| bot_matches_target_env(b, target)));
+        let need_bots = if resolved_target.is_some() {
+            cache.bots.is_empty() || cache.offline_backoff_secs > 0 || missing_target_bot
+        } else {
+            opts.force_bots
+                || cache.bots_fetched_at.is_none_or(|t| t.elapsed() >= bot_ttl)
+                || cache.offline_backoff_secs > 0
+        };
+        let need_wt = opts.include_worktrees
+            && (opts.force_worktrees
+                || cache
+                    .worktrees_fetched_at
+                    .is_none_or(|t| t.elapsed() >= WORKTREE_CACHE_TTL));
+        let remote_due = opts.force_remote
+            || opts.force_bots
+            || resolved_target.is_some()
+            || (opts.include_remote_envs
                 && cache
                     .last_remote_at
                     .is_none_or(|t| t.elapsed() >= REMOTE_ACTIVE_INTERVAL));
@@ -1777,6 +2084,7 @@ fn refresh_inner(
             need_wt,
             remote_due,
             backoff_copy,
+            resolved_target,
         )
     };
 
@@ -1784,7 +2092,7 @@ fn refresh_inner(
         let local_hosted_ids = orca_bridge::read_local_hosted_bot_ids(home);
         match discover_bots_with_backoff(
             &local_hosted_ids,
-            force_remote || force_bots,
+            opts.force_remote || opts.force_bots,
             &mut backoff_snapshot,
             now,
             |args, timeout| run_orca_command(&exe, home, args, timeout),
@@ -1807,15 +2115,26 @@ fn refresh_inner(
                 }
             }
             Err(message) => {
+                if resolved_target_env.as_deref().is_some_and(|t| t != "local") && !bots.is_empty() {
+                    return cached_snapshot(app);
+                }
                 return mark_offline(app, &state, &message);
             }
         }
     }
 
+    let final_target_env = resolved_target_env
+        .as_deref()
+        .map(|t| resolve_target_env_against_bots(t, &bots));
+    let targeted_remote = final_target_env.as_deref().is_some_and(|t| t != "local");
+
     let bots_to_query: Vec<CachedBot> = bots
         .iter()
         .filter(|bot| {
-            if !bot.paused || force_bots {
+            if final_target_env.is_some() {
+                return true;
+            }
+            if !bot.paused || opts.force_bots {
                 return true;
             }
             paused_fetched_at
@@ -1825,10 +2144,11 @@ fn refresh_inner(
         .cloned()
         .collect();
 
-    let grouped = fetch_items_grouped_by_env(
+    let grouped = fetch_items_grouped_by_env_for_target(
         &bots_to_query,
+        final_target_env.as_deref(),
         remote_due,
-        force_remote,
+        opts.force_remote || final_target_env.is_some(),
         &mut backoff_snapshot,
         now,
         |bot, timeout| fetch_bot_items_with_timeout(&exe, home, bot, timeout),
@@ -1839,7 +2159,9 @@ fn refresh_inner(
     let mut local_bots_failed = 0usize;
     let mut any_ok = false;
     let mut any_failed = false;
+    let mut queried_envs: HashSet<String> = HashSet::new();
     for (bot, res) in &grouped.results {
+        queried_envs.insert(RemoteEnvBackoffTracker::normalize_env_key(&bot.environment).to_owned());
         let is_local = bot.server_name.is_none();
         if is_local {
             local_bots_total += 1;
@@ -1853,7 +2175,8 @@ fn refresh_inner(
             }
         }
     }
-    if !grouped.results.is_empty()
+    if !targeted_remote
+        && !grouped.results.is_empty()
         && ((local_bots_total > 0 && local_bots_failed == local_bots_total)
             || (!need_bots && !any_ok))
     {
@@ -1870,13 +2193,20 @@ fn refresh_inner(
     let fetched_worktrees = if need_worktrees {
         let mut envs: Vec<String> = Vec::new();
         for bot in &bots {
+            if let Some(target) = final_target_env.as_deref() {
+                if !bot_matches_target_env(bot, target) {
+                    continue;
+                }
+            }
             let env_sel = RemoteEnvBackoffTracker::normalize_env_key(&bot.environment);
             if env_sel != "local" {
-                if !remote_due && !force_remote {
+                if !remote_due && !opts.force_remote && final_target_env.is_none() {
                     continue;
                 }
                 if grouped.failed_remote_envs.contains(env_sel)
-                    || (!force_remote && backoff_snapshot.should_skip(env_sel, now))
+                    || (!opts.force_remote
+                        && final_target_env.is_none()
+                        && backoff_snapshot.should_skip(env_sel, now))
                 {
                     continue;
                 }
@@ -1885,7 +2215,7 @@ fn refresh_inner(
                 envs.push(env_sel.to_owned());
             }
         }
-        if envs.is_empty() {
+        if envs.is_empty() && final_target_env.is_none() {
             envs.push("local".to_owned());
         }
         let wt_results = run_bounded_pool(&envs, MAX_CONCURRENT_ITEM_LISTS, |env_sel| {
@@ -1948,8 +2278,22 @@ fn refresh_inner(
         }
         cache.has_unreachable_servers = has_unreachable_servers;
         cache.env_backoff = backoff_snapshot;
-        if grouped.queried_remote {
-            cache.last_remote_at = Some(now);
+        for env_key in queried_envs {
+            cache.last_env_refresh_at.insert(env_key, now);
+        }
+        if let Some(target) = final_target_env.as_deref() {
+            cache.last_env_refresh_at.insert(target.to_owned(), now);
+            if target == "local" {
+                cache.last_fast_at = Some(now);
+            }
+        } else {
+            if grouped.queried_remote {
+                cache.last_remote_at = Some(now);
+            }
+            cache.last_fast_at = Some(now);
+            if opts.is_event_refresh {
+                cache.last_global_event_at = Some(now);
+            }
         }
         if let Some(wt) = fetched_worktrees {
             for (k, v) in wt {
@@ -1958,9 +2302,14 @@ fn refresh_inner(
             cache.worktrees_fetched_at = Some(now);
             cache.worktrees_updated_at = now_millis();
         }
-        cache.last_fast_at = Some(now);
         cache.offline_backoff_secs = 0;
         let snap = build_snapshot(true, true, &cache, partial_error);
+        reconcile_pending_return(
+            &mut cache.pending_return,
+            &snap,
+            now,
+            final_target_env.is_some(),
+        );
         let (notify_items, dirty) = cache.seen.record_and_filter(&snap.items);
         let owned_notify: Vec<OrcaNeedsYouItem> =
             notify_items.into_iter().cloned().collect();
@@ -2049,10 +2398,7 @@ impl Drop for FlightResetGuard<'_> {
 fn refresh_single_flight(
     app: &tauri::AppHandle,
     home: &Path,
-    force_bots: bool,
-    include_worktrees: bool,
-    include_remote_envs: bool,
-    force_remote: bool,
+    opts: RefreshOptions,
     wait_budget: Option<Duration>,
 ) -> OrcaNeedsYouSnapshot {
     let state = app.state::<OrcaMonitorState>();
@@ -2100,14 +2446,7 @@ fn refresh_single_flight(
             .spawn(move || {
                 let state = app_clone.state::<OrcaMonitorState>();
                 let _reset = FlightResetGuard { state: &state };
-                let _ = refresh_inner(
-                    &app_clone,
-                    &home_clone,
-                    force_bots,
-                    include_worktrees,
-                    include_remote_envs,
-                    force_remote,
-                );
+                let _ = refresh_inner(&app_clone, &home_clone, opts);
             });
         if spawn_res.is_err() {
             let _reset = FlightResetGuard { state: &state };
@@ -2133,14 +2472,7 @@ fn refresh_single_flight(
     }
 
     let _reset = FlightResetGuard { state: &state };
-    refresh_inner(
-        app,
-        home,
-        force_bots,
-        include_worktrees,
-        include_remote_envs,
-        force_remote,
-    )
+    refresh_inner(app, home, opts)
 }
 
 pub(super) fn cached_snapshot(app: &tauri::AppHandle) -> OrcaNeedsYouSnapshot {
@@ -2187,17 +2519,84 @@ pub(super) fn cached_relay_snapshot(app: &tauri::AppHandle) -> Option<RelayMonit
 pub(super) fn snapshot(app: &tauri::AppHandle, home: &Path, args: &Value) -> Result<Value> {
     let state = app.state::<OrcaMonitorState>();
     ensure_paths_loaded(app, &state);
-    let force = args["forceRefresh"].as_bool() == Some(true);
+    let force_refresh = args["forceRefresh"].as_bool() == Some(true);
+    let force_remote = args["forceRemote"].as_bool() == Some(true) || force_refresh;
+    let force_bots_arg = args["forceBots"].as_bool() == Some(true);
     let include_worktrees = args["includeWorktrees"].as_bool() == Some(true);
-    let worktrees_fresh = !force
-        && include_worktrees
-        && state
-            .cache
-            .lock()
-            .ok()
-            .is_some_and(|c| c.worktrees_fetched_at.is_some_and(|t| t.elapsed() < WORKTREE_CACHE_TTL));
-    let snap = if force || (include_worktrees && !worktrees_fresh) {
-        refresh_single_flight(app, home, force, include_worktrees, force, force, None)
+    let raw_target_env = args["targetEnv"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && orca_bridge::is_valid_environment(s));
+    let now = Instant::now();
+    let has_running = state
+        .snapshot
+        .read()
+        .ok()
+        .is_some_and(|s| s.running && s.updated_at > 0);
+
+    let (resolved_target_env, debounced, worktrees_fresh, bots_stale_for_event) = {
+        let Ok(cache) = state.cache.lock() else {
+            return Ok(serde_json::to_value(cached_snapshot(app))?);
+        };
+        let resolved_target = raw_target_env.map(|env| resolve_target_env_against_bots(env, &cache.bots));
+        let last_env_at = resolved_target
+            .as_deref()
+            .and_then(|env| cache.last_env_refresh_at.get(env).copied());
+        let debounced = (force_refresh || force_remote || resolved_target.is_some())
+            && should_debounce_event_refresh(
+                now,
+                resolved_target.as_deref(),
+                include_worktrees,
+                cache.last_global_event_at,
+                cache.worktrees_fetched_at,
+                last_env_at,
+                cache.pending_return.as_ref(),
+                has_running,
+            );
+        let wt_fresh = cache
+            .worktrees_fetched_at
+            .is_some_and(|t| now.saturating_duration_since(t) < WORKTREE_CACHE_TTL);
+        let bots_stale = cache.bots.is_empty()
+            || cache.has_unreachable_servers
+            || cache
+                .bots_fetched_at
+                .is_none_or(|t| now.saturating_duration_since(t) >= EVENT_BOT_LIST_MIN_AGE);
+        (resolved_target, debounced, wt_fresh, bots_stale)
+    };
+
+    let snap = if debounced {
+        cached_snapshot(app)
+    } else if force_refresh || force_remote || resolved_target_env.is_some() {
+        let is_targeted = resolved_target_env.is_some();
+        refresh_single_flight(
+            app,
+            home,
+            RefreshOptions {
+                force_bots: !is_targeted && (force_bots_arg || bots_stale_for_event),
+                include_worktrees,
+                force_worktrees: include_worktrees,
+                include_remote_envs: force_remote || is_targeted,
+                force_remote: force_remote || is_targeted,
+                target_env: resolved_target_env,
+                is_event_refresh: true,
+            },
+            None,
+        )
+    } else if include_worktrees && !worktrees_fresh {
+        refresh_single_flight(
+            app,
+            home,
+            RefreshOptions {
+                force_bots: false,
+                include_worktrees: true,
+                force_worktrees: false,
+                include_remote_envs: false,
+                force_remote: false,
+                target_env: None,
+                is_event_refresh: false,
+            },
+            None,
+        )
     } else {
         cached_snapshot(app)
     };
@@ -2233,10 +2632,15 @@ pub(super) fn trigger(app: &tauri::AppHandle, home: &Path) -> Result<Value> {
         refresh_single_flight(
             app,
             home,
-            force_bots,
-            false,
-            true,
-            force_bots,
+            RefreshOptions {
+                force_bots,
+                include_worktrees: false,
+                force_worktrees: false,
+                include_remote_envs: true,
+                force_remote: force_bots,
+                target_env: None,
+                is_event_refresh: true,
+            },
             Some(wait_budget),
         )
     };
@@ -2252,7 +2656,12 @@ pub(super) fn trigger(app: &tauri::AppHandle, home: &Path) -> Result<Value> {
         }
         TriggerDecision::OpenSingle(item) => {
             super::orca_picker::hide(app);
-            orca_bridge::open_bot_item(app, &item.bot_id, Some(item.number))?;
+            orca_bridge::open_bot_item_in_env(
+                app,
+                &item.bot_id,
+                Some(item.number),
+                item.environment.as_deref(),
+            )?;
             Ok(json!({
                 "action": "opened",
                 "count": 1,
@@ -2431,21 +2840,46 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf) {
                     continue;
                 };
 
-                let (due_fast, due_wt, due_remote) = {
-                    let Ok(cache) = state.cache.lock() else {
+                let refresh_opts = {
+                    let Ok(mut cache) = state.cache.lock() else {
                         let _ = wait_loop_wake(&state, Duration::from_secs(15));
                         continue;
                     };
-                    if !wake_from_lock && cache.offline_backoff_secs > 0 {
-                        let due = cache
-                            .next_poll_at
-                            .is_none_or(|at| Instant::now() >= at);
-                        (due, due && schedule.include_worktrees, due && schedule.include_remote_envs)
+                    let now = Instant::now();
+                    let pending_env_at = cache
+                        .pending_return
+                        .as_ref()
+                        .and_then(|p| cache.last_env_refresh_at.get(&p.target_env).copied());
+                    let focus_plan = evaluate_focus_refresh(
+                        wake_requested,
+                        now,
+                        cache.last_fast_at,
+                        &mut cache.pending_return,
+                        pending_env_at,
+                    );
+                    if let FocusRefreshPlan::TargetedReturn { target_env } = focus_plan {
+                        Some(RefreshOptions {
+                            force_bots: false,
+                            include_worktrees: false,
+                            force_worktrees: false,
+                            include_remote_envs: true,
+                            force_remote: true,
+                            target_env: Some(target_env),
+                            is_event_refresh: true,
+                        })
+                    } else if !wake_from_lock && cache.offline_backoff_secs > 0 {
+                        let due = cache.next_poll_at.is_none_or(|at| now >= at);
+                        due.then_some(RefreshOptions {
+                            force_bots: false,
+                            include_worktrees: schedule.include_worktrees,
+                            force_worktrees: false,
+                            include_remote_envs: schedule.include_remote_envs,
+                            force_remote: false,
+                            target_env: None,
+                            is_event_refresh: false,
+                        })
                     } else {
-                        let focus_refresh_due = wake_requested
-                            && cache
-                                .last_fast_at
-                                .is_none_or(|at| at.elapsed() >= FOCUS_REFRESH_MIN_AGE);
+                        let focus_refresh_due = matches!(focus_plan, FocusRefreshPlan::StandardFast);
                         let fast = wake_from_lock
                             || focus_refresh_due
                             || cache
@@ -2461,20 +2895,20 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf) {
                                 || cache
                                     .last_remote_at
                                     .is_none_or(|at| at.elapsed() >= REMOTE_ACTIVE_INTERVAL));
-                        (fast, wt, remote)
+                        fast.then_some(RefreshOptions {
+                            force_bots: wake_from_lock,
+                            include_worktrees: wt,
+                            force_worktrees: false,
+                            include_remote_envs: remote,
+                            force_remote: wake_from_lock,
+                            target_env: None,
+                            is_event_refresh: false,
+                        })
                     }
                 };
 
-                if due_fast {
-                    let _ = refresh_single_flight(
-                        &app,
-                        &home,
-                        wake_from_lock,
-                        due_wt,
-                        due_remote,
-                        wake_from_lock,
-                        None,
-                    );
+                if let Some(opts) = refresh_opts {
+                    let _ = refresh_single_flight(&app, &home, opts, None);
                 }
                 let _ = wait_loop_wake(&state, schedule.loop_sleep);
             }
@@ -2493,6 +2927,7 @@ mod tests {
             bot_name: "WAO-研发负责人".to_owned(),
             environment: None,
             server_name: None,
+            host_name: None,
             title: "确认方案".to_owned(),
             status: "needs_you".to_owned(),
             last_event_id: last_event.to_owned(),
@@ -3283,6 +3718,7 @@ mod tests {
             server_name: (env != "local").then(|| env.to_owned()),
             is_local_hosted: env == "local",
             agent: "agy".to_owned(),
+            model: None,
             paused: false,
             specialty: String::new(),
             has_home_chat: false,
@@ -3359,5 +3795,266 @@ mod tests {
         assert!(idle_outcome.skipped_remote_for_idle);
         assert!(!idle_outcome.queried_remote);
         assert_eq!(idle_outcome.results.len(), 1);
+    }
+
+    #[test]
+    fn event_refresh_debounce_2500ms_coalesces_panel_and_manual_refreshes_but_allows_post_click_return() {
+        let t0 = Instant::now();
+        // Cold / offline snapshot never debounces.
+        assert!(!should_debounce_event_refresh(
+            t0,
+            None,
+            true,
+            Some(t0),
+            Some(t0),
+            None,
+            None,
+            false
+        ));
+        // Panel open / manual refresh within 2.5s coalesces to cached snapshot.
+        assert!(should_debounce_event_refresh(
+            t0 + Duration::from_millis(1200),
+            None,
+            true,
+            Some(t0),
+            Some(t0),
+            None,
+            None,
+            true
+        ));
+        // At/after 2.5s allows fresh single-flight refresh.
+        assert!(!should_debounce_event_refresh(
+            t0 + Duration::from_millis(2500),
+            None,
+            true,
+            Some(t0),
+            Some(t0),
+            None,
+            None,
+            true
+        ));
+        // Targeted host refresh debounced if refreshed after click within 2.5s.
+        let pending = PendingReturnTarget {
+            target_env: "env-home".to_owned(),
+            bot_id: Some("bot-1".to_owned()),
+            bot_item: Some(79),
+            recorded_at: t0 + Duration::from_millis(500),
+        };
+        // Last refresh was BEFORE click (at t0), even though < 2.5s ago -> MUST NOT debounce!
+        assert!(!should_debounce_event_refresh(
+            t0 + Duration::from_millis(1000),
+            Some("env-home"),
+            false,
+            Some(t0),
+            Some(t0),
+            Some(t0),
+            Some(&pending),
+            true
+        ));
+        // Last refresh was AFTER click (at t0 + 800ms) and within 2.5s -> debounces.
+        assert!(should_debounce_event_refresh(
+            t0 + Duration::from_millis(1500),
+            Some("env-home"),
+            false,
+            Some(t0),
+            Some(t0),
+            Some(t0 + Duration::from_millis(800)),
+            Some(&pending),
+            true
+        ));
+    }
+
+    #[test]
+    fn pending_return_target_bypasses_45s_focus_guard_within_10min_ttl_and_expires_after_10min() {
+        let t0 = Instant::now();
+        let mut pending = Some(PendingReturnTarget {
+            target_env: "env-home".to_owned(),
+            bot_id: Some("bot-pd".to_owned()),
+            bot_item: Some(79),
+            recorded_at: t0,
+        });
+        // Within 10min TTL and only 5s after last_fast_at (< 45s FOCUS_REFRESH_MIN_AGE):
+        // bypasses 45s guard ONLY for env-home!
+        assert_eq!(
+            evaluate_focus_refresh(
+                true,
+                t0 + Duration::from_secs(5),
+                Some(t0 + Duration::from_secs(1)),
+                &mut pending,
+                Some(t0 - Duration::from_secs(1)),
+            ),
+            FocusRefreshPlan::TargetedReturn {
+                target_env: "env-home".to_owned()
+            }
+        );
+        assert!(pending.is_some());
+
+        // Without pending target, focus refresh strictly obeys 45s FOCUS_REFRESH_MIN_AGE.
+        let mut none_pending = None;
+        assert_eq!(
+            evaluate_focus_refresh(
+                true,
+                t0 + Duration::from_secs(44),
+                Some(t0),
+                &mut none_pending,
+                None,
+            ),
+            FocusRefreshPlan::None
+        );
+        assert_eq!(
+            evaluate_focus_refresh(
+                true,
+                t0 + Duration::from_secs(45),
+                Some(t0),
+                &mut none_pending,
+                None,
+            ),
+            FocusRefreshPlan::StandardFast
+        );
+
+        // Once item disappears from needs_you snapshot, pending target clears cleanly.
+        let cleared_snap = OrcaNeedsYouSnapshot {
+            running: true,
+            needs_you_count: 0,
+            items: Vec::new(),
+            ..Default::default()
+        };
+        reconcile_pending_return(&mut pending, &cleared_snap, t0 + Duration::from_secs(10), true);
+        assert!(pending.is_none());
+
+        // After 10min TTL (> 600s), pending target expires and falls back to 45s focus guard.
+        let mut expired = Some(PendingReturnTarget {
+            target_env: "env-home".to_owned(),
+            bot_id: Some("bot-pd".to_owned()),
+            bot_item: Some(80),
+            recorded_at: t0,
+        });
+        assert_eq!(
+            evaluate_focus_refresh(
+                true,
+                t0 + PENDING_RETURN_TTL + Duration::from_secs(1),
+                Some(t0 + PENDING_RETURN_TTL - Duration::from_secs(10)),
+                &mut expired,
+                None,
+            ),
+            FocusRefreshPlan::None
+        );
+        assert!(expired.is_none());
+    }
+
+    #[test]
+    fn fetch_items_grouped_by_env_for_target_queries_only_single_host_by_env_or_server_name() {
+        let make_bot = |id: &str, env: &str, server: Option<&str>| CachedBot {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            environment: env.to_owned(),
+            server_name: server.map(str::to_owned),
+            is_local_hosted: env == "local",
+            agent: "agy".to_owned(),
+            model: None,
+            paused: false,
+            specialty: String::new(),
+            has_home_chat: false,
+        };
+        let bots = vec![
+            make_bot("local-1", "local", None),
+            make_bot("home-1", "env-home-uuid", Some("Home-Win32G")),
+            make_bot("home-2", "env-home-uuid", Some("Home-Win32G")),
+            make_bot("other-1", "env-other-uuid", Some("Other-Win")),
+        ];
+        let mut backoff = RemoteEnvBackoffTracker::default();
+        let t0 = Instant::now();
+        // Even if env-home-uuid was backed off, targeted click-return bypasses backoff for ONLY that host.
+        backoff.record_failure("env-home-uuid", t0);
+
+        let outcome = fetch_items_grouped_by_env_for_target(
+            &bots,
+            Some("Home-Win32G"),
+            true,
+            true,
+            &mut backoff,
+            t0 + Duration::from_secs(2),
+            |bot, _| Ok(bot.id.clone()),
+        );
+        let ids: Vec<String> = outcome
+            .results
+            .into_iter()
+            .filter_map(|(_, r)| r.ok())
+            .collect();
+        assert_eq!(ids, vec!["home-1", "home-2"]);
+        assert!(!backoff.should_skip("env-home-uuid", t0 + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn needs_you_and_bot_runtime_expose_v2_host_name_model_worker_count_with_v1_server_name_compat() {
+        let mut cache = MonitorCache::default();
+        cache.bots.push(CachedBot {
+            id: "win-1".to_owned(),
+            name: "WAO-24h".to_owned(),
+            environment: "env-home".to_owned(),
+            server_name: Some("Home-Win32G".to_owned()),
+            is_local_hosted: false,
+            agent: "antigravity".to_owned(),
+            model: Some("gemini-4-neon".to_owned()),
+            paused: false,
+            specialty: "24h".to_owned(),
+            has_home_chat: true,
+        });
+        cache.worktrees.insert(
+            ("env-home".to_owned(), "WAO-24h".to_owned()),
+            CachedWorktreeState {
+                working: true,
+                state: "working".to_owned(),
+                unread: false,
+                worker_count: 3,
+                model: None,
+                last_summary: "正在交付".to_owned(),
+                last_activity_at: 12345,
+            },
+        );
+        let snap = build_snapshot(true, true, &cache, None);
+        let json_val = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json_val["bots"][0]["serverName"], "Home-Win32G");
+        assert_eq!(json_val["bots"][0]["hostName"], "Home-Win32G");
+        assert_eq!(json_val["bots"][0]["model"], "gemini-4-neon");
+        assert_eq!(json_val["bots"][0]["workerCount"], 3);
+
+        // Local items keep environment/hostName omitted for clean UI rendering.
+        let raw_local = r#"{"ok":true,"result":{"botId":"b1","botName":"本地","items":[{"uid":"u1","number":1,"title":"T","status":"needs_you","lastEventId":"e1"}]}}"#;
+        let (local_items, _) = parse_needs_you_items(raw_local, "b1", "本地", "local", None).unwrap();
+        assert_eq!(local_items[0].environment, None);
+        assert_eq!(local_items[0].host_name, None);
+        assert_eq!(local_items[0].server_name, None);
+
+        // Remote items populate both legacy serverName and v2 hostName.
+        let raw_remote = r#"{"ok":true,"result":{"botId":"win-1","botName":"WAO-24h","items":[{"uid":"u2","number":2,"title":"R","status":"needs_you","lastEventId":"e2"}]}}"#;
+        let (remote_items, _) =
+            parse_needs_you_items(raw_remote, "win-1", "WAO-24h", "env-home", Some("Home-Win32G"))
+                .unwrap();
+        assert_eq!(remote_items[0].environment.as_deref(), Some("env-home"));
+        assert_eq!(remote_items[0].server_name.as_deref(), Some("Home-Win32G"));
+        assert_eq!(remote_items[0].host_name.as_deref(), Some("Home-Win32G"));
+
+        // Worktree parser counts distinct active workers per bot.
+        let wt_raw = json!({
+            "ok": true,
+            "result": {
+                "worktrees": [
+                    {
+                        "bot": "WAO-24h",
+                        "lastActivityAt": 500,
+                        "agents": [
+                            { "orcaSessionId": "s1", "state": "working", "agentType": "codex" },
+                            { "orcaSessionId": "s2", "state": "running", "model": "claude-4-opus" },
+                            { "orcaSessionId": "s3", "state": "idle" }
+                        ]
+                    }
+                ]
+            }
+        })
+        .to_string();
+        let parsed_wt = parse_worktrees(&wt_raw).unwrap();
+        assert_eq!(parsed_wt["WAO-24h"].worker_count, 2);
+        assert_eq!(parsed_wt["WAO-24h"].model.as_deref(), Some("codex"));
     }
 }
