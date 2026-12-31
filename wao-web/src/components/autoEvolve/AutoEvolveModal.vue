@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
-import type { AutoEvolveScope } from '@/api/autoEvolve'
+import AutoEvolveArchivePanel from '@/components/autoEvolve/AutoEvolveArchivePanel.vue'
+import type { AutoEvolveRun, AutoEvolveScope } from '@/api/autoEvolve'
 import {
   AUTO_EVOLVE_GUARDRAILS,
   AUTO_EVOLVE_SCOPE_OPTIONS,
   formatAutoEvolveEventStage,
   formatAutoEvolveScope,
-  formatAutoEvolveStopReason,
+  formatQuotaResetCountdown,
   formatRemainingShort,
+  parseAutoEvolveTime,
   useAutoEvolve,
+  type AutoEvolveLastConfig,
 } from '@/composables/useAutoEvolve'
 import { toast } from '@/composables/toast'
 
 const autoEvolve = useAutoEvolve()
 
+type ActiveTab = 'control' | 'archive'
 type DurationPreset = '60' | '120' | '240' | 'midnight' | 'custom'
 const DURATION_OPTIONS: Array<{ value: DurationPreset; label: string }> = [
   { value: '60', label: '1h' },
@@ -27,6 +31,7 @@ const DURATION_OPTIONS: Array<{ value: DurationPreset; label: string }> = [
 const QUOTA_FLOOR_OPTIONS = [10, 15, 20] as const
 const MAX_ROUND_OPTIONS = [3, 5, 8] as const
 
+const activeTab = ref<ActiveTab>('control')
 const durationPreset = ref<DurationPreset>('120')
 const customMinutes = ref(180)
 const minQuotaPct = ref<number>(15)
@@ -34,25 +39,98 @@ const maxRounds = ref<number>(5)
 const scope = ref<AutoEvolveScope>('all')
 const focusPrompt = ref('')
 const autoDecide = ref(true)
-const recentExpanded = ref(false)
+
+const scrollBodyRef = ref<HTMLElement | null>(null)
+const scrollInnerRef = ref<HTMLElement | null>(null)
+const hasTopFade = ref(false)
+const hasBottomFade = ref(false)
+let scrollResizeObserver: ResizeObserver | null = null
+
+function updateScrollFade(event?: Event) {
+  const el = (event?.currentTarget as HTMLElement | null) ?? scrollBodyRef.value
+  if (!el) {
+    hasTopFade.value = false
+    hasBottomFade.value = false
+    return
+  }
+  const maxScroll = el.scrollHeight - el.clientHeight
+  hasTopFade.value = el.scrollTop > 2
+  hasBottomFade.value = maxScroll > 2 && maxScroll - el.scrollTop > 2
+}
+
+function disconnectScrollObserver() {
+  scrollResizeObserver?.disconnect()
+  scrollResizeObserver = null
+}
+
+function bindScrollObserver() {
+  disconnectScrollObserver()
+  const el = scrollBodyRef.value
+  if (!el) return
+  updateScrollFade()
+  if (typeof ResizeObserver === 'undefined') return
+  scrollResizeObserver = new ResizeObserver(() => {
+    updateScrollFade()
+  })
+  scrollResizeObserver.observe(el)
+  if (scrollInnerRef.value) {
+    scrollResizeObserver.observe(scrollInnerRef.value)
+  }
+}
 
 watch(
   () => autoEvolve.modalOpen.value,
   (open) => {
     if (open) {
-      recentExpanded.value = false
+      activeTab.value = 'control'
+      void nextTick(() => {
+        if (scrollBodyRef.value) {
+          scrollBodyRef.value.scrollTop = 0
+        }
+        bindScrollObserver()
+      })
+    } else {
+      disconnectScrollObserver()
+      hasTopFade.value = false
+      hasBottomFade.value = false
     }
   },
 )
 
+watch(activeTab, (tab) => {
+  if (tab === 'archive') {
+    void autoEvolve.loadArchive(20)
+  }
+  void nextTick(() => {
+    if (scrollBodyRef.value) {
+      scrollBodyRef.value.scrollTop = 0
+    }
+    updateScrollFade()
+  })
+})
+
+onBeforeUnmount(() => {
+  disconnectScrollObserver()
+})
+
 const activeRun = computed(() => autoEvolve.activeRun.value)
+
+const archiveDisplayRuns = computed<AutoEvolveRun[]>(() => {
+  if (autoEvolve.archiveRuns.value.length) return autoEvolve.archiveRuns.value
+  return autoEvolve.recentRuns.value
+})
+
+const archiveCount = computed(() => archiveDisplayRuns.value.length)
+
 const quotaSummaryItems = computed(() => {
   const hint = autoEvolve.quotaHint.value
-  const items: Array<{ label: string; value: string; low: boolean }> = []
+  const now = autoEvolve.nowMs.value
+  const items: Array<{ label: string; value: string; countdown: string; low: boolean }> = []
   if (hint.agyWeeklyRemainPct !== null && hint.agyWeeklyRemainPct !== undefined) {
     items.push({
       label: 'AGY 周余量',
       value: `${hint.agyWeeklyRemainPct}%`,
+      countdown: formatQuotaResetCountdown(hint.agyWeeklyResetAt, now),
       low: hint.agyWeeklyRemainPct <= minQuotaPct.value,
     })
   }
@@ -60,6 +138,7 @@ const quotaSummaryItems = computed(() => {
     items.push({
       label: 'AGY 5h',
       value: `${hint.agyFiveHourRemainPct}%`,
+      countdown: formatQuotaResetCountdown(hint.agyFiveHourResetAt, now),
       low: hint.agyFiveHourRemainPct <= minQuotaPct.value,
     })
   }
@@ -67,11 +146,98 @@ const quotaSummaryItems = computed(() => {
     items.push({
       label: 'Codex 周余量',
       value: `${hint.codexRemainPct}%`,
+      countdown: formatQuotaResetCountdown(hint.codexResetAt, now),
       low: hint.codexRemainPct <= minQuotaPct.value,
     })
   }
   return items
 })
+
+const recommendedMinQuotaPct = computed<number | null>(() => {
+  const raw = autoEvolve.quotaHint.value.recommendedMinQuotaPct
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null
+})
+
+const recommendReason = computed(() => (autoEvolve.quotaHint.value.recommendReason ?? '').trim())
+
+const lastConfig = computed(() => autoEvolve.lastReusableConfig.value)
+
+function formatDurationShortLabel(minutes: number): string {
+  if (minutes % 60 === 0) return `${minutes / 60}h`
+  return `${minutes}m`
+}
+
+function formatScopeShortLabel(val: AutoEvolveScope): string {
+  switch (val) {
+    case 'pc':
+      return '仅 PC'
+    case 'ios':
+      return '仅 iOS'
+    case 'polish':
+      return '体验抛光'
+    default:
+      return 'WAO 全端'
+  }
+}
+
+const lastConfigPreview = computed(() => {
+  const cfg = lastConfig.value
+  if (!cfg) return ''
+  return `${formatScopeShortLabel(cfg.scope)} · ${formatDurationShortLabel(cfg.durationMinutes)} · ${cfg.maxRounds} 轮 · ≤${cfg.minQuotaPct}%`
+})
+
+function applyConfig(cfg: Omit<AutoEvolveLastConfig, 'source'>) {
+  scope.value = cfg.scope
+  if (cfg.durationMinutes === 60 || cfg.durationMinutes === 120 || cfg.durationMinutes === 240) {
+    durationPreset.value = String(cfg.durationMinutes) as DurationPreset
+  } else {
+    durationPreset.value = 'custom'
+    customMinutes.value = Math.max(15, Math.min(720, cfg.durationMinutes))
+  }
+  maxRounds.value = Math.max(1, Math.min(10, cfg.maxRounds))
+  minQuotaPct.value = Math.max(0, Math.min(80, cfg.minQuotaPct))
+  focusPrompt.value = cfg.focusPrompt
+  autoDecide.value = cfg.autoDecide
+}
+
+function handleReuseLastConfig() {
+  if (!lastConfig.value) return
+  applyConfig(lastConfig.value)
+  toast('已一键回填上次自进化配置', 'ri-history-line')
+}
+
+function handleReuseArchiveRun(run: AutoEvolveRun) {
+  const startMs = parseAutoEvolveTime(run.startedAt)
+  const stopMs = parseAutoEvolveTime(run.stopAt)
+  const minutes =
+    Number.isFinite(startMs) && Number.isFinite(stopMs) && stopMs > startMs
+      ? Math.max(15, Math.min(720, Math.round((stopMs - startMs) / 60_000)))
+      : 120
+  applyConfig({
+    scope: run.scope,
+    durationMinutes: minutes,
+    maxRounds: run.maxRounds,
+    minQuotaPct: run.minQuotaPct,
+    focusPrompt: (run.focusPrompt ?? '').trim(),
+    autoDecide: Boolean(run.autoDecide),
+  })
+  activeTab.value = 'control'
+  toast('已回填该次战报的配置参数', 'ri-history-line')
+}
+
+function handleAdoptRecommendation() {
+  if (recommendedMinQuotaPct.value === null) return
+  minQuotaPct.value = recommendedMinQuotaPct.value
+  toast(`已采纳智能推荐保护底线 ≤${recommendedMinQuotaPct.value}%`, 'ri-sparkling-2-line')
+}
+
+function handleToolbarRefresh() {
+  if (activeTab.value === 'archive') {
+    void autoEvolve.loadArchive(20)
+  } else {
+    void autoEvolve.refresh()
+  }
+}
 
 const reversedEvents = computed(() => {
   const list = activeRun.value?.events ?? []
@@ -158,306 +324,389 @@ async function handleStop() {
     data-testid="auto-evolve-modal"
     @close="autoEvolve.closeModal()"
   >
-    <div class="ae-body">
-      <!-- 顶部额度与 Orca 在线态提示条 -->
-      <div class="ae-status-strip" data-testid="ae-quota-strip">
-        <div class="ae-quota-chips">
-          <span v-if="!quotaSummaryItems.length" class="ae-quota-chip is-muted">
-            <i class="ri-pie-chart-2-line" aria-hidden="true"></i>
-            <span>AI 额度快照待同步</span>
-          </span>
-          <span
-            v-for="item in quotaSummaryItems"
-            :key="item.label"
-            class="ae-quota-chip"
-            :class="{ 'is-low': item.low }"
+    <div class="ae-shell">
+      <!-- 顶部固定双段切换与 Orca 状态栏（不随正文滚出视口） -->
+      <div class="ae-toolbar" data-testid="ae-toolbar">
+        <div class="ae-segment" role="tablist" aria-label="自进化视图切换">
+          <button
+            type="button"
+            role="tab"
+            class="ae-seg-btn"
+            :class="{ 'is-active': activeTab === 'control' }"
+            :aria-selected="activeTab === 'control'"
+            data-testid="ae-tab-control"
+            @click="activeTab = 'control'"
           >
-            <span>{{ item.label }}</span>
-            <strong class="wao-tabular">{{ item.value }}</strong>
-          </span>
+            当前控制
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="ae-seg-btn"
+            :class="{ 'is-active': activeTab === 'archive' }"
+            :aria-selected="activeTab === 'archive'"
+            data-testid="ae-tab-archive"
+            @click="activeTab = 'archive'"
+          >
+            <span>战报档案</span>
+            <span v-if="archiveCount > 0" class="ae-seg-count wao-tabular">{{ archiveCount }}</span>
+          </button>
         </div>
-        <span
-          class="ae-node-pill"
-          :class="autoEvolve.orcaOnline.value ? 'is-online' : 'is-offline'"
-          data-testid="ae-orca-online-badge"
-        >
-          <span class="ae-dot" aria-hidden="true"></span>
-          <span>{{ autoEvolve.orcaOnline.value ? '本机 Orca 在线' : '本机 Orca 离线' }}</span>
-        </span>
+
+        <div class="ae-toolbar-right">
+          <span
+            class="ae-node-pill"
+            :class="autoEvolve.orcaOnline.value ? 'is-online' : 'is-offline'"
+            data-testid="ae-orca-online-badge"
+          >
+            <span class="ae-dot" aria-hidden="true"></span>
+            <span>{{ autoEvolve.orcaOnline.value ? '本机 Orca 在线' : '本机 Orca 离线' }}</span>
+          </span>
+          <button
+            type="button"
+            class="ae-icon-btn"
+            :disabled="autoEvolve.loading.value || autoEvolve.archiveLoading.value"
+            aria-label="刷新自进化数据"
+            title="刷新自进化数据"
+            @click="handleToolbarRefresh"
+          >
+            <i
+              class="ri-refresh-line"
+              :class="{ 'is-spinning': autoEvolve.loading.value || autoEvolve.archiveLoading.value }"
+              aria-hidden="true"
+            ></i>
+          </button>
+        </div>
       </div>
 
-      <p v-if="autoEvolve.error.value" class="ae-alert is-danger" role="alert" data-testid="ae-error-banner">
-        <i class="ri-error-warning-line" aria-hidden="true"></i>
-        <span>{{ autoEvolve.error.value }}</span>
-      </p>
-      <p v-if="autoEvolve.notice.value" class="ae-alert is-warning" role="status" data-testid="ae-notice-banner">
-        <i class="ri-information-line" aria-hidden="true"></i>
-        <span>{{ autoEvolve.notice.value }}</span>
-      </p>
-
-      <!-- 运行中 / 收口中实时态 -->
-      <template v-if="activeRun">
-        <section class="ae-live-card" data-testid="ae-live-panel">
-          <div class="ae-live-head">
-            <div class="ae-live-title-group">
-              <span
-                class="ae-live-badge"
-                :class="activeRun.status === 'STOPPING' ? 'is-stopping' : 'is-running'"
-              >
-                <span class="ae-pulse-dot" aria-hidden="true"></span>
-                <span>{{ activeRun.status === 'STOPPING' ? '正在安全收口…' : '自进化运行中' }}</span>
-              </span>
-              <span class="ae-meta-chip">{{ formatAutoEvolveScope(activeRun.scope) }}</span>
-              <span v-if="activeRun.autoDecide" class="ae-meta-chip">首推自动拍板</span>
-            </div>
-            <button
-              type="button"
-              class="ae-refresh-btn"
-              :disabled="autoEvolve.loading.value"
-              aria-label="刷新实时进度"
-              @click="autoEvolve.refresh()"
-            >
-              <i class="ri-refresh-line" aria-hidden="true"></i>
-              <span>刷新</span>
-            </button>
-          </div>
-
-          <div class="ae-kpi-grid">
-            <div class="ae-kpi-card">
-              <span class="ae-kpi-label">剩余时长</span>
-              <strong class="ae-kpi-val wao-tabular" data-testid="ae-remaining-time">
-                {{ formatRemainingShort(activeRun.stopAt, autoEvolve.nowMs.value) }}
-              </strong>
-              <span class="ae-kpi-sub wao-tabular">截止 {{ formatDateTimeShort(activeRun.stopAt) }}</span>
-            </div>
-            <div class="ae-kpi-card">
-              <span class="ae-kpi-label">当前轮次</span>
-              <strong class="ae-kpi-val wao-tabular" data-testid="ae-round-progress">
-                {{ activeRun.currentRound }} / {{ activeRun.maxRounds }} 轮
-              </strong>
-              <span class="ae-kpi-sub wao-tabular">额度底线 ≤{{ activeRun.minQuotaPct }}%</span>
-            </div>
-            <div class="ae-kpi-card">
-              <span class="ae-kpi-label">已交付 PR</span>
-              <strong class="ae-kpi-val wao-tabular" data-testid="ae-pr-count">
-                {{ activeRun.deliveredPrs.length }} 个
-              </strong>
-              <span class="ae-kpi-sub">启动于 {{ formatClock(activeRun.startedAt) }}</span>
-            </div>
-          </div>
-
-          <p v-if="activeRun.focusPrompt" class="ae-focus-summary">
-            <span class="ae-focus-tag">本次焦点</span>
-            <span>{{ activeRun.focusPrompt }}</span>
-          </p>
-
-          <!-- 已交付 PR 列表 -->
-          <div class="ae-section">
-            <h3 class="ae-section-title">已交付 PR</h3>
-            <ul v-if="activeRun.deliveredPrs.length" class="ae-pr-list" data-testid="ae-pr-list">
-              <li v-for="pr in activeRun.deliveredPrs" :key="pr.number" class="ae-pr-row">
-                <span class="ae-pr-num wao-tabular">#{{ pr.number }}</span>
-                <span class="ae-pr-title">{{ pr.title }}</span>
-                <code v-if="pr.sha" class="ae-pr-sha">{{ pr.sha.slice(0, 7) }}</code>
-                <a
-                  v-if="pr.url"
-                  class="ae-pr-link"
-                  :href="pr.url"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  查看 ↗
-                </a>
-              </li>
-            </ul>
-            <p v-else class="ae-empty-copy">暂未合入新 PR，Orca 正在编排执行中…</p>
-          </div>
-
-          <!-- 实时事件时间线 -->
-          <div class="ae-section">
-            <h3 class="ae-section-title">事件时间线</h3>
-            <ul v-if="reversedEvents.length" class="ae-timeline" data-testid="ae-event-timeline">
-              <li v-for="(ev, idx) in reversedEvents" :key="`${ev.at}-${idx}`" class="ae-timeline-item">
-                <span class="ae-timeline-time wao-tabular">{{ formatClock(ev.at) }}</span>
-                <span class="ae-timeline-stage">{{ formatAutoEvolveEventStage(ev.stage) }}</span>
-                <span class="ae-timeline-text">{{ ev.summary }}</span>
-              </li>
-            </ul>
-            <p v-else class="ae-empty-copy">等待首条心跳事件…</p>
-          </div>
-
-          <div v-if="activeRun.summaryMarkdown" class="ae-section">
-            <h3 class="ae-section-title">收口战报</h3>
-            <pre class="ae-summary-box">{{ activeRun.summaryMarkdown }}</pre>
-          </div>
-        </section>
-      </template>
-
-      <!-- 3 秒配置态 -->
-      <template v-else>
-        <div class="ae-form" data-testid="ae-config-panel">
-          <div class="ae-field">
-            <div class="ae-field-head">
-              <label class="ae-label">时长 / 截止时刻</label>
-              <span class="ae-field-hint">先触发先停 · 截止前自动收口</span>
-            </div>
-            <div class="ae-chip-group" role="radiogroup" aria-label="自进化时长">
-              <button
-                v-for="opt in DURATION_OPTIONS"
-                :key="opt.value"
-                type="button"
-                class="ae-choice-chip"
-                :class="{ active: durationPreset === opt.value }"
-                :aria-pressed="durationPreset === opt.value"
-                @click="durationPreset = opt.value"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
-            <div v-if="durationPreset === 'custom'" class="ae-custom-row">
-              <label class="ae-custom-label" for="ae-custom-minutes">自定义时长（分钟，15–720）</label>
-              <input
-                id="ae-custom-minutes"
-                v-model.number="customMinutes"
-                type="number"
-                min="15"
-                max="720"
-                step="15"
-                class="ae-number-input wao-tabular"
-              />
-            </div>
-          </div>
-
-          <div class="ae-two-col">
-            <div class="ae-field">
-              <div class="ae-field-head">
-                <label class="ae-label">剩余额度保护底线</label>
-                <span class="ae-field-hint">留足白天保底额度</span>
-              </div>
-              <div class="ae-chip-group" role="radiogroup" aria-label="剩余额度保护底线">
-                <button
-                  v-for="pct in QUOTA_FLOOR_OPTIONS"
-                  :key="pct"
-                  type="button"
-                  class="ae-choice-chip wao-tabular"
-                  :class="{ active: minQuotaPct === pct }"
-                  :aria-pressed="minQuotaPct === pct"
-                  @click="minQuotaPct = pct"
-                >
-                  ≤{{ pct }}%
-                </button>
-              </div>
-            </div>
-
-            <div class="ae-field">
-              <div class="ae-field-head">
-                <label class="ae-label">最大演进轮次</label>
-                <span class="ae-field-hint">服务端硬上限 10 轮</span>
-              </div>
-              <div class="ae-chip-group" role="radiogroup" aria-label="最大演进轮次">
-                <button
-                  v-for="cnt in MAX_ROUND_OPTIONS"
-                  :key="cnt"
-                  type="button"
-                  class="ae-choice-chip wao-tabular"
-                  :class="{ active: maxRounds === cnt }"
-                  :aria-pressed="maxRounds === cnt"
-                  @click="maxRounds = cnt"
-                >
-                  {{ cnt }} 轮
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div class="ae-field">
-            <div class="ae-field-head">
-              <label class="ae-label">进化范围（硬锁仅限个人域 WAO）</label>
-            </div>
-            <div class="ae-scope-grid" role="radiogroup" aria-label="进化范围">
-              <button
-                v-for="opt in AUTO_EVOLVE_SCOPE_OPTIONS"
-                :key="opt.value"
-                type="button"
-                class="ae-scope-card"
-                :class="{ active: scope === opt.value }"
-                :aria-pressed="scope === opt.value"
-                @click="scope = opt.value"
-              >
-                <span class="ae-scope-title">{{ opt.label }}</span>
-                <span class="ae-scope-hint">{{ opt.hint }}</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="ae-field">
-            <div class="ae-field-head">
-              <label class="ae-label" for="ae-focus-input">可选焦点（选填）</label>
-              <span class="ae-field-hint">留空则由 Orca 自主挑选高优短板</span>
-            </div>
-            <input
-              id="ae-focus-input"
-              v-model="focusPrompt"
-              type="text"
-              maxlength="500"
-              class="ae-text-input"
-              placeholder="留空由 Orca 自主挑选未完 Batch 2、达芬奇留档 P1/P2、测试债与体验短板"
+      <!-- 可滚动主体（带顶部/底部渐隐遮罩，头/体/尾统一 26px 水平对齐） -->
+      <div
+        class="ae-scroll-wrap"
+        :class="{ 'has-top-fade': hasTopFade, 'has-bottom-fade': hasBottomFade }"
+        data-testid="ae-scroll-wrap"
+      >
+        <div ref="scrollBodyRef" class="ae-body" @scroll.passive="updateScrollFade">
+          <div ref="scrollInnerRef" class="ae-body-inner">
+            <!-- 战报档案视图 -->
+            <AutoEvolveArchivePanel
+              v-if="activeTab === 'archive'"
+              :runs="archiveDisplayRuns"
+              :loading="autoEvolve.archiveLoading.value"
+              :now-ms="autoEvolve.nowMs.value"
+              @close-modal="autoEvolve.closeModal()"
+              @reuse-config="handleReuseArchiveRun"
             />
+
+            <!-- 当前控制视图 -->
+            <template v-else>
+              <!-- 实时额度与精确刷新倒计时条 -->
+              <div class="ae-status-strip" data-testid="ae-quota-strip">
+                <div class="ae-quota-chips">
+                  <span v-if="!quotaSummaryItems.length" class="ae-quota-chip is-muted">
+                    <i class="ri-pie-chart-2-line" aria-hidden="true"></i>
+                    <span>AI 额度快照待同步</span>
+                  </span>
+                  <div
+                    v-for="item in quotaSummaryItems"
+                    :key="item.label"
+                    class="ae-quota-card"
+                    :class="{ 'is-low': item.low }"
+                  >
+                    <div class="ae-quota-card-top">
+                      <span class="ae-quota-label">{{ item.label }}</span>
+                      <strong class="ae-quota-val wao-tabular">{{ item.value }}</strong>
+                    </div>
+                    <span v-if="item.countdown" class="ae-quota-countdown wao-tabular" data-testid="ae-quota-countdown">
+                      {{ item.countdown }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <p v-if="autoEvolve.error.value" class="ae-alert is-danger" role="alert" data-testid="ae-error-banner">
+                <i class="ri-error-warning-line" aria-hidden="true"></i>
+                <span>{{ autoEvolve.error.value }}</span>
+              </p>
+              <p v-if="autoEvolve.notice.value" class="ae-alert is-warning" role="status" data-testid="ae-notice-banner">
+                <i class="ri-information-line" aria-hidden="true"></i>
+                <span>{{ autoEvolve.notice.value }}</span>
+              </p>
+
+              <!-- 运行中 / 收口中实时态 -->
+              <template v-if="activeRun">
+                <section class="ae-live-card" data-testid="ae-live-panel">
+                  <div class="ae-live-head">
+                    <div class="ae-live-title-group">
+                      <span
+                        class="ae-live-badge"
+                        :class="activeRun.status === 'STOPPING' ? 'is-stopping' : 'is-running'"
+                      >
+                        <span class="ae-pulse-dot" aria-hidden="true"></span>
+                        <span>{{ activeRun.status === 'STOPPING' ? '正在安全收口…' : '自进化运行中' }}</span>
+                      </span>
+                      <span class="ae-meta-chip">{{ formatAutoEvolveScope(activeRun.scope) }}</span>
+                      <span v-if="activeRun.autoDecide" class="ae-meta-chip">首推自动拍板</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="ae-refresh-btn"
+                      :disabled="autoEvolve.loading.value"
+                      aria-label="刷新实时进度"
+                      @click="autoEvolve.refresh()"
+                    >
+                      <i class="ri-refresh-line" aria-hidden="true"></i>
+                      <span>刷新</span>
+                    </button>
+                  </div>
+
+                  <div class="ae-kpi-grid">
+                    <div class="ae-kpi-card">
+                      <span class="ae-kpi-label">剩余时长</span>
+                      <strong class="ae-kpi-val wao-tabular" data-testid="ae-remaining-time">
+                        {{ formatRemainingShort(activeRun.stopAt, autoEvolve.nowMs.value) }}
+                      </strong>
+                      <span class="ae-kpi-sub wao-tabular">截止 {{ formatDateTimeShort(activeRun.stopAt) }}</span>
+                    </div>
+                    <div class="ae-kpi-card">
+                      <span class="ae-kpi-label">当前轮次</span>
+                      <strong class="ae-kpi-val wao-tabular" data-testid="ae-round-progress">
+                        {{ activeRun.currentRound }} / {{ activeRun.maxRounds }} 轮
+                      </strong>
+                      <span class="ae-kpi-sub wao-tabular">额度底线 ≤{{ activeRun.minQuotaPct }}%</span>
+                    </div>
+                    <div class="ae-kpi-card">
+                      <span class="ae-kpi-label">已交付 PR</span>
+                      <strong class="ae-kpi-val wao-tabular" data-testid="ae-pr-count">
+                        {{ activeRun.deliveredPrs.length }} 个
+                      </strong>
+                      <span class="ae-kpi-sub">启动于 {{ formatClock(activeRun.startedAt) }}</span>
+                    </div>
+                  </div>
+
+                  <p v-if="activeRun.focusPrompt" class="ae-focus-summary">
+                    <span class="ae-focus-tag">本次焦点</span>
+                    <span>{{ activeRun.focusPrompt }}</span>
+                  </p>
+
+                  <!-- 已交付 PR 列表 -->
+                  <div class="ae-section">
+                    <h3 class="ae-section-title">已交付 PR</h3>
+                    <ul v-if="activeRun.deliveredPrs.length" class="ae-pr-list" data-testid="ae-pr-list">
+                      <li v-for="pr in activeRun.deliveredPrs" :key="pr.number" class="ae-pr-row">
+                        <span class="ae-pr-num wao-tabular">#{{ pr.number }}</span>
+                        <span class="ae-pr-title">{{ pr.title }}</span>
+                        <code v-if="pr.sha" class="ae-pr-sha">{{ pr.sha.slice(0, 7) }}</code>
+                        <a
+                          v-if="pr.url"
+                          class="ae-pr-link"
+                          :href="pr.url"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          查看 ↗
+                        </a>
+                      </li>
+                    </ul>
+                    <p v-else class="ae-empty-copy">暂未合入新 PR，Orca 正在编排执行中…</p>
+                  </div>
+
+                  <!-- 实时事件时间线 -->
+                  <div class="ae-section">
+                    <h3 class="ae-section-title">事件时间线</h3>
+                    <ul v-if="reversedEvents.length" class="ae-timeline" data-testid="ae-event-timeline">
+                      <li v-for="(ev, idx) in reversedEvents" :key="`${ev.at}-${idx}`" class="ae-timeline-item">
+                        <span class="ae-timeline-time wao-tabular">{{ formatClock(ev.at) }}</span>
+                        <span class="ae-timeline-stage">{{ formatAutoEvolveEventStage(ev.stage) }}</span>
+                        <span class="ae-timeline-text">{{ ev.summary }}</span>
+                      </li>
+                    </ul>
+                    <p v-else class="ae-empty-copy">等待首条心跳事件…</p>
+                  </div>
+
+                  <div v-if="activeRun.summaryMarkdown" class="ae-section">
+                    <h3 class="ae-section-title">收口战报</h3>
+                    <pre class="ae-summary-box">{{ activeRun.summaryMarkdown }}</pre>
+                  </div>
+                </section>
+              </template>
+
+              <!-- 3 秒配置态 -->
+              <template v-else>
+                <div class="ae-form" data-testid="ae-config-panel">
+                  <!-- 一键沿用上次配置极轻胶囊 -->
+                  <div v-if="lastConfig" class="ae-reuse-row">
+                    <button
+                      type="button"
+                      class="ae-reuse-pill"
+                      data-testid="ae-reuse-last-config-btn"
+                      @click="handleReuseLastConfig"
+                    >
+                      <i class="ri-history-line" aria-hidden="true"></i>
+                      <strong>沿用上次配置</strong>
+                      <span class="ae-reuse-preview wao-tabular">{{ lastConfigPreview }}</span>
+                    </button>
+                  </div>
+
+                  <div class="ae-field">
+                    <div class="ae-field-head">
+                      <label class="ae-label">时长 / 截止时刻</label>
+                      <span class="ae-field-hint">先触发先停 · 截止前自动收口</span>
+                    </div>
+                    <div class="ae-chip-group" role="radiogroup" aria-label="自进化时长">
+                      <button
+                        v-for="opt in DURATION_OPTIONS"
+                        :key="opt.value"
+                        type="button"
+                        class="ae-choice-chip"
+                        :class="{ active: durationPreset === opt.value }"
+                        :aria-pressed="durationPreset === opt.value"
+                        @click="durationPreset = opt.value"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    </div>
+                    <div v-if="durationPreset === 'custom'" class="ae-custom-row">
+                      <label class="ae-custom-label" for="ae-custom-minutes">自定义时长（分钟，15–720）</label>
+                      <input
+                        id="ae-custom-minutes"
+                        v-model.number="customMinutes"
+                        type="number"
+                        min="15"
+                        max="720"
+                        step="15"
+                        class="ae-number-input wao-tabular"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="ae-two-col">
+                    <div class="ae-field">
+                      <div class="ae-field-head">
+                        <label class="ae-label">剩余额度保护底线</label>
+                        <button
+                          v-if="recommendedMinQuotaPct !== null"
+                          type="button"
+                          class="ae-recommend-pill wao-tabular"
+                          :class="{ 'is-adopted': minQuotaPct === recommendedMinQuotaPct }"
+                          :title="recommendReason || `点击一键采纳推荐底线 ${recommendedMinQuotaPct}%`"
+                          data-testid="ae-recommend-quota-btn"
+                          @click="handleAdoptRecommendation"
+                        >
+                          <i class="ri-sparkling-2-line" aria-hidden="true"></i>
+                          <span>推荐 {{ recommendedMinQuotaPct }}%</span>
+                        </button>
+                        <span v-else class="ae-field-hint">留足白天保底额度</span>
+                      </div>
+                      <div class="ae-chip-group" role="radiogroup" aria-label="剩余额度保护底线">
+                        <button
+                          v-for="pct in QUOTA_FLOOR_OPTIONS"
+                          :key="pct"
+                          type="button"
+                          class="ae-choice-chip wao-tabular"
+                          :class="{ active: minQuotaPct === pct }"
+                          :aria-pressed="minQuotaPct === pct"
+                          @click="minQuotaPct = pct"
+                        >
+                          ≤{{ pct }}%
+                        </button>
+                      </div>
+                      <p v-if="recommendReason" class="ae-recommend-reason" data-testid="ae-recommend-reason">
+                        {{ recommendReason }}
+                      </p>
+                    </div>
+
+                    <div class="ae-field">
+                      <div class="ae-field-head">
+                        <label class="ae-label">最大演进轮次</label>
+                        <span class="ae-field-hint">服务端硬上限 10 轮</span>
+                      </div>
+                      <div class="ae-chip-group" role="radiogroup" aria-label="最大演进轮次">
+                        <button
+                          v-for="cnt in MAX_ROUND_OPTIONS"
+                          :key="cnt"
+                          type="button"
+                          class="ae-choice-chip wao-tabular"
+                          :class="{ active: maxRounds === cnt }"
+                          :aria-pressed="maxRounds === cnt"
+                          @click="maxRounds = cnt"
+                        >
+                          {{ cnt }} 轮
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="ae-field">
+                    <div class="ae-field-head">
+                      <label class="ae-label">进化范围（硬锁仅限个人域 WAO）</label>
+                    </div>
+                    <div class="ae-scope-grid" role="radiogroup" aria-label="进化范围">
+                      <button
+                        v-for="opt in AUTO_EVOLVE_SCOPE_OPTIONS"
+                        :key="opt.value"
+                        type="button"
+                        class="ae-scope-card"
+                        :class="{ active: scope === opt.value }"
+                        :aria-pressed="scope === opt.value"
+                        @click="scope = opt.value"
+                      >
+                        <span class="ae-scope-title">{{ opt.label }}</span>
+                        <span class="ae-scope-hint">{{ opt.hint }}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="ae-field">
+                    <div class="ae-field-head">
+                      <label class="ae-label" for="ae-focus-input">可选焦点（选填）</label>
+                      <span class="ae-field-hint">留空则由 Orca 自主挑选高优短板</span>
+                    </div>
+                    <input
+                      id="ae-focus-input"
+                      v-model="focusPrompt"
+                      type="text"
+                      maxlength="500"
+                      class="ae-text-input"
+                      placeholder="留空由 Orca 自主挑选未完 Batch 2、达芬奇留档 P1/P2、测试债与体验短板"
+                    />
+                  </div>
+
+                  <label class="ae-toggle-row">
+                    <input v-model="autoDecide" type="checkbox" class="ae-checkbox" />
+                    <span class="ae-toggle-copy">
+                      <strong>按首推方案自动拍板（跳过人工等待）</strong>
+                      <small>遇到常规设计与实现抉择时直接采用首推方案推进，保留高风险人工门禁</small>
+                    </span>
+                  </label>
+                </div>
+              </template>
+
+              <!-- 底部固定 4 条不可关闭安全护栏徽章 -->
+              <section class="ae-guardrails" aria-label="不可关闭安全护栏" data-testid="ae-guardrails">
+                <span class="ae-guardrails-title">
+                  <i class="ri-shield-check-line" aria-hidden="true"></i>
+                  <span>内置不可关闭安全护栏</span>
+                </span>
+                <div class="ae-guardrail-badges">
+                  <span v-for="rule in AUTO_EVOLVE_GUARDRAILS" :key="rule" class="ae-guardrail-badge">
+                    <i class="ri-lock-2-line" aria-hidden="true"></i>
+                    <span>{{ rule }}</span>
+                  </span>
+                </div>
+              </section>
+            </template>
           </div>
-
-          <label class="ae-toggle-row">
-            <input v-model="autoDecide" type="checkbox" class="ae-checkbox" />
-            <span class="ae-toggle-copy">
-              <strong>按首推方案自动拍板（跳过人工等待）</strong>
-              <small>遇到常规设计与实现抉择时直接采用首推方案推进，保留高风险人工门禁</small>
-            </span>
-          </label>
         </div>
-      </template>
-
-      <!-- 底部固定 4 条不可关闭安全护栏徽章 -->
-      <section class="ae-guardrails" aria-label="不可关闭安全护栏" data-testid="ae-guardrails">
-        <span class="ae-guardrails-title">
-          <i class="ri-shield-check-line" aria-hidden="true"></i>
-          <span>内置不可关闭安全护栏</span>
-        </span>
-        <div class="ae-guardrail-badges">
-          <span v-for="rule in AUTO_EVOLVE_GUARDRAILS" :key="rule" class="ae-guardrail-badge">
-            <i class="ri-lock-2-line" aria-hidden="true"></i>
-            <span>{{ rule }}</span>
-          </span>
-        </div>
-      </section>
-
-      <!-- 最近战报记录（如有） -->
-      <section v-if="!activeRun && autoEvolve.recentRuns.value.length" class="ae-recent-wrap">
-        <button
-          type="button"
-          class="ae-recent-toggle"
-          :aria-expanded="recentExpanded"
-          @click="recentExpanded = !recentExpanded"
-        >
-          <span>最近自进化记录（{{ autoEvolve.recentRuns.value.length }}）</span>
-          <i :class="recentExpanded ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true"></i>
-        </button>
-        <div v-if="recentExpanded" class="ae-recent-list">
-          <article v-for="run in autoEvolve.recentRuns.value.slice(0, 5)" :key="run.id" class="ae-recent-row">
-            <div class="ae-recent-top">
-              <strong class="ae-recent-scope">{{ formatAutoEvolveScope(run.scope) }}</strong>
-              <span class="ae-recent-meta wao-tabular">
-                {{ run.currentRound }}/{{ run.maxRounds }} 轮 · {{ run.deliveredPrs.length }} PR ·
-                {{ formatDateTimeShort(run.startedAt) }}
-              </span>
-            </div>
-            <p v-if="run.stopReason" class="ae-recent-reason">{{ formatAutoEvolveStopReason(run.stopReason) }}</p>
-          </article>
-        </div>
-      </section>
+      </div>
     </div>
 
     <template #footer>
       <div class="ae-footer">
-        <template v-if="activeRun">
+        <template v-if="activeTab === 'archive'">
+          <WaoButton variant="secondary" @click="activeTab = 'control'">返回当前控制</WaoButton>
+          <WaoButton variant="primary" @click="autoEvolve.closeModal()">关闭</WaoButton>
+        </template>
+        <template v-else-if="activeRun">
           <WaoButton variant="secondary" @click="autoEvolve.closeModal()">先收起面板</WaoButton>
           <WaoButton
             variant="danger"
@@ -488,20 +737,186 @@ async function handleStop() {
 </template>
 
 <style scoped>
-.ae-body {
+.ae-shell {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 26px;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
 }
 
-.ae-status-strip {
+.ae-toolbar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--wao-space-1);
-  padding: 8px 12px;
+  gap: 10px;
+  padding: 12px 26px;
+  background: var(--wao-bg-card);
+  border-bottom: 1px solid var(--wao-divider);
+  z-index: 3;
+}
+
+.ae-segment {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-divider);
+  gap: 2px;
+}
+
+.ae-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 14px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.ae-seg-btn:hover:not(.is-active) {
+  color: var(--wao-text);
+  background: var(--wao-bg-hover);
+}
+
+.ae-seg-btn.is-active {
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-weight: 600;
+}
+
+.ae-seg-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1;
+}
+
+.ae-seg-btn.is-active .ae-seg-count {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+
+.ae-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ae-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-section);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ae-icon-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-primary-text);
+  border-color: var(--wao-primary-line);
+}
+
+.ae-icon-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.ae-icon-btn .is-spinning {
+  animation: aeSpin 0.9s linear infinite;
+}
+
+@keyframes aeSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ae-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ae-scroll-wrap::before,
+.ae-scroll-wrap::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 18px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.ae-scroll-wrap::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--wao-bg-card) 0%, transparent 100%);
+}
+
+.ae-scroll-wrap::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--wao-bg-card) 0%, transparent 100%);
+}
+
+.ae-scroll-wrap.has-top-fade::before,
+.ae-scroll-wrap.has-bottom-fade::after {
+  opacity: 1;
+}
+
+.ae-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 26px 16px;
+}
+
+.ae-body-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ae-status-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
   border: 1px solid var(--wao-divider);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
@@ -509,16 +924,16 @@ async function handleStop() {
 
 .ae-quota-chips {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   flex-wrap: wrap;
-  gap: var(--wao-space-1);
+  gap: 8px;
 }
 
 .ae-quota-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
+  padding: 4px 10px;
   border: 1px solid var(--wao-divider);
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-card);
@@ -530,9 +945,53 @@ async function handleStop() {
   color: var(--wao-text-3);
 }
 
-.ae-quota-chip.is-low {
+.ae-quota-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 180px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+}
+
+.ae-quota-card.is-low {
   border-color: var(--wao-warning-line);
   background: var(--wao-warning-bg);
+}
+
+.ae-quota-card-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ae-quota-label {
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+}
+
+.ae-quota-val {
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+}
+
+.ae-quota-card.is-low .ae-quota-label,
+.ae-quota-card.is-low .ae-quota-val {
+  color: var(--wao-warning-strong);
+}
+
+.ae-quota-countdown {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.35;
+}
+
+.ae-quota-card.is-low .ae-quota-countdown {
   color: var(--wao-warning-strong);
 }
 
@@ -540,10 +999,11 @@ async function handleStop() {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
+  padding: 4px 10px;
   border-radius: var(--wao-radius-pill);
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
 }
 
 .ae-node-pill.is-online {
@@ -592,6 +1052,47 @@ async function handleStop() {
   gap: 12px;
 }
 
+.ae-reuse-row {
+  display: flex;
+  align-items: center;
+}
+
+.ae-reuse-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid var(--wao-primary-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-tint);
+  color: var(--wao-primary-text);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ae-reuse-pill:hover {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft);
+}
+
+.ae-reuse-pill:focus-visible,
+.ae-recommend-pill:focus-visible,
+.ae-seg-btn:focus-visible,
+.ae-icon-btn:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
+.ae-reuse-preview {
+  color: var(--wao-text-2);
+  font-weight: 400;
+}
+
 .ae-two-col {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -606,7 +1107,7 @@ async function handleStop() {
 
 .ae-field-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 4px var(--wao-space-1);
@@ -621,6 +1122,41 @@ async function handleStop() {
 .ae-field-hint {
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
+}
+
+.ae-recommend-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--wao-primary-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ae-recommend-pill:hover {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft-2);
+}
+
+.ae-recommend-pill.is-adopted {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+}
+
+.ae-recommend-reason {
+  margin: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
 }
 
 .ae-chip-group {
@@ -675,6 +1211,7 @@ async function handleStop() {
   background: var(--wao-bg-card);
   color: var(--wao-text);
   font-size: var(--wao-font-body);
+  box-sizing: border-box;
 }
 
 .ae-number-input {
@@ -1074,63 +1611,6 @@ async function handleStop() {
   word-break: break-word;
 }
 
-.ae-recent-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: var(--wao-space-1);
-}
-
-.ae-recent-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 6px 10px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-  cursor: pointer;
-}
-
-.ae-recent-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.ae-recent-row {
-  padding: 8px 10px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
-}
-
-.ae-recent-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--wao-space-1);
-}
-
-.ae-recent-scope {
-  color: var(--wao-text);
-  font-size: var(--wao-font-help);
-  font-weight: var(--wao-weight-heading);
-}
-
-.ae-recent-meta {
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-
-.ae-recent-reason {
-  margin: 4px 0 0;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-
 .ae-footer {
   display: flex;
   align-items: center;
@@ -1139,32 +1619,26 @@ async function handleStop() {
   width: 100%;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 650px) {
+  .ae-toolbar {
+    padding: 10px var(--wao-space-2);
+  }
   .ae-body {
     padding: 12px var(--wao-space-2);
   }
-  .ae-guardrails {
-    padding: 10px 12px;
-  }
-  .ae-guardrail-badges {
-    gap: 6px 8px;
-  }
-  .ae-recent-top,
-  .ae-footer {
-    flex-wrap: wrap;
-  }
-}
-
-@media (max-width: 640px) {
   .ae-two-col,
   .ae-scope-grid,
   .ae-kpi-grid {
     grid-template-columns: 1fr;
   }
+  .ae-footer {
+    flex-wrap: wrap;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ae-pulse-dot {
+  .ae-pulse-dot,
+  .ae-icon-btn .is-spinning {
     animation: none;
   }
 }

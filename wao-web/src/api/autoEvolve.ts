@@ -7,6 +7,11 @@ export interface AutoEvolveQuotaHint {
   agyWeeklyRemainPct: number | null
   agyFiveHourRemainPct: number | null
   codexRemainPct: number | null
+  agyWeeklyResetAt?: number | null
+  agyFiveHourResetAt?: number | null
+  codexResetAt?: number | null
+  recommendedMinQuotaPct?: number | null
+  recommendReason?: string | null
 }
 
 export interface AutoEvolveDeliveredPr {
@@ -65,6 +70,13 @@ export interface StartAutoEvolvePayload {
 export async function fetchAutoEvolveCurrent(): Promise<AutoEvolveCurrentResponse> {
   const { data } = await http.get<ApiResponse<AutoEvolveCurrentResponse>>('/api/auto-evolve/current')
   return data.data
+}
+
+export async function fetchAutoEvolveRuns(limit = 20): Promise<AutoEvolveRun[]> {
+  const { data } = await http.get<ApiResponse<AutoEvolveRun[]>>('/api/auto-evolve/runs', {
+    params: { limit },
+  })
+  return Array.isArray(data.data) ? data.data : []
 }
 
 export async function startAutoEvolveRun(payload: StartAutoEvolvePayload): Promise<AutoEvolveRun> {

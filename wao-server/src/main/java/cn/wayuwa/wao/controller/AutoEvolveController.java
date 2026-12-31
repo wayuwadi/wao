@@ -13,6 +13,7 @@ import cn.wayuwa.wao.service.OrcaRelayTokenService;
 import cn.wayuwa.wao.service.OrcaRelayTokenService.AuthenticatedRelay;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.util.StringUtils;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -70,6 +72,13 @@ public class AutoEvolveController {
     @GetMapping("/current")
     public ApiResponse<AutoEvolveCurrentResponse> current(HttpServletRequest request) {
         return ApiResponse.ok(service.getCurrent(sessionActor(request)));
+    }
+
+    @GetMapping("/runs")
+    public ApiResponse<List<AutoEvolveRunDto>> listRuns(
+            HttpServletRequest request,
+            @RequestParam(name = "limit", required = false) Integer limit) {
+        return ApiResponse.ok(service.listRuns(sessionActor(request), limit));
     }
 
     @PostMapping("/runs")

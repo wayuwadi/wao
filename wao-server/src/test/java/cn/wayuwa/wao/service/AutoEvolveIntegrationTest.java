@@ -18,6 +18,9 @@ import cn.wayuwa.wao.dto.AgyQuotaGroupDto;
 import cn.wayuwa.wao.dto.AutoEvolveDtos.AutoEvolveHeartbeatRequest;
 import cn.wayuwa.wao.dto.AutoEvolveDtos.DeliveredPrDto;
 import cn.wayuwa.wao.dto.AutoEvolveDtos.StartAutoEvolveRequest;
+import cn.wayuwa.wao.dto.CodexQuotaAccountDto;
+import cn.wayuwa.wao.dto.CodexQuotaLimitDto;
+import cn.wayuwa.wao.dto.CodexQuotaWindowDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimedDispatchDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatRequest;
@@ -26,6 +29,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
@@ -165,12 +169,16 @@ class AutoEvolveIntegrationTest {
     }
 
     private void setAgyRemaining(int weeklyPct, int fiveHourPct) {
+        setAgyRemaining(weeklyPct, fiveHourPct, null, null);
+    }
+
+    private void setAgyRemaining(int weeklyPct, int fiveHourPct, Long weeklyResetAt, Long fiveHourResetAt) {
         AgyQuotaAccountDto account = new AgyQuotaAccountDto(
                 "agy-main",
                 "AGY Main",
                 List.of(new AgyQuotaGroupDto("Gemini Models", List.of(
-                        new AgyQuotaBucketDto("gemini-weekly", "Weekly", "weekly", weeklyPct, null),
-                        new AgyQuotaBucketDto("gemini-5h", "5h", "5h", fiveHourPct, null)))),
+                        new AgyQuotaBucketDto("gemini-weekly", "Weekly", "weekly", weeklyPct, weeklyResetAt),
+                        new AgyQuotaBucketDto("gemini-5h", "5h", "5h", fiveHourPct, fiveHourResetAt)))),
                 List.of("local"),
                 "2026-12-30T12:00:00Z",
                 true);
@@ -352,5 +360,131 @@ class AutoEvolveIntegrationTest {
                 .andExpect(jsonPath("$.data.shouldContinue").value(false))
                 .andExpect(jsonPath("$.data.stopReason").value("QUOTA_FLOOR_REACHED"))
                 .andExpect(jsonPath("$.data.run.status").value("STOPPED"));
+    }
+
+    @Test
+    void quotaHintExposesResetCountdownAndSmartRecommendationRules() throws Exception {
+        long nowSec = Instant.now().getEpochSecond();
+        long weeklyResetSoon = nowSec + 13 * 3600L + 55 * 60L;
+        long fiveHourReset = nowSec + 3 * 3600L;
+        long codexReset = nowSec + 48 * 3600L;
+
+        // 1. 距周刷新 <= 24h 且周余量 >= 40% -> 推荐 10%
+        setAgyRemaining(62, 85, weeklyResetSoon, fiveHourReset);
+        when(mockCodex.listAccounts()).thenReturn(List.of(
+                new CodexQuotaAccountDto(
+                        "codex-1",
+                        "user@example.test",
+                        "pro",
+                        null,
+                        List.of(new CodexQuotaLimitDto(
+                                "codex",
+                                "通用",
+                                List.of(new CodexQuotaWindowDto(28, 10_080L, codexReset)))),
+                        List.of("mac"),
+                        "2026-12-31T08:00:00Z",
+                        true)));
+
+        mvc.perform(get("/api/auto-evolve/current"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quotaHint.agyWeeklyRemainPct").value(62))
+                .andExpect(jsonPath("$.data.quotaHint.agyFiveHourRemainPct").value(85))
+                .andExpect(jsonPath("$.data.quotaHint.codexRemainPct").value(72))
+                .andExpect(jsonPath("$.data.quotaHint.agyWeeklyResetAt").value(weeklyResetSoon))
+                .andExpect(jsonPath("$.data.quotaHint.agyFiveHourResetAt").value(fiveHourReset))
+                .andExpect(jsonPath("$.data.quotaHint.codexResetAt").value(codexReset))
+                .andExpect(jsonPath("$.data.quotaHint.recommendedMinQuotaPct").value(10))
+                .andExpect(jsonPath("$.data.quotaHint.recommendReason").value("临近刷新且余量充裕，可放宽至 10% 充分释放额度"));
+
+        // 2. 周余量 <= 25% -> 推荐 20%
+        setAgyRemaining(22, 60, weeklyResetSoon, fiveHourReset);
+        mvc.perform(get("/api/auto-evolve/current"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quotaHint.recommendedMinQuotaPct").value(20))
+                .andExpect(jsonPath("$.data.quotaHint.recommendReason").value("当前周余量偏紧，建议保留 20% 白天保底"));
+
+        // 3. 其余默认 -> 推荐 15%（距刷新 > 24h 且余量正常）
+        setAgyRemaining(55, 80, nowSec + 72 * 3600L, fiveHourReset);
+        mvc.perform(get("/api/auto-evolve/current"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quotaHint.recommendedMinQuotaPct").value(15));
+
+        // 4. 无任何额度快照时优雅返回 null，不报错
+        when(mockAgy.listAccounts()).thenReturn(List.of());
+        when(mockCodex.listAccounts()).thenReturn(List.of());
+        mvc.perform(get("/api/auto-evolve/current"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quotaHint.agyWeeklyRemainPct").doesNotExist())
+                .andExpect(jsonPath("$.data.quotaHint.recommendedMinQuotaPct").doesNotExist())
+                .andExpect(jsonPath("$.data.quotaHint.recommendReason").doesNotExist());
+    }
+
+    @Test
+    void listRunsEnforcesOwnerIsolationAndMaxLimit20() throws Exception {
+        LocalDateTime base = LocalDateTime.now().minusDays(2);
+        // 为 m1 写入 23 条历史记录，为 m2 写入 2 条历史记录
+        for (int i = 1; i <= 23; i++) {
+            LocalDateTime start = base.plusHours(i);
+            LocalDateTime end = start.plusMinutes(45);
+            jdbc.update("""
+                    INSERT INTO auto_evolve_session (
+                        id, owner_member_id, status, scope, focus_prompt, auto_decide,
+                        stop_at, max_rounds, current_round, min_quota_pct, dispatch_id,
+                        stop_reason, delivered_prs_json, events_json, summary_markdown,
+                        started_at, ended_at, updated_at
+                    ) VALUES (?, 'm1', 'COMPLETED', 'all', ?, TRUE, ?, 5, 3, 15, NULL,
+                        'MAX_ROUNDS_REACHED', ?, ?, ?, ?, ?, ?)
+                    """,
+                    "m1-run-" + i,
+                    "焦点 " + i,
+                    Timestamp.valueOf(end),
+                    "[{\"number\":" + (400 + i) + ",\"title\":\"feat: pr " + i + "\",\"url\":\"https://github.com/wayuwadi/wao/pull/" + (400 + i) + "\",\"sha\":\"abc1234\"}]",
+                    "[{\"at\":\"2026-12-30T22:00:00\",\"stage\":\"COMPLETED\",\"summary\":\"完成\"}]",
+                    "### 战报 " + i,
+                    Timestamp.valueOf(start),
+                    Timestamp.valueOf(end),
+                    Timestamp.valueOf(end));
+        }
+        for (int i = 1; i <= 2; i++) {
+            LocalDateTime start = base.plusHours(30 + i);
+            LocalDateTime end = start.plusMinutes(30);
+            jdbc.update("""
+                    INSERT INTO auto_evolve_session (
+                        id, owner_member_id, status, scope, focus_prompt, auto_decide,
+                        stop_at, max_rounds, current_round, min_quota_pct, dispatch_id,
+                        stop_reason, delivered_prs_json, events_json, summary_markdown,
+                        started_at, ended_at, updated_at
+                    ) VALUES (?, 'm2', 'STOPPED', 'pc', NULL, TRUE, ?, 3, 1, 20, NULL,
+                        'MANUAL_STOP', '[]', '[]', '### m2 战报', ?, ?, ?)
+                    """,
+                    "m2-run-" + i,
+                    Timestamp.valueOf(end),
+                    Timestamp.valueOf(start),
+                    Timestamp.valueOf(end),
+                    Timestamp.valueOf(end));
+        }
+
+        // m1 请求 limit=50，服务端强制限流为 20 条，且全部属于 m1 并包含完整字段
+        String m1Resp = mvc.perform(get("/api/auto-evolve/runs").param("limit", "50"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(20))
+                .andExpect(jsonPath("$.data[0].id").value("m1-run-23"))
+                .andExpect(jsonPath("$.data[0].stopReason").value("MAX_ROUNDS_REACHED"))
+                .andExpect(jsonPath("$.data[0].deliveredPrs[0].number").value(423))
+                .andExpect(jsonPath("$.data[0].events[0].stage").value("COMPLETED"))
+                .andExpect(jsonPath("$.data[0].summaryMarkdown").value("### 战报 23"))
+                .andExpect(jsonPath("$.data[0].startedAt").isNotEmpty())
+                .andExpect(jsonPath("$.data[0].endedAt").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(m1Resp).doesNotContain("m2-run-");
+
+        // m2 只能看到自己的 2 条，看不到 m1 的记录
+        actor.set("m2");
+        String m2Resp = mvc.perform(get("/api/auto-evolve/runs").param("limit", "20"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].ownerMemberId").value("m2"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(m2Resp).doesNotContain("m1-run-");
     }
 }

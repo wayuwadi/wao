@@ -1,12 +1,14 @@
 import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import {
   fetchAutoEvolveCurrent,
+  fetchAutoEvolveRuns,
   startAutoEvolveRun,
   stopAutoEvolveRun,
   type AutoEvolveCurrentResponse,
   type AutoEvolveQuotaHint,
   type AutoEvolveRun,
   type AutoEvolveScope,
+  type AutoEvolveStatus,
   type StartAutoEvolvePayload,
 } from '@/api/autoEvolve'
 import { connectConversationEvents } from '@/api/conversationEvents'
@@ -99,13 +101,237 @@ export function formatRemainingShort(stopAt: string | null | undefined, nowMs: n
   return `${diffMin}m`
 }
 
+export function formatQuotaResetCountdown(resetAtSec: number | null | undefined, nowMs: number): string {
+  if (resetAtSec === null || resetAtSec === undefined || !Number.isFinite(resetAtSec) || resetAtSec <= 0) {
+    return ''
+  }
+  const targetMs = resetAtSec * 1000
+  const diffMs = targetMs - nowMs
+  if (diffMs <= 0) return '即将刷新'
+
+  const nowDate = new Date(nowMs)
+  const targetDate = new Date(targetMs)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const hhmm = `${pad(targetDate.getHours())}:${pad(targetDate.getMinutes())}`
+
+  const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime()
+  const startOfTarget = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate()).getTime()
+  const dayDiff = Math.round((startOfTarget - startOfToday) / 86_400_000)
+
+  let whenLabel: string
+  if (dayDiff === 0) {
+    whenLabel = targetDate.getHours() >= 18 ? `今晚 ${hhmm}` : `今日 ${hhmm}`
+  } else if (dayDiff === 1) {
+    whenLabel = targetDate.getHours() < 12 ? `明早 ${hhmm}` : `明日 ${hhmm}`
+  } else {
+    whenLabel = `${pad(targetDate.getMonth() + 1)}-${pad(targetDate.getDate())} ${hhmm}`
+  }
+
+  const totalMin = Math.max(1, Math.ceil(diffMs / 60_000))
+  let remainLabel: string
+  if (totalMin >= 24 * 60) {
+    const days = Math.floor(totalMin / (24 * 60))
+    const hours = Math.floor((totalMin % (24 * 60)) / 60)
+    remainLabel = hours > 0 ? `${days}d ${hours}h` : `${days}d`
+  } else if (totalMin >= 60) {
+    const hours = Math.floor(totalMin / 60)
+    const mins = totalMin % 60
+    remainLabel = mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+  } else {
+    remainLabel = `${totalMin}m`
+  }
+
+  return `${whenLabel} 刷新 · 剩 ${remainLabel}`
+}
+
+export function formatRunDuration(
+  startedAt: string | null | undefined,
+  endedAt: string | null | undefined,
+  fallbackNowMs?: number,
+): string {
+  const start = parseAutoEvolveTime(startedAt)
+  const end = endedAt ? parseAutoEvolveTime(endedAt) : (fallbackNowMs ?? Number.NaN)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '--'
+  const totalMin = Math.round((end - start) / 60_000)
+  if (totalMin < 1) return '< 1m'
+  if (totalMin >= 60) {
+    const h = Math.floor(totalMin / 60)
+    const m = totalMin % 60
+    return m > 0 ? `${h}h ${m}m` : `${h}h`
+  }
+  return `${totalMin}m`
+}
+
+export function formatAutoEvolveStatusLabel(status: AutoEvolveStatus | string): string {
+  switch (status) {
+    case 'RUNNING':
+      return '运行中'
+    case 'STOPPING':
+      return '收口中'
+    case 'COMPLETED':
+      return '已完成'
+    case 'STOPPED':
+      return '已停止'
+    case 'FAILED':
+      return '异常中止'
+    default:
+      return status || '未知'
+  }
+}
+
+export function formatRunArchiveMarkdown(run: AutoEvolveRun): string {
+  const lines: string[] = []
+  const startDate = parseAutoEvolveTime(run.startedAt)
+  const dateLabel = Number.isFinite(startDate)
+    ? new Date(startDate).toLocaleString('zh-CN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      })
+    : run.startedAt
+  lines.push(`# WAO 自进化战报 · ${dateLabel}`)
+  lines.push('')
+  lines.push(`- **状态**：${formatAutoEvolveStatusLabel(run.status)}${run.stopReason ? `（${formatAutoEvolveStopReason(run.stopReason)}）` : ''}`)
+  lines.push(`- **范围**：${formatAutoEvolveScope(run.scope)}`)
+  lines.push(`- **耗时**：${formatRunDuration(run.startedAt, run.endedAt)} · **轮次**：${run.currentRound}/${run.maxRounds} 轮 · **保护底线**：≤${run.minQuotaPct}%`)
+  if (run.focusPrompt) {
+    lines.push(`- **焦点**：${run.focusPrompt}`)
+  }
+  lines.push('')
+  lines.push(`## 交付 PR（${run.deliveredPrs.length}）`)
+  if (run.deliveredPrs.length) {
+    for (const pr of run.deliveredPrs) {
+      const shaText = pr.sha ? ` (\`${pr.sha.slice(0, 7)}\`)` : ''
+      const linkText = pr.url ? `[#${pr.number} ${pr.title}](${pr.url})` : `#${pr.number} ${pr.title}`
+      lines.push(`- ${linkText}${shaText}`)
+    }
+  } else {
+    lines.push('- 本次未合入新 PR')
+  }
+  if (run.events.length) {
+    lines.push('')
+    lines.push('## 轮次时间线')
+    for (const ev of run.events) {
+      const t = parseAutoEvolveTime(ev.at)
+      const clock = Number.isFinite(t)
+        ? new Date(t).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+        : ev.at
+      lines.push(`- ${clock} [${formatAutoEvolveEventStage(ev.stage)}] ${ev.summary}`)
+    }
+  }
+  if (run.summaryMarkdown?.trim()) {
+    lines.push('')
+    lines.push('## 收口摘要')
+    lines.push(run.summaryMarkdown.trim())
+  }
+  return lines.join('\n')
+}
+
+export function formatRunShareSummary(run: AutoEvolveRun): string {
+  const parts: string[] = []
+  parts.push(`【WAO 自进化战报】${formatAutoEvolveStatusLabel(run.status)} · ${formatAutoEvolveScope(run.scope)}`)
+  parts.push(
+    `耗时 ${formatRunDuration(run.startedAt, run.endedAt)} · ${run.currentRound}/${run.maxRounds} 轮 · 交付 ${run.deliveredPrs.length} PR${run.stopReason ? ` · ${formatAutoEvolveStopReason(run.stopReason)}` : ''}`,
+  )
+  if (run.deliveredPrs.length) {
+    for (const pr of run.deliveredPrs.slice(0, 6)) {
+      parts.push(`- #${pr.number} ${pr.title}${pr.url ? ` ${pr.url}` : ''}`)
+    }
+  }
+  if (run.focusPrompt) {
+    parts.push(`焦点：${run.focusPrompt}`)
+  }
+  return parts.join('\n')
+}
+
+export interface AutoEvolveLastConfig {
+  scope: AutoEvolveScope
+  durationMinutes: number
+  maxRounds: number
+  minQuotaPct: number
+  focusPrompt: string
+  autoDecide: boolean
+  source: 'recent' | 'local'
+}
+
+const LAST_CONFIG_STORAGE_KEY = 'wao_auto_evolve_last_config_v1'
+const VALID_SCOPES = new Set<AutoEvolveScope>(['all', 'pc', 'ios', 'polish'])
+
+function normalizeDurationMinutes(raw: number): number {
+  if (!Number.isFinite(raw)) return 120
+  const clamped = Math.max(15, Math.min(720, Math.round(raw)))
+  for (const preset of [60, 120, 240]) {
+    if (Math.abs(clamped - preset) <= 3) return preset
+  }
+  return clamped
+}
+
+function readStoredLastConfig(): Omit<AutoEvolveLastConfig, 'source'> | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null
+  try {
+    const raw = window.localStorage.getItem(LAST_CONFIG_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<Omit<AutoEvolveLastConfig, 'source'>>
+    if (!parsed || typeof parsed !== 'object') return null
+    const scope: AutoEvolveScope = VALID_SCOPES.has(parsed.scope as AutoEvolveScope)
+      ? (parsed.scope as AutoEvolveScope)
+      : 'all'
+    const durationMinutes = normalizeDurationMinutes(Number(parsed.durationMinutes ?? 120))
+    const maxRounds = Math.max(1, Math.min(10, Math.round(Number(parsed.maxRounds ?? 5)) || 5))
+    const minQuotaPct = Math.max(0, Math.min(80, Math.round(Number(parsed.minQuotaPct ?? 15))))
+    const focusPrompt = typeof parsed.focusPrompt === 'string' ? parsed.focusPrompt.slice(0, 500) : ''
+    const autoDecide = parsed.autoDecide !== false
+    return { scope, durationMinutes, maxRounds, minQuotaPct, focusPrompt, autoDecide }
+  } catch {
+    return null
+  }
+}
+
+function writeStoredLastConfig(config: Omit<AutoEvolveLastConfig, 'source'>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    window.localStorage.setItem(LAST_CONFIG_STORAGE_KEY, JSON.stringify(config))
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
+
+function configFromRun(run: AutoEvolveRun): AutoEvolveLastConfig {
+  const startMs = parseAutoEvolveTime(run.startedAt)
+  const stopMs = parseAutoEvolveTime(run.stopAt)
+  const rawMinutes = Number.isFinite(startMs) && Number.isFinite(stopMs) && stopMs > startMs
+    ? (stopMs - startMs) / 60_000
+    : 120
+  return {
+    scope: VALID_SCOPES.has(run.scope) ? run.scope : 'all',
+    durationMinutes: normalizeDurationMinutes(rawMinutes),
+    maxRounds: Math.max(1, Math.min(10, run.maxRounds || 5)),
+    minQuotaPct: Math.max(0, Math.min(80, run.minQuotaPct ?? 15)),
+    focusPrompt: (run.focusPrompt ?? '').trim(),
+    autoDecide: Boolean(run.autoDecide),
+    source: 'recent',
+  }
+}
+
 const modalOpen = ref(false)
 const activeRun = ref<AutoEvolveRun | null>(null)
 const recentRuns = ref<AutoEvolveRun[]>([])
+const archiveRuns = ref<AutoEvolveRun[]>([])
+const archiveLoading = ref(false)
+const archiveLoaded = ref(false)
+const storedLastConfig = ref<Omit<AutoEvolveLastConfig, 'source'> | null>(readStoredLastConfig())
 const quotaHint = ref<AutoEvolveQuotaHint>({
   agyWeeklyRemainPct: null,
   agyFiveHourRemainPct: null,
   codexRemainPct: null,
+  agyWeeklyResetAt: null,
+  agyFiveHourResetAt: null,
+  codexResetAt: null,
+  recommendedMinQuotaPct: null,
+  recommendReason: null,
 })
 const orcaOnline = ref(false)
 const loading = ref(false)
@@ -174,10 +400,20 @@ async function refresh(silent = false): Promise<AutoEvolveCurrentResponse | null
     .then((res) => {
       activeRun.value = res.active ?? null
       recentRuns.value = Array.isArray(res.recent) ? res.recent : []
+      if (!archiveLoaded.value) {
+        archiveRuns.value = res.active
+          ? [res.active, ...recentRuns.value.filter((item) => item.id !== res.active?.id)]
+          : [...recentRuns.value]
+      }
       quotaHint.value = res.quotaHint ?? {
         agyWeeklyRemainPct: null,
         agyFiveHourRemainPct: null,
         codexRemainPct: null,
+        agyWeeklyResetAt: null,
+        agyFiveHourResetAt: null,
+        codexResetAt: null,
+        recommendedMinQuotaPct: null,
+        recommendReason: null,
       }
       orcaOnline.value = Boolean(res.orcaOnline)
       if (res.active?.notice) {
@@ -201,6 +437,24 @@ async function refresh(silent = false): Promise<AutoEvolveCurrentResponse | null
   return task
 }
 
+async function loadArchive(limit = 20): Promise<AutoEvolveRun[]> {
+  archiveLoading.value = true
+  try {
+    const runs = await fetchAutoEvolveRuns(limit)
+    archiveRuns.value = runs
+    archiveLoaded.value = true
+    return runs
+  } catch {
+    const fallback = activeRun.value
+      ? [activeRun.value, ...recentRuns.value.filter((item) => item.id !== activeRun.value?.id)]
+      : [...recentRuns.value]
+    archiveRuns.value = fallback
+    return fallback
+  } finally {
+    archiveLoading.value = false
+  }
+}
+
 async function start(payload: StartAutoEvolvePayload): Promise<AutoEvolveRun | null> {
   if (submitting.value) return null
   submitting.value = true
@@ -213,6 +467,19 @@ async function start(payload: StartAutoEvolvePayload): Promise<AutoEvolveRun | n
     notice.value = run.notice ?? ''
     loaded.value = true
     nowMs.value = Date.now()
+    const savedCfg: Omit<AutoEvolveLastConfig, 'source'> = {
+      scope: payload.scope,
+      durationMinutes: normalizeDurationMinutes(
+        payload.durationMinutes ??
+          (payload.stopAt ? (parseAutoEvolveTime(payload.stopAt) - Date.now()) / 60_000 : 120),
+      ),
+      maxRounds: payload.maxRounds,
+      minQuotaPct: payload.minQuotaPct,
+      focusPrompt: (payload.focusPrompt ?? '').trim(),
+      autoDecide: payload.autoDecide,
+    }
+    storedLastConfig.value = savedCfg
+    writeStoredLastConfig(savedCfg)
     return run
   } catch (err) {
     error.value = extractErrorMessage(err, '启动自进化失败，请稍后重试')
@@ -233,7 +500,8 @@ async function stop(): Promise<AutoEvolveRun | null> {
       activeRun.value = updated
     } else {
       activeRun.value = null
-      recentRuns.value = [updated, ...recentRuns.value.filter((item) => item.id !== updated.id)].slice(0, 10)
+      recentRuns.value = [updated, ...recentRuns.value.filter((item) => item.id !== updated.id)].slice(0, 20)
+      archiveRuns.value = [updated, ...archiveRuns.value.filter((item) => item.id !== updated.id)].slice(0, 20)
     }
     notice.value = updated.notice ?? ''
     nowMs.value = Date.now()
@@ -261,7 +529,20 @@ function resetAutoEvolveStateForTest() {
   modalOpen.value = false
   activeRun.value = null
   recentRuns.value = []
-  quotaHint.value = { agyWeeklyRemainPct: null, agyFiveHourRemainPct: null, codexRemainPct: null }
+  archiveRuns.value = []
+  archiveLoading.value = false
+  archiveLoaded.value = false
+  storedLastConfig.value = readStoredLastConfig()
+  quotaHint.value = {
+    agyWeeklyRemainPct: null,
+    agyFiveHourRemainPct: null,
+    codexRemainPct: null,
+    agyWeeklyResetAt: null,
+    agyFiveHourResetAt: null,
+    codexResetAt: null,
+    recommendedMinQuotaPct: null,
+    recommendReason: null,
+  }
   orcaOnline.value = false
   loading.value = false
   loaded.value = false
@@ -274,6 +555,15 @@ function resetAutoEvolveStateForTest() {
   teardownRuntime()
   inflightRefresh = null
 }
+
+const lastReusableConfig = computed<AutoEvolveLastConfig | null>(() => {
+  const latest = recentRuns.value[0]
+  if (latest) return configFromRun(latest)
+  if (storedLastConfig.value) {
+    return { ...storedLastConfig.value, source: 'local' }
+  }
+  return null
+})
 
 const isActive = computed(
   () => activeRun.value !== null && (activeRun.value.status === 'RUNNING' || activeRun.value.status === 'STOPPING'),
@@ -306,6 +596,10 @@ export function useAutoEvolve() {
     modalOpen,
     activeRun,
     recentRuns,
+    archiveRuns,
+    archiveLoading,
+    archiveLoaded,
+    lastReusableConfig,
     quotaHint,
     orcaOnline,
     loading,
@@ -323,6 +617,7 @@ export function useAutoEvolve() {
     openModal,
     closeModal,
     refresh,
+    loadArchive,
     start,
     stop,
   }

@@ -384,4 +384,13 @@ describe('首页概览胶囊', () => {
     expect(recap.modalOpen.value).toBe(true)
     expect(recap.period.value).toBe('today')
   })
+
+  it('AGY 与 Codex 额度浮层内展示精确刷新倒计时', async () => {
+    const { wrapper } = setup()
+    await flushPromises()
+    await wrapper.get('[aria-controls="home-agy-details"]').trigger('click')
+    expect(wrapper.get('#home-agy-details').text()).toContain('刷新 · 剩')
+    await wrapper.get('[aria-controls="home-codex-details"]').trigger('click')
+    expect(wrapper.get('#home-codex-details').text()).toContain('刷新 · 剩')
+  })
 })
