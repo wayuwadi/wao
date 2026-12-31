@@ -4,12 +4,14 @@ import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.domain.AiAssistantRunEntity;
 import cn.wayuwa.wao.mapper.AiAssistantRunMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 @Service
 public class DrawingAiJobService {
@@ -86,11 +88,11 @@ public class DrawingAiJobService {
     }
 
     public View getPhoto(String memberId, String runId) {
-        return view(require(runs.selectById(runId), memberId, PHOTO));
+        return view(require(findRunView(runId), memberId, PHOTO));
     }
 
     public View getLayout(String memberId, String runId) {
-        return view(require(runs.selectById(runId), memberId, LAYOUT));
+        return view(require(findRunView(runId), memberId, LAYOUT));
     }
 
     private View start(String memberId, String requestId, String prompt, String purpose, String referenceId) {
@@ -98,14 +100,37 @@ public class DrawingAiJobService {
         String stable = UUID.nameUUIDFromBytes((memberId + ":" + operation + ":" + requestId)
                 .getBytes(StandardCharsets.UTF_8)).toString().replace("-", "");
         String id = "ac" + stable.substring(0, 24);
-        AiAssistantRunEntity existing = runs.selectById(id);
+        AiAssistantRunEntity existing = findRunForReplay(id);
         if (existing != null) return replay(existing, memberId, purpose, referenceId);
         try {
             localAi.enqueueDrawingJob(id, memberId, prompt, purpose, referenceId);
         } catch (DuplicateKeyException duplicate) {
-            return replay(runs.selectById(id), memberId, purpose, referenceId);
+            return replay(findRunForReplay(id), memberId, purpose, referenceId);
         }
-        return view(require(runs.selectById(id), memberId, purpose));
+        return view(require(findRunView(id), memberId, purpose));
+    }
+
+    private AiAssistantRunEntity findRunView(String runId) {
+        if (!StringUtils.hasText(runId)) return null;
+        return runs.selectOne(new LambdaQueryWrapper<AiAssistantRunEntity>()
+                .select(AiAssistantRunEntity::getId,
+                        AiAssistantRunEntity::getMemberId,
+                        AiAssistantRunEntity::getUsagePurpose,
+                        AiAssistantRunEntity::getStatus,
+                        AiAssistantRunEntity::getResponseText)
+                .eq(AiAssistantRunEntity::getId, runId));
+    }
+
+    private AiAssistantRunEntity findRunForReplay(String runId) {
+        if (!StringUtils.hasText(runId)) return null;
+        return runs.selectOne(new LambdaQueryWrapper<AiAssistantRunEntity>()
+                .select(AiAssistantRunEntity::getId,
+                        AiAssistantRunEntity::getMemberId,
+                        AiAssistantRunEntity::getUsagePurpose,
+                        AiAssistantRunEntity::getStatus,
+                        AiAssistantRunEntity::getResponseText,
+                        AiAssistantRunEntity::getReferenceImageIds)
+                .eq(AiAssistantRunEntity::getId, runId));
     }
 
     private View replay(AiAssistantRunEntity run, String memberId, String purpose, String referenceId) {

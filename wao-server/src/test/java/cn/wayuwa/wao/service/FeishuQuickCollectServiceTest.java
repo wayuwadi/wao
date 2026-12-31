@@ -40,12 +40,25 @@ import cn.wayuwa.wao.feishu.FeishuOpenApiClient.FeishuMessageReaction;
 import cn.wayuwa.wao.mapper.AccountIdentityMapper;
 import cn.wayuwa.wao.mapper.AccountMapper;
 import cn.wayuwa.wao.mapper.FeishuQuickCollectEventMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
+import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DuplicateKeyException;
 
 class FeishuQuickCollectServiceTest {
+
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, AccountEntity.class);
+        TableInfoHelper.initTableInfo(assistant, FeishuQuickCollectEventEntity.class);
+    }
 
     private final SettingService settings = mock(SettingService.class);
     private final FeishuOpenApiClient feishu = mock(FeishuOpenApiClient.class);
@@ -92,7 +105,7 @@ class FeishuQuickCollectServiceTest {
         when(identities.findByProviderUnionSubject("feishu", "on_sender")).thenReturn(identity);
         when(feishu.tenantAccessToken("cli_chat", "secret")).thenReturn("token");
         when(feishu.chatMemberUnionId("token", "oc_1", "ou_sender")).thenReturn("on_sender");
-        when(accounts.selectById("a1")).thenReturn(account);
+        when(accounts.selectOne(any())).thenReturn(account);
         when(events.insert(any(FeishuQuickCollectEventEntity.class))).thenReturn(1);
         when(tasks.createFromChat(any(), any(), any(), any(), any()))
                 .thenReturn(new TaskDto("t9", "记一下", "p1", "待办", "P2", "wd",
@@ -343,7 +356,7 @@ class FeishuQuickCollectServiceTest {
             stored.set(invocation.getArgument(0));
             return 1;
         });
-        when(events.selectById("message:om_note_edit")).thenAnswer(invocation -> stored.get());
+        when(events.selectOne(any())).thenAnswer(invocation -> stored.get());
         when(events.claimChangedMessage(any(), any(), any(LocalDateTime.class))).thenReturn(1);
         when(events.finishUnlessRecalled(any(), any(), any(), any(), any(), any(), any(LocalDateTime.class)))
                 .thenAnswer(invocation -> {
@@ -444,7 +457,7 @@ class FeishuQuickCollectServiceTest {
             stored.set(invocation.getArgument(0));
             return 1;
         });
-        when(events.selectById(any())).thenAnswer(invocation -> stored.get());
+        when(events.selectOne(any())).thenAnswer(invocation -> stored.get());
         String body = message("ev2", "text", "{\\\"text\\\":\\\"再想到一个点子\\\"}");
 
         service.handleEvent(body);
@@ -465,7 +478,7 @@ class FeishuQuickCollectServiceTest {
             stored.set(invocation.getArgument(0));
             return 1;
         });
-        when(events.selectById(any())).thenAnswer(invocation -> stored.get());
+        when(events.selectOne(any())).thenAnswer(invocation -> stored.get());
 
         service.handleEvent(message("ev-both", "text",
                 "{\\\"text\\\":\\\"@_user_1 记录任务：同一条消息\\\"}"));
@@ -491,7 +504,7 @@ class FeishuQuickCollectServiceTest {
             stored.set(invocation.getArgument(0));
             return 1;
         });
-        when(events.selectById(any())).thenAnswer(invocation -> stored.get());
+        when(events.selectOne(any())).thenAnswer(invocation -> stored.get());
         when(events.claimChangedMessage(any(), any(), any(LocalDateTime.class))).thenReturn(1);
         when(events.finishUnlessRecalled(any(), any(), any(), any(), any(), any(), any(LocalDateTime.class)))
                 .thenAnswer(invocation -> {
@@ -521,7 +534,7 @@ class FeishuQuickCollectServiceTest {
         FeishuQuickCollectEventEntity recalled = new FeishuQuickCollectEventEntity();
         recalled.setEventKey("message:om_ev-race");
         recalled.setStatus("RECALLING");
-        when(events.selectById("message:om_ev-race")).thenReturn(recalled);
+        when(events.selectOne(any())).thenReturn(recalled);
         when(events.finishUnlessRecalled(any(), any(), any(), any(), any(), any(), any(LocalDateTime.class)))
                 .thenReturn(0);
 
@@ -532,6 +545,11 @@ class FeishuQuickCollectServiceTest {
         verify(events).attachRecalledTarget(eq("message:om_ev-race"), eq("t9"), any(),
                 any(LocalDateTime.class));
         verify(events).completeRecall(eq("message:om_ev-race"), any(LocalDateTime.class));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<FeishuQuickCollectEventEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(events).selectOne(captor.capture());
+        assertThat(captor.getValue().getSqlSelect()).isEqualTo("status");
     }
 
     @Test
@@ -878,6 +896,61 @@ class FeishuQuickCollectServiceTest {
         System.arraycopy(iv, 0, all, 0, iv.length);
         System.arraycopy(body, 0, all, iv.length, body.length);
         return Base64.getEncoder().encodeToString(all);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void memberIdAndEventRefreshQueriesUseMinimalColumnProjections() {
+        enabled();
+        FeishuCaptureTargetGuard guard = mock(FeishuCaptureTargetGuard.class);
+        when(guard.mayUpdate(any())).thenReturn(true);
+        service.setBotCenter(null, null, guard);
+
+        AtomicBoolean claimed = new AtomicBoolean();
+        AtomicReference<FeishuQuickCollectEventEntity> stored = new AtomicReference<>();
+        when(events.insert(any(FeishuQuickCollectEventEntity.class))).thenAnswer(invocation -> {
+            if (!claimed.compareAndSet(false, true)) {
+                throw new DuplicateKeyException("duplicate");
+            }
+            stored.set(invocation.getArgument(0));
+            return 1;
+        });
+        when(events.selectOne(any())).thenAnswer(invocation -> stored.get());
+        when(events.claimChangedMessage(any(), any(), any(LocalDateTime.class))).thenReturn(1);
+        when(events.finishUnlessRecalled(any(), any(), any(), any(), any(), any(), any(LocalDateTime.class)))
+                .thenAnswer(invocation -> {
+                    FeishuQuickCollectEventEntity event = stored.get();
+                    event.setStatus(invocation.getArgument(1));
+                    event.setCaptureKind(invocation.getArgument(2));
+                    event.setTargetId(invocation.getArgument(3));
+                    event.setSourceFingerprint(invocation.getArgument(4));
+                    return 1;
+                });
+        when(tasks.updateFromChat(any(), any(), any(), any())).thenReturn(task("t9", "编辑后"));
+
+        service.collectPolled("oc_1", polled("om_proj", "记录任务：初始内容"));
+        service.collectPolled("oc_1", polled("om_proj", "记录任务：编辑后"));
+
+        verify(accounts, never()).selectById(any());
+        ArgumentCaptor<LambdaQueryWrapper<AccountEntity>> accountCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(accounts, org.mockito.Mockito.atLeastOnce()).selectOne(accountCaptor.capture());
+        assertThat(accountCaptor.getAllValues()).allSatisfy(wrapper -> {
+            assertThat(wrapper.getSqlSelect()).isEqualTo("member_id");
+            assertThat(List.of(wrapper.getSqlSelect().split(",")))
+                    .doesNotContain("status", "created_at", "updated_at");
+        });
+
+        verify(events, never()).selectById(any());
+        ArgumentCaptor<LambdaQueryWrapper<FeishuQuickCollectEventEntity>> eventCaptor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(events, org.mockito.Mockito.times(4)).selectOne(eventCaptor.capture());
+        assertThat(eventCaptor.getAllValues().stream().map(LambdaQueryWrapper::getSqlSelect).toList())
+                .containsExactly(
+                        "event_key,capture_kind,target_id",
+                        "source_fingerprint,target_id,status",
+                        "event_key,capture_kind,target_id,target_version",
+                        "event_key,capture_kind,target_id");
     }
 
 }

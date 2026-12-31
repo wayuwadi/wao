@@ -10,6 +10,7 @@ import cn.wayuwa.wao.dto.FunctionIterationInput;
 import cn.wayuwa.wao.mapper.FunctionIterationMapper;
 import cn.wayuwa.wao.mapper.FunctionProductMapper;
 import cn.wayuwa.wao.mapper.FunctionUsageEventMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,6 +25,7 @@ import org.springframework.util.StringUtils;
 /** 用真实页面打开与可核对提交维护 WAO 功能产品的持续迭代视图。 */
 @Service
 public class FunctionHealthService {
+    static final int CHUNK_SIZE = 500;
     private static final int WINDOW_DAYS = 30;
     private static final Set<String> RETIRED_FEATURES = Set.of(
             "personal-principles", "crawler-capabilities", "account-resources", "infrastructure",
@@ -82,10 +84,7 @@ public class FunctionHealthService {
         for (FunctionUsageSummary row : usage.summarize(memberId, now.minusDays(WINDOW_DAYS))) {
             if (FEATURE_SET.contains(row.getFeatureId())) summaries.put(row.getFeatureId(), row);
         }
-        Map<String, FunctionProductEntity> states = new LinkedHashMap<>();
-        for (FunctionProductEntity product : products.selectBatchIds(FEATURES)) {
-            states.put(product.getFeatureId(), product);
-        }
+        Map<String, FunctionProductEntity> states = loadProductStates(FEATURES);
         long recentTotal = summaries.values().stream().mapToLong(row -> value(row.getRecentOpens())).sum();
         List<Long> activeOpens = FEATURES.stream().map(summaries::get).filter(Objects::nonNull)
                 .map(row -> value(row.getRecentOpens())).filter(count -> count > 0).sorted().toList();
@@ -104,6 +103,28 @@ public class FunctionHealthService {
                     summary == null ? null : summary.getLastOpenedAt(), insight[0], insight[1]);
         }).toList();
         return new FunctionHealthOverviewDto(WINDOW_DAYS, now, recentTotal, items);
+    }
+
+    Map<String, FunctionProductEntity> loadProductStates(List<String> featureIds) {
+        if (featureIds == null || featureIds.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+        List<String> uniqueIds = featureIds.stream().filter(StringUtils::hasText).distinct().toList();
+        if (uniqueIds.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+        Map<String, FunctionProductEntity> states = new LinkedHashMap<>();
+        for (int from = 0; from < uniqueIds.size(); from += CHUNK_SIZE) {
+            List<String> chunk = uniqueIds.subList(from, Math.min(from + CHUNK_SIZE, uniqueIds.size()));
+            for (FunctionProductEntity product : products.selectList(new LambdaQueryWrapper<FunctionProductEntity>()
+                    .select(FunctionProductEntity::getFeatureId,
+                            FunctionProductEntity::getIterationCount,
+                            FunctionProductEntity::getManualAdjustment)
+                    .in(FunctionProductEntity::getFeatureId, chunk))) {
+                states.put(product.getFeatureId(), product);
+            }
+        }
+        return states;
     }
 
     /** 人工只做一分校准；默认分和提交加分仍由系统计算。 */
