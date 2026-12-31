@@ -192,10 +192,11 @@ class TaskExternalOutboundSyncIntegrationTest {
         mockMvc.perform(get(privateConfigPath).session(adminSession))
                 .andExpect(status().isNotFound());
 
-        // 2. 初始 GET 返回未配置空状态
+        // 2. 初始 GET 返回未配置空状态（脱敏元数据，启用 private, no-cache + 强 ETag）
         mockMvc.perform(get(configPath).session(adminSession))
                 .andExpect(status().isOk())
-                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-cache, private"))
+                .andExpect(header().exists(HttpHeaders.ETAG))
                 .andExpect(jsonPath("$.data.configured").value(false))
                 .andExpect(jsonPath("$.data.enabled").value(false))
                 .andExpect(jsonPath("$.data.hasBearerToken").value(false));
