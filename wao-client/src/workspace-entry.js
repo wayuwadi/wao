@@ -22,7 +22,10 @@ import {
   startDesktopScreenshot,
   startBridgeChatScreenshot,
 } from './mac/screenshotBridge'
-import { orcaBridgeCall as invokeOrcaBridge } from './mac/orcaBridge'
+import {
+  getRegiaSnapshot,
+  orcaBridgeCall as invokeOrcaBridge,
+} from './mac/orcaBridge'
 import {
   createBridgeChatDirectMediaController,
   createDirectMediaController,
@@ -134,6 +137,7 @@ if (isBridgeChat || /Mac/.test(navigator.platform)) {
     getItemDetail: itemUid => orcaBridgeCall('orca_needs_you_item_detail', { itemUid }),
     getMonitorPrefs: () => orcaBridgeCall('orca_needs_you_prefs', {}),
     setMonitorPrefs: prefs => orcaBridgeCall('orca_needs_you_prefs', prefs),
+    getRegiaSnapshot: (options = {}) => getRegiaSnapshot(options),
   }
 }
 window.waoOpenExternalLink = url => chatLinkAction('open_external_link', url)

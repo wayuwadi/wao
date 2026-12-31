@@ -32,8 +32,8 @@ const IDLE_THRESHOLD_SECS: i32 = 120;
 const TRIGGER_CACHE_FRESH: Duration = Duration::from_secs(5);
 const TRIGGER_WAIT_BUDGET: Duration = Duration::from_millis(1500);
 const TRIGGER_COLD_WAIT_BUDGET: Duration = Duration::from_millis(2500);
-const CLI_TIMEOUT: Duration = Duration::from_secs(8);
-const MAX_CONCURRENT_ITEM_LISTS: usize = 6;
+pub(super) const CLI_TIMEOUT: Duration = Duration::from_secs(8);
+pub(super) const MAX_CONCURRENT_ITEM_LISTS: usize = 6;
 const MAX_SEEN_KEYS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,16 +150,16 @@ impl Default for OrcaNeedsYouSnapshot {
 }
 
 #[derive(Debug, Clone)]
-struct CachedBot {
-    id: String,
-    name: String,
-    environment: String,
-    server_name: Option<String>,
-    is_local_hosted: bool,
-    agent: String,
-    paused: bool,
-    specialty: String,
-    has_home_chat: bool,
+pub(super) struct CachedBot {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) environment: String,
+    pub(super) server_name: Option<String>,
+    pub(super) is_local_hosted: bool,
+    pub(super) agent: String,
+    pub(super) paused: bool,
+    pub(super) specialty: String,
+    pub(super) has_home_chat: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -404,7 +404,7 @@ pub(crate) fn compose_tray_menu_title(
     }
 }
 
-fn now_millis() -> i64 {
+pub(super) fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -441,7 +441,7 @@ fn is_valid_item_uid(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn run_bounded_pool<T, R, F>(items: &[T], max_concurrency: usize, f: F) -> Vec<R>
+pub(super) fn run_bounded_pool<T, R, F>(items: &[T], max_concurrency: usize, f: F) -> Vec<R>
 where
     T: Sync,
     R: Send,
@@ -581,7 +581,7 @@ fn parse_environment_bots(stdout: &str, env: &SavedEnvironment) -> Option<Vec<Ca
     Some(bots)
 }
 
-fn discover_bots_with_runner<F>(
+pub(super) fn discover_bots_with_runner<F>(
     local_hosted_ids: &HashSet<String>,
     run_cli: F,
 ) -> std::result::Result<(Vec<CachedBot>, bool), String>
@@ -1629,6 +1629,21 @@ pub(super) fn cached_snapshot(app: &tauri::AppHandle) -> OrcaNeedsYouSnapshot {
     app.try_state::<OrcaMonitorState>()
         .and_then(|s| s.snapshot.read().ok().map(|v| v.clone()))
         .unwrap_or_default()
+}
+
+pub(super) fn cached_fresh_bots(app: &tauri::AppHandle) -> Option<Vec<CachedBot>> {
+    let state = app.try_state::<OrcaMonitorState>()?;
+    let cache = state.cache.lock().ok()?;
+    if cache.offline_backoff_secs > 0 || cache.bots.is_empty() {
+        return None;
+    }
+    let bot_ttl = if cache.has_unreachable_servers {
+        UNREACHABLE_BOT_LIST_TTL
+    } else {
+        BOT_LIST_TTL
+    };
+    let fresh = cache.bots_fetched_at.is_some_and(|t| t.elapsed() < bot_ttl);
+    fresh.then(|| cache.bots.clone())
 }
 
 pub(super) fn cached_relay_snapshot(app: &tauri::AppHandle) -> Option<RelayMonitorSnapshot> {

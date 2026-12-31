@@ -103,6 +103,10 @@ mod orca_bridge;
 mod orca_monitor;
 
 #[cfg(target_os = "macos")]
+#[path = "orca_regia.rs"]
+mod orca_regia;
+
+#[cfg(target_os = "macos")]
 #[path = "orca_relay.rs"]
 mod orca_relay;
 
@@ -3207,6 +3211,25 @@ fn orca_picker_control() -> std::result::Result<Value, String> {
     Err("仅支持 macOS".into())
 }
 
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn orca_regia_snapshot(_force: Option<bool>) -> Value {
+    let fetched_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    json!({
+        "fetchedAt": fetched_at,
+        "installed": false,
+        "running": false,
+        "error": "当前系统不支持本机 Orca 快照",
+        "summary": { "needsYou": 0, "workingBots": 0, "activeWorkers": 0, "openPrs": 0 },
+        "bots": [],
+        "workers": [],
+        "items": []
+    })
+}
+
 pub(crate) fn app_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
@@ -3228,6 +3251,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder
         .manage(orca_monitor::OrcaMonitorState::default())
+        .manage(orca_regia::RegiaSnapshotCacheState::default())
         .manage(orca_picker::OrcaPickerState::default())
         .manage(agy_quota::SharedAgyQuotaState::default())
         .manage(auto_evolve_relay::SharedAutoEvolveState::default())
@@ -3269,6 +3293,10 @@ pub fn run() {
             orca_picker::orca_picker_control,
             #[cfg(not(target_os = "macos"))]
             orca_picker_control,
+            #[cfg(target_os = "macos")]
+            orca_regia::orca_regia_snapshot,
+            #[cfg(not(target_os = "macos"))]
+            orca_regia_snapshot,
             lookup::lookup_input,
             lookup::lookup_save_draft,
             lookup::lookup_open_panel,

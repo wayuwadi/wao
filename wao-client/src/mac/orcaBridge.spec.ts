@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { normalizeOrcaBridgeError, orcaBridgeCall } from "./orcaBridge";
+import {
+  getRegiaSnapshot,
+  normalizeOrcaBridgeError,
+  orcaBridgeCall,
+  type RegiaSnapshotDto,
+} from "./orcaBridge";
 
 const { invokeMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
@@ -161,5 +166,70 @@ describe("orcaBridgeCall", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ generation: 9 }),
     });
+  });
+});
+
+describe("getRegiaSnapshot", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("默认透传 { force: false }，显式传入 force: true 时透传 { force: true }", async () => {
+    const sample: RegiaSnapshotDto = {
+      fetchedAt: 1767149400000,
+      installed: true,
+      running: true,
+      summary: { needsYou: 1, workingBots: 1, activeWorkers: 2, openPrs: 1 },
+      bots: [
+        {
+          id: "bot-1",
+          name: "WAO-研发负责人",
+          state: "needs_you",
+          currentTask: "实现 regia-deck-v1",
+          needsYouCount: 1,
+          workerCount: 2,
+        },
+      ],
+      workers: [],
+      items: [],
+    };
+    invokeMock.mockResolvedValueOnce(sample).mockResolvedValueOnce(sample);
+
+    const first = await getRegiaSnapshot();
+    expect(first).toEqual(sample);
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "orca_regia_snapshot", {
+      force: false,
+    });
+
+    const second = await getRegiaSnapshot({ force: true });
+    expect(second).toEqual(sample);
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "orca_regia_snapshot", {
+      force: true,
+    });
+  });
+
+  it("底层 invoke 抛错或返回非法结构时安全 resolve 回退 DTO 且永不 reject", async () => {
+    invokeMock.mockRejectedValueOnce(new Error("守护进程未启动"));
+
+    const fallbackFromErr = await getRegiaSnapshot({ force: false });
+    expect(fallbackFromErr.installed).toBe(false);
+    expect(fallbackFromErr.running).toBe(false);
+    expect(fallbackFromErr.error).toBe("守护进程未启动");
+    expect(fallbackFromErr.summary).toEqual({
+      needsYou: 0,
+      workingBots: 0,
+      activeWorkers: 0,
+      openPrs: 0,
+    });
+    expect(fallbackFromErr.bots).toEqual([]);
+    expect(fallbackFromErr.workers).toEqual([]);
+    expect(fallbackFromErr.items).toEqual([]);
+    expect(typeof fallbackFromErr.fetchedAt).toBe("number");
+
+    invokeMock.mockResolvedValueOnce(null);
+    const fallbackFromInvalid = await getRegiaSnapshot();
+    expect(fallbackFromInvalid.installed).toBe(false);
+    expect(fallbackFromInvalid.running).toBe(false);
+    expect(fallbackFromInvalid.error).toBe("Orca 实时快照响应无效");
   });
 });
