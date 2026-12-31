@@ -103,6 +103,10 @@ mod orca_bridge;
 mod orca_handoff_queue;
 
 #[cfg(target_os = "macos")]
+#[path = "orca_handoff_tracker.rs"]
+mod orca_handoff_tracker;
+
+#[cfg(target_os = "macos")]
 #[path = "orca_monitor.rs"]
 mod orca_monitor;
 
@@ -214,6 +218,7 @@ extern "C" fn on_mac_power_event(event_kind: libc::c_int) {
             orca_relay::notify_system_wake();
             orca_monitor::notify_system_wake(app);
             orca_handoff_queue::notify_online(app);
+            orca_handoff_tracker::on_online(app);
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.eval(
                     "if (!document.hidden && navigator.onLine) { \
@@ -3172,6 +3177,7 @@ async fn workspace(
         #[cfg(target_os = "macos")]
         if action == "orca_handoff_queue_kick" {
             orca_handoff_queue::notify_online(&app);
+            orca_handoff_tracker::on_online(&app);
             return Ok(json!(true));
         }
         #[cfg(target_os = "macos")]
@@ -3363,6 +3369,7 @@ async fn workspace(
                 wetype_voice_sync::on_session_opened(&app, &opened_profile, &opened_root);
                 if opened_online {
                     orca_handoff_queue::notify_online(&app);
+                    orca_handoff_tracker::on_online(&app);
                 }
             }
             if let Err(error) = screenshot::attach_archive(&app, archive) {
@@ -3449,7 +3456,10 @@ async fn workspace(
                 saved_login::connect(&vault_root, &login_service, &current_profile)?;
             let attached = state.attach_client(&current_profile, client, cookies, &identity)?;
             #[cfg(target_os = "macos")]
-            orca_handoff_queue::notify_online(&app);
+            {
+                orca_handoff_queue::notify_online(&app);
+                orca_handoff_tracker::on_online(&app);
+            }
             return Ok(attached);
         }
         #[cfg(target_os = "macos")]
@@ -4098,6 +4108,7 @@ pub fn run() {
         .manage(orca_regia::RegiaSnapshotCacheState::default())
         .manage(orca_bridge::OrcaBotDiscoveryState::default())
         .manage(orca_handoff_queue::OrcaHandoffQueueState::default())
+        .manage(orca_handoff_tracker::OrcaHandoffTrackerState::default())
         .manage(orca_picker::OrcaPickerState::default())
         .manage(agy_quota::SharedAgyQuotaState::default())
         .manage(auto_evolve_relay::SharedAutoEvolveState::default())
@@ -4227,6 +4238,7 @@ pub fn run() {
                     agy_quota::start(app.handle().clone(), home.clone(), app.state::<State>().inner().clone());
                     orca_monitor::start(app.handle().clone(), home.clone());
                     orca_handoff_queue::init(app.handle().clone(), home.clone());
+                    orca_handoff_tracker::init(app.handle().clone(), home.clone());
                     orca_relay::start(app.handle().clone(), home, app.state::<State>().inner().clone());
                 }
                 wetype_voice_sync::start_watcher(app.handle().clone());
@@ -4455,6 +4467,7 @@ pub fn run() {
                 }
                 if w.label() == "main" || w.label().starts_with("chat-") {
                     orca_handoff_queue::notify_window_focus(w.app_handle());
+                    orca_handoff_tracker::on_window_focus(w.app_handle());
                 }
             }
             #[cfg(target_os = "macos")]

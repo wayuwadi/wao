@@ -535,3 +535,61 @@ fn guard_orca_handoff_queue_empty_zero_wake_and_bounded_backoff() {
     assert!(!state.has_pending());
     assert_eq!(state.worker_spawn_count(), 0);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn guard_orca_handoff_tracker_zero_poll_bounds_and_isolation() {
+    assert_eq!(orca_handoff_tracker::MAX_TRACKED_TASKS, 50);
+    assert_eq!(
+        orca_handoff_tracker::TASK_TTL_MS,
+        7 * 24 * 60 * 60 * 1000
+    );
+    assert_eq!(orca_handoff_tracker::MAX_SUMMARY_CHARS, 280);
+    assert!(!orca_handoff_tracker::RECEIPT_RETRY_BACKOFF_SECS.is_empty());
+    assert!(orca_handoff_tracker::RECEIPT_RETRY_BACKOFF_SECS[0] >= 15);
+    assert!(*orca_handoff_tracker::RECEIPT_RETRY_BACKOFF_SECS.last().unwrap() <= 600);
+    for pair in orca_handoff_tracker::RECEIPT_RETRY_BACKOFF_SECS.windows(2) {
+        assert!(pair[1] >= pair[0], "tracker retry backoff must be monotonic");
+    }
+    assert!(orca_handoff_tracker::FOCUS_CHECK_COOLDOWN >= Duration::from_secs(15));
+    assert!(orca_handoff_tracker::ONLINE_FLUSH_COOLDOWN >= Duration::from_secs(5));
+    assert!(orca_handoff_tracker::ITEM_PROBE_COOLDOWN >= Duration::from_secs(30));
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("orca-handoff-tracker-v1.json");
+    let state = orca_handoff_tracker::OrcaHandoffTrackerState::default();
+    let now = std::time::Instant::now();
+    assert!(!state.has_work());
+    assert!(!state.notify_window_focus_at(now));
+    assert!(!state.notify_online_at(now, orca_handoff_queue::now_millis()));
+    state.reconcile_with_runners(
+        &missing,
+        None,
+        now,
+        orca_handoff_queue::now_millis(),
+        orca_handoff_tracker::ITEM_PROBE_COOLDOWN,
+        |_, _| panic!("empty tracker must never list items"),
+        |_, _| panic!("empty tracker must never show item"),
+        |_, _| panic!("empty tracker must never post receipt"),
+    );
+    assert_eq!(state.wake_count(), 0);
+
+    assert!(orca_handoff_tracker::is_company_bot_or_context(
+        "bot_tms",
+        Some("小士达"),
+        None,
+        None
+    ));
+    assert!(orca_handoff_tracker::is_company_bot_or_context(
+        "bot_ok",
+        Some("WAO助手"),
+        Some("xingshi/xswc-tms"),
+        Some("https://codeup.aliyun.com/xingshi/xswc/change/12")
+    ));
+    assert!(!orca_handoff_tracker::is_company_bot_or_context(
+        "bot_pd",
+        Some("产品经理-乔布斯（24h）"),
+        Some("wayuwadi/wao"),
+        Some("https://github.com/wayuwadi/wao/pull/492")
+    ));
+}

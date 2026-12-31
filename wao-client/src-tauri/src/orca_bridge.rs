@@ -24,6 +24,7 @@ use super::{
         self, HandoffQueueReason, NewQueuedHandoff, OrcaHandoffQueueState,
         PersistedAttachmentInput, PersistedStagedFile, QueuedDeliveryOutcome, QueuedHandoffRecord,
     },
+    orca_handoff_tracker::{self, NewTrackedHandoff},
     orca_monitor::run_bounded_pool,
     random, web_protocol, Result,
 };
@@ -3356,6 +3357,7 @@ fn resolve_target_route(app: &tauri::AppHandle, home: &Path, bot_id: &str, args:
     (None, explicit_host)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn enqueue_handoff_response(
     app: &tauri::AppHandle,
     home: &Path,
@@ -3373,6 +3375,8 @@ fn enqueue_handoff_response(
     handoff_id: &str,
     staged: &[StagedAttachment],
     retry_request_id: Option<String>,
+    conversion_id: Option<String>,
+    dispatch_id: Option<String>,
     error_note: String,
 ) -> Result<Value> {
     let target_env_label = target_environment
@@ -3396,6 +3400,8 @@ fn enqueue_handoff_response(
             handoff_id: Some(handoff_id.to_owned()),
             staged_files: to_persisted_staged_files(staged),
             retry_request_id,
+            conversion_id,
+            dispatch_id,
             reason,
             last_error: Some(sanitize_user_error(&error_note)),
         },
@@ -3450,7 +3456,39 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
     let home = app.path().home_dir()?;
     let root = handoffs_root(&home);
     let inputs = parse_stage_attachments(&args["attachments"])?;
-    let (room_id, message_ids) = parse_room_id_and_message_ids(args, &inputs);
+    let (mut room_id, message_ids) = parse_room_id_and_message_ids(args, &inputs);
+    let conversion_id = args["conversionId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let explicit_dispatch_id = args["dispatchId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let explicit_item_number = args["itemNumber"]
+        .as_u64()
+        .or_else(|| args["botItem"].as_u64())
+        .filter(|&n| is_valid_bot_item(n));
+    let (body_room_id, body_seq) = orca_handoff_tracker::extract_room_and_seq_from_handoff_body(body);
+    if room_id.is_empty() {
+        if let Some(br) = body_room_id {
+            room_id = br;
+        }
+    }
+    let primary_seq = args["seq"]
+        .as_u64()
+        .filter(|&n| n > 0)
+        .or_else(|| {
+            message_ids
+                .iter()
+                .filter_map(|s| s.parse::<u64>().ok())
+                .filter(|&n| n > 0)
+                .min()
+        })
+        .or(body_seq)
+        .unwrap_or(0);
     let (target_environment, host_name) = resolve_target_route(app, &home, bot_id, args);
     let env_selector = target_environment
         .as_deref()
@@ -3476,6 +3514,8 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
             &handoff_id,
             &[],
             retry_request_id,
+            conversion_id,
+            explicit_dispatch_id,
             "未检测到本机 Orca，已转入后台排队".to_owned(),
         );
     };
@@ -3533,6 +3573,8 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
                             &id,
                             &[],
                             retry_request_id,
+                            conversion_id,
+                            explicit_dispatch_id,
                             msg,
                         );
                     }
@@ -3554,6 +3596,8 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
                             &id,
                             &[],
                             retry_request_id,
+                            conversion_id,
+                            explicit_dispatch_id,
                             msg,
                         );
                     }
@@ -3606,6 +3650,8 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
                     &id,
                     &[],
                     retry_request_id,
+                    conversion_id,
+                    explicit_dispatch_id,
                     msg,
                 );
             }
@@ -3627,6 +3673,8 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
                     &id,
                     &[],
                     retry_request_id,
+                    conversion_id,
+                    explicit_dispatch_id,
                     msg,
                 );
             }
@@ -3685,6 +3733,8 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
                     &handoff_id,
                     &staged,
                     retry_request_id,
+                    conversion_id,
+                    explicit_dispatch_id,
                     err_msg,
                 );
             }
@@ -3696,6 +3746,33 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
         if env_selector != "local" {
             app.state::<OrcaBotDiscoveryState>()
                 .record_remote_success(&env_selector);
+        }
+        if !room_id.is_empty() && primary_seq > 0 {
+            let profile = app
+                .try_state::<super::State>()
+                .and_then(|s| s.http_session())
+                .map(|s| s.profile);
+            let tracked_dispatch_id = explicit_dispatch_id
+                .clone()
+                .unwrap_or_else(|| handoff_id.clone());
+            orca_handoff_tracker::record_handoff(
+                app,
+                &home,
+                NewTrackedHandoff {
+                    conversion_id: conversion_id.clone(),
+                    dispatch_id: tracked_dispatch_id,
+                    room_id: room_id.clone(),
+                    seq: primary_seq,
+                    bot_id: bot_id.to_owned(),
+                    bot_name: Some(bot_name.to_owned()),
+                    environment: env_selector.clone(),
+                    item_number: explicit_item_number,
+                    chat_id: response["chatId"].as_str().map(str::to_owned),
+                    subject: Some(subject.to_owned()),
+                    target_id: Some(handoff_id.clone()),
+                    profile,
+                },
+            );
         }
         if let Some(obj) = response.as_object_mut() {
             obj.insert("status".to_owned(), json!("sent"));
@@ -3753,6 +3830,8 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
             &handoff_id,
             &staged,
             next_retry_id,
+            conversion_id,
+            explicit_dispatch_id,
             note,
         );
     }
@@ -3881,6 +3960,49 @@ pub(crate) fn execute_queued_delivery(
             if env_selector != "local" {
                 app.state::<OrcaBotDiscoveryState>()
                     .record_remote_success(&env_selector);
+            }
+            let (body_room, body_seq) =
+                orca_handoff_tracker::extract_room_and_seq_from_handoff_body(&record.body);
+            let resolved_room = if !record.room_id.trim().is_empty() {
+                record.room_id.trim().to_owned()
+            } else {
+                body_room.unwrap_or_default()
+            };
+            let resolved_seq = record
+                .message_ids
+                .iter()
+                .filter_map(|s| s.parse::<u64>().ok())
+                .filter(|&n| n > 0)
+                .min()
+                .or(body_seq)
+                .unwrap_or(0);
+            if !resolved_room.is_empty() && resolved_seq > 0 {
+                let profile = app
+                    .try_state::<super::State>()
+                    .and_then(|s| s.http_session())
+                    .map(|s| s.profile);
+                let tracked_dispatch_id = record
+                    .dispatch_id
+                    .clone()
+                    .unwrap_or_else(|| handoff_id.clone());
+                orca_handoff_tracker::record_handoff(
+                    app,
+                    home,
+                    NewTrackedHandoff {
+                        conversion_id: record.conversion_id.clone(),
+                        dispatch_id: tracked_dispatch_id,
+                        room_id: resolved_room,
+                        seq: resolved_seq,
+                        bot_id: record.bot_id.clone(),
+                        bot_name: Some(record.bot_name.clone()),
+                        environment: env_selector.clone(),
+                        item_number: None,
+                        chat_id: resp["chatId"].as_str().map(str::to_owned),
+                        subject: Some(record.subject.clone()),
+                        target_id: Some(handoff_id.clone()),
+                        profile,
+                    },
+                );
             }
             QueuedDeliveryOutcome::Sent
         }

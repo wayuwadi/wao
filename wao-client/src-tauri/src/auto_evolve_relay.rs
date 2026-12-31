@@ -2700,6 +2700,7 @@ mod tests {
                 target_chat_id: None,
                 group_bot_id: None,
                 status_message_seq: None,
+                conversion_id: None,
             },
             lease_token: "lease_token_001".to_owned(),
             instruction: instruction.map(str::to_owned),

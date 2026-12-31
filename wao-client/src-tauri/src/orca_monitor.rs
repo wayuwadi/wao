@@ -2322,6 +2322,7 @@ fn refresh_inner(
     };
 
     publish_snapshot(app, &state, snapshot.clone());
+    super::orca_handoff_tracker::on_monitor_snapshot(app, home, &snapshot);
     if prefs.enabled && prefs.notifications {
         for item in to_notify {
             send_native_notification(&item);
