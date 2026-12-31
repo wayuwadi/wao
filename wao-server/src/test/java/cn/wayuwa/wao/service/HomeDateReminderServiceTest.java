@@ -8,15 +8,26 @@ import cn.wayuwa.wao.common.UnauthorizedException;
 import cn.wayuwa.wao.domain.FamilyImportantDateEntity;
 import cn.wayuwa.wao.mapper.FamilyImportantDateMapper;
 import cn.wayuwa.wao.mapper.MemberPreferenceMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.*;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.IntStream;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class HomeDateReminderServiceTest {
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, FamilyImportantDateEntity.class);
+    }
     private final FamilyImportantDateMapper dates = mock(FamilyImportantDateMapper.class);
     private final MemberPreferenceMapper preferences = mock(MemberPreferenceMapper.class);
     private final ConcurrentHashMap<String,String> stored = new ConcurrentHashMap<>();
@@ -118,5 +129,36 @@ class HomeDateReminderServiceTest {
         assertThatThrownBy(()->service.saveSettings("wg",new HomeDateReminderService.Settings(true,false,0))).isInstanceOf(ConflictException.class);
         assertThat(service.saveSettings("wg",new HomeDateReminderService.Settings(false,false,0))).isEqualTo(saved);
         assertThat(service.settings("other-member").enabled()).isTrue();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void candidatesUsesMinimalColumnProjectionAndPreservesNoticeDto() {
+        var anniversary = item("anniv", "wg", "2020-10-09");
+        anniversary.setName("结婚纪念日");
+        anniversary.setEventKind("ANNIVERSARY");
+        anniversary.setReminderDaysBefore(3);
+        when(dates.selectList(any())).thenReturn(List.of(anniversary));
+
+        var queue = service().queue("wg");
+        assertThat(queue.notices()).singleElement().satisfies(notice -> {
+            assertThat(notice.key()).isEqualTo("anniv|2026-10-09|3");
+            assertThat(notice.kind()).isEqualTo("ANNIVERSARY");
+            assertThat(notice.daysBefore()).isEqualTo(3);
+            assertThat(notice.title()).isEqualTo("3 天后是「结婚纪念日」。");
+            assertThat(notice.detail()).isEqualTo("留一点准备时间，不必临时匆忙。");
+            assertThat(notice.priority()).isZero();
+        });
+
+        ArgumentCaptor<LambdaQueryWrapper<FamilyImportantDateEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(dates).selectList(captor.capture());
+        String sqlSelect = captor.getValue().getSqlSelect();
+        assertThat(sqlSelect)
+                .isEqualTo("id,member_id,name,event_date,calendar_type,lunar_month,lunar_day,"
+                        + "lunar_leap_month,event_kind,birthday_subject,home_reminder_enabled,reminder_days_before");
+        assertThat(List.of(sqlSelect.split(",")))
+                .doesNotContain("note", "reminder_enabled", "reminder_time", "notification_type",
+                        "chat_id", "chat_name", "created_at", "updated_at");
     }
 }
