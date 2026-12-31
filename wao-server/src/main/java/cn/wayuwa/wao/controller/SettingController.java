@@ -1,5 +1,6 @@
 package cn.wayuwa.wao.controller;
 
+import cn.wayuwa.wao.auth.CurrentMember;
 import cn.wayuwa.wao.common.ApiResponse;
 import cn.wayuwa.wao.dto.FeishuWebhookConfigDto;
 import cn.wayuwa.wao.dto.FeishuWebhookEndpointDto;
@@ -21,10 +22,17 @@ import cn.wayuwa.wao.service.FeishuWebhookConfigService;
 import cn.wayuwa.wao.service.SettingService;
 import cn.wayuwa.wao.service.NetworkOutageWindowService;
 import cn.wayuwa.wao.service.BuiltinMenuRegistryService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -40,6 +48,7 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/settings")
 public class SettingController {
+    private static final ObjectMapper FALLBACK_JSON = new ObjectMapper().findAndRegisterModules();
 
     private final SettingService settings;
     private final ExternalAppRegistryService externalApps;
@@ -47,32 +56,44 @@ public class SettingController {
     private final FeishuWebhookNotifier notifier;
     private final FeishuWebhookConfigService webhooks;
     private final NetworkOutageWindowService networkOutageWindow;
+    private final CurrentMember currentMember;
     @Autowired private cn.wayuwa.wao.service.FeishuBotActivityService botActivity;
+    @Autowired(required = false)
+    private ObjectMapper json;
 
     @Autowired
     public SettingController(SettingService settings, ExternalAppRegistryService externalApps,
             BuiltinMenuRegistryService builtinMenus,
             FeishuWebhookNotifier notifier, FeishuWebhookConfigService webhooks,
-            NetworkOutageWindowService networkOutageWindow) {
+            NetworkOutageWindowService networkOutageWindow, CurrentMember currentMember) {
         this.settings = settings;
         this.externalApps = externalApps;
         this.builtinMenus = builtinMenus;
         this.notifier = notifier;
         this.webhooks = webhooks;
         this.networkOutageWindow = networkOutageWindow;
+        this.currentMember = currentMember;
+    }
+
+    public SettingController(SettingService settings, ExternalAppRegistryService externalApps,
+            BuiltinMenuRegistryService builtinMenus,
+            FeishuWebhookNotifier notifier, FeishuWebhookConfigService webhooks,
+            NetworkOutageWindowService networkOutageWindow) {
+        this(settings, externalApps, builtinMenus, notifier, webhooks, networkOutageWindow, null);
     }
 
     /** 兼容不关心内置菜单注册表的既有单元测试与嵌入调用。 */
     public SettingController(SettingService settings, ExternalAppRegistryService externalApps,
             FeishuWebhookNotifier notifier) {
         this(settings, externalApps, new BuiltinMenuRegistryService(settings, new ObjectMapper()), notifier, null,
-                new NetworkOutageWindowService(settings));
+                new NetworkOutageWindowService(settings), null);
     }
 
     /** 返回自动任务统一遵守的每日断网时段。 */
     @GetMapping("/network-outage-window")
-    public ApiResponse<NetworkOutageWindowDto> networkOutageWindow() {
-        return ApiResponse.ok(networkOutageWindow.get());
+    public ResponseEntity<ApiResponse<NetworkOutageWindowDto>> networkOutageWindow(HttpServletRequest http) {
+        NetworkOutageWindowDto payload = networkOutageWindow.get();
+        return conditionalRead(http, "settings:network-outage-window:" + actorScope(http), payload);
     }
 
     /** 保存断网时段；支持跨午夜，开始时间包含、结束时间不包含。 */
@@ -83,14 +104,16 @@ public class SettingController {
     }
 
     @GetMapping("/feishu-webhook")
-    public ApiResponse<FeishuWebhookConfigDto> webhook() {
-        return ApiResponse.ok(webhookConfig());
+    public ResponseEntity<ApiResponse<FeishuWebhookConfigDto>> webhook(HttpServletRequest http) {
+        FeishuWebhookConfigDto payload = webhookConfig();
+        return conditionalRead(http, "settings:feishu-webhook:" + actorScope(http), payload);
     }
 
     /** 通用飞书自定义机器人列表；Webhook 地址始终脱敏。 */
     @GetMapping("/webhooks")
-    public ApiResponse<List<FeishuWebhookEndpointDto>> webhooks() {
-        return ApiResponse.ok(webhooks.list());
+    public ResponseEntity<ApiResponse<List<FeishuWebhookEndpointDto>>> webhooks(HttpServletRequest http) {
+        List<FeishuWebhookEndpointDto> payload = webhooks.list();
+        return conditionalRead(http, "settings:webhooks:" + actorScope(http), payload);
     }
 
     /** 新增一项可供系统其它功能复用的机器人配置。 */
@@ -126,13 +149,16 @@ public class SettingController {
 
     /** 查询真实引用和最近结果；发送测试成功不能冒充消息收集已验证。 */
     @GetMapping("/webhooks/{id}/activity")
-    public ApiResponse<cn.wayuwa.wao.dto.FeishuBotActivityDto> webhookActivity(@PathVariable String id) {
-        return ApiResponse.ok(botActivity.activity(id));
+    public ResponseEntity<ApiResponse<cn.wayuwa.wao.dto.FeishuBotActivityDto>> webhookActivity(
+            @PathVariable String id, HttpServletRequest http) {
+        cn.wayuwa.wao.dto.FeishuBotActivityDto payload = botActivity.activity(id);
+        return conditionalRead(http, "settings:webhook-activity:" + actorScope(http) + ":" + id, payload);
     }
 
     @GetMapping("/site-info")
-    public ApiResponse<SiteInfoDto> siteInfo() {
-        return ApiResponse.ok(siteInfo(settings));
+    public ResponseEntity<ApiResponse<SiteInfoDto>> siteInfo(HttpServletRequest http) {
+        SiteInfoDto payload = siteInfo(settings);
+        return conditionalRead(http, "settings:site-info:" + actorScope(http), payload);
     }
 
     @PutMapping("/site-info")
@@ -146,8 +172,9 @@ public class SettingController {
     }
 
     @GetMapping("/navigation/external-apps")
-    public ApiResponse<ExternalAppRegistryDto> externalAppRegistry() {
-        return ApiResponse.ok(externalApps.getRegistry());
+    public ResponseEntity<ApiResponse<ExternalAppRegistryDto>> externalAppRegistry(HttpServletRequest http) {
+        ExternalAppRegistryDto payload = externalApps.getRegistry();
+        return conditionalRead(http, "settings:external-apps:" + actorScope(http), payload);
     }
 
     @PutMapping("/navigation/external-apps")
@@ -157,8 +184,9 @@ public class SettingController {
     }
 
     @GetMapping("/navigation/builtin-menus")
-    public ApiResponse<BuiltinMenuRegistryDto> builtinMenuRegistry() {
-        return ApiResponse.ok(builtinMenus.getRegistry());
+    public ResponseEntity<ApiResponse<BuiltinMenuRegistryDto>> builtinMenuRegistry(HttpServletRequest http) {
+        BuiltinMenuRegistryDto payload = builtinMenus.getRegistry();
+        return conditionalRead(http, "settings:builtin-menus:" + actorScope(http), payload);
     }
 
     @PutMapping("/navigation/builtin-menus")
@@ -224,6 +252,43 @@ public class SettingController {
         if (!("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
                 || uri.getHost() == null) {
             throw new IllegalArgumentException("备案查询链接必须是有效的 HTTP 或 HTTPS 地址");
+        }
+    }
+
+    private String actorScope(HttpServletRequest request) {
+        if (request == null || currentMember == null) return ":";
+        String accountId = currentMember.accountId(request);
+        String memberId = currentMember.id(request);
+        return (accountId == null ? "" : accountId) + ":" + (memberId == null ? "" : memberId);
+    }
+
+    private <T> ResponseEntity<ApiResponse<T>> conditionalRead(HttpServletRequest request, String scopeKey, T payload) {
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String etag = etagFor(scopeKey, payload);
+        String ifNoneMatch = request == null ? null : request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .cacheControl(cacheControl)
+                .eTag(etag)
+                .body(ApiResponse.ok(payload));
+    }
+
+    private String etagFor(String scopeKey, Object payload) {
+        ObjectMapper mapper = json != null ? json : FALLBACK_JSON;
+        try {
+            byte[] serialized = mapper.writeValueAsBytes(payload);
+            byte[] prefix = (scopeKey + ":").getBytes(StandardCharsets.UTF_8);
+            byte[] combined = new byte[prefix.length + serialized.length];
+            System.arraycopy(prefix, 0, combined, 0, prefix.length);
+            System.arraycopy(serialized, 0, combined, prefix.length, serialized.length);
+            return HttpMediaHeaders.strongEtagFromBytes(combined);
+        } catch (JsonProcessingException ex) {
+            return HttpMediaHeaders.strongEtagFromText(scopeKey + ":" + payload);
         }
     }
 }
