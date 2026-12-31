@@ -279,7 +279,8 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     const readonlyNode = document.body.querySelector('.orca-node-readonly')
     expect(readonlyNode?.textContent).toContain('Home-Win32G')
     expect(readonlyNode?.textContent).toContain('Windows')
-    expect(readonlyNode?.textContent).toContain('在线')
+    expect(readonlyNode?.textContent).not.toContain('在线')
+    expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('在线直连')
     expect(document.body.textContent).not.toContain('家中 Mac')
     wrapper.unmount()
     document.body.replaceChildren()
@@ -378,6 +379,7 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     expect(nodeTrigger.dataset.value).toBe('win_home_24h')
     expect(nodeTrigger.textContent).toContain('Home-Win32G')
     expect(nodeTrigger.textContent).toContain('Windows')
+    expect(nodeTrigger.textContent).not.toContain('在线')
     expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('在线直连')
   })
 

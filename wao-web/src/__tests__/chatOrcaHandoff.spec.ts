@@ -700,11 +700,15 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     expect(reopened[0]!.getAttribute('aria-selected')).toBe('false')
     expect(reopened[0]!.querySelector('.orca-option-check')).toBeNull()
 
-    // 验证组件样式防止 flex 压缩导致多行选项文字溢出重叠
+    // 验证组件样式防止 flex 压缩导致多行选项文字溢出重叠，并具备滚动底缘渐隐与缓冲保护
     expect(orcaHandoffDialogSource).toMatch(/\.orca-picker-option\s*\{[^}]*flex:\s*0\s+0\s+auto/)
     expect(orcaHandoffDialogSource).toMatch(/\.orca-picker-option\s*\{[^}]*height:\s*auto/)
     expect(orcaHandoffDialogSource).toMatch(/\.orca-option-desc\s*\{[^}]*-webkit-line-clamp:\s*2/)
     expect(orcaHandoffDialogSource).toMatch(/\.orca-option-desc\s*\{[^}]*overflow:\s*hidden/)
+    expect(orcaHandoffDialogSource).toMatch(/\.orca-picker-list\s*\{[^}]*padding:\s*4px\s+4px\s+8px/)
+    expect(orcaHandoffDialogSource).toMatch(/\.orca-att-chips\s*\{[^}]*max-height:\s*148px/)
+    expect(orcaHandoffDialogSource).toMatch(/\.orca-att-chips\.has-more-below\s*\{[^}]*mask-image:/)
+    expect(orcaHandoffDialogSource).toMatch(/\.orca-preview-text\.is-expanded\.has-more-below\s*\{[^}]*padding-bottom:\s*12px/)
   })
 
   it('本机桥接抛出 Tauri 原始字符串错误时原样透出具体原因，绝不吞成笼统报错', async () => {

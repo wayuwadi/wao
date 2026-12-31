@@ -101,9 +101,12 @@ const nodeListboxId = `orca-node-list-${useId()}`
 
 const previewListRef = ref<HTMLElement | null>(null)
 const singlePreviewTextRef = ref<HTMLElement | null>(null)
+const attChipsRef = ref<HTMLElement | null>(null)
 const previewExpanded = ref(false)
 const previewHasMoreBelow = ref(false)
 const singlePreviewOverflowing = ref(false)
+const singlePreviewHasMoreBelow = ref(false)
+const attChipsHasMoreBelow = ref(false)
 
 const submitShortcutLabel = computed(() => (isApplePlatform() ? '⌘↵' : 'Ctrl+↵'))
 
@@ -115,9 +118,26 @@ function syncPreviewOverflow() {
     previewHasMoreBelow.value = false
   }
   const singleEl = singlePreviewTextRef.value
-  if (singleEl && !previewExpanded.value) {
-    singlePreviewOverflowing.value = singleEl.scrollHeight - singleEl.clientHeight > 2
+  if (singleEl) {
+    if (!previewExpanded.value) {
+      singlePreviewOverflowing.value = singleEl.scrollHeight - singleEl.clientHeight > 2
+      singlePreviewHasMoreBelow.value = false
+    } else {
+      singlePreviewHasMoreBelow.value =
+        singleEl.scrollHeight - singleEl.scrollTop - singleEl.clientHeight > 4
+    }
+  } else {
+    singlePreviewHasMoreBelow.value = false
   }
+}
+
+function syncAttChipsOverflow() {
+  const el = attChipsRef.value
+  if (!el) {
+    attChipsHasMoreBelow.value = false
+    return
+  }
+  attChipsHasMoreBelow.value = el.scrollHeight - el.scrollTop - el.clientHeight > 4
 }
 
 interface PendingRetryState {
@@ -778,6 +798,15 @@ watch(
   },
   { immediate: true },
 )
+
+watch(
+  [loading, () => visibleAttachments.value.length, includeQuotes],
+  async () => {
+    await nextTick()
+    syncAttChipsOverflow()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -1009,10 +1038,12 @@ watch(
                 <span class="orca-node-name">{{ selectedNode.deviceLabel }}</span>
                 <span class="orca-node-sep" aria-hidden="true">·</span>
                 <span class="orca-node-meta">{{ formatOrcaPlatformLabel(selectedNode.platform) }}</span>
-                <span class="orca-node-sep" aria-hidden="true">·</span>
-                <span class="orca-node-state" :class="`is-${selectedNode.onlineState}`">
-                  {{ NODE_STATE_LABELS[selectedNode.onlineState] }}
-                </span>
+                <template v-if="selectedNode.onlineState !== 'online'">
+                  <span class="orca-node-sep" aria-hidden="true">·</span>
+                  <span class="orca-node-state" :class="`is-${selectedNode.onlineState}`">
+                    {{ NODE_STATE_LABELS[selectedNode.onlineState] }}
+                  </span>
+                </template>
                 <i class="ri-arrow-down-s-line orca-node-caret" aria-hidden="true" />
               </button>
               <WaoPopover
@@ -1068,10 +1099,12 @@ watch(
               <span class="orca-node-readonly-name">{{ selectedNode.deviceLabel }}</span>
               <span class="orca-node-sep" aria-hidden="true">·</span>
               <span class="orca-node-meta">{{ formatOrcaPlatformLabel(selectedNode.platform) }}</span>
-              <span class="orca-node-sep" aria-hidden="true">·</span>
-              <span class="orca-node-state" :class="`is-${selectedNode.onlineState}`">
-                {{ NODE_STATE_LABELS[selectedNode.onlineState] }}
-              </span>
+              <template v-if="selectedNode.onlineState !== 'online'">
+                <span class="orca-node-sep" aria-hidden="true">·</span>
+                <span class="orca-node-state" :class="`is-${selectedNode.onlineState}`">
+                  {{ NODE_STATE_LABELS[selectedNode.onlineState] }}
+                </span>
+              </template>
             </div>
             <span class="orca-route-hint" :class="`is-${selectedNode.onlineState}`" :title="nodeStatusHint">
               {{ nodeStatusHeadline }}
@@ -1165,7 +1198,8 @@ watch(
             <p
               ref="singlePreviewTextRef"
               class="orca-preview-text"
-              :class="{ 'is-expanded': previewExpanded }"
+              :class="{ 'is-expanded': previewExpanded, 'has-more-below': previewExpanded && singlePreviewHasMoreBelow }"
+              @scroll="syncPreviewOverflow"
             >
               {{ textPreview }}
             </p>
@@ -1184,7 +1218,12 @@ watch(
               />
               <span>{{ attachmentLimitNotice }}</span>
             </p>
-            <div class="orca-att-chips">
+            <div
+              ref="attChipsRef"
+              class="orca-att-chips"
+              :class="{ 'has-more-below': attChipsHasMoreBelow }"
+              @scroll="syncAttChipsOverflow"
+            >
               <label
                 v-for="att in visibleAttachments"
                 :key="att.id"
@@ -1652,7 +1691,7 @@ watch(
   flex-direction: column;
   gap: 2px;
   max-height: 224px;
-  padding: 2px;
+  padding: 4px 4px 8px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1965,6 +2004,14 @@ watch(
   line-clamp: unset;
   max-height: 200px;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
+}
+
+.orca-preview-text.is-expanded.has-more-below {
+  padding-bottom: 12px;
+  -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to bottom, currentColor calc(100% - 20px), transparent);
 }
 
 .orca-preview-list {
@@ -2064,13 +2111,20 @@ watch(
 }
 
 .orca-att-chips {
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  max-height: 132px;
+  max-height: 148px;
+  padding: 2px 4px 14px 2px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--wao-line-strong) transparent;
+}
+
+.orca-att-chips.has-more-below {
+  -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to bottom, currentColor calc(100% - 20px), transparent);
 }
 
 .orca-att-chip {
