@@ -345,6 +345,8 @@ describe('RoomThread ask-ai integration', () => {
     expect(pollerDelayCapture.getDelay?.()).toBe(1500)
 
     // 点击悬浮「更多」菜单中的「问 AI」，防连点：第二次点击不重复发请求，且不传旧版 model 参数
+    await wrapper.get('[data-seq="1"]').trigger('pointerenter')
+    await flushPromises()
     await wrapper.get('[data-seq="1"] .im-hover-tools button[aria-label="更多操作"]').trigger('click')
     await flushPromises()
     const askItem = askMenuItems.find((item) => item.label === '问 AI')

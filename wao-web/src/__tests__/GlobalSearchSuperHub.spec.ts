@@ -167,25 +167,28 @@ describe('Wave 3B 跨模块秒搜（聊天 / 录音 / 书房 / 查词）与实�
     // 1) Chat store
     const chats = useConversations()
     chats.ready = true
-    chats.state.rooms = [
-      {
-        id: 'room-alpha',
-        direct: false,
-        title: '产品研发群',
-        ownerId: 'u1',
-        lastSeq: 42,
-        updatedAt: '2026-12-30T10:00:00Z',
-        joinedSeq: 1,
-        readSeq: 40,
-        pinned: false,
-        muted: false,
-        preview: '今晚确认星辰发布节奏',
-        unread: 0,
-      },
-    ]
-    chats.state.people = [
-      { roomId: 'room-alpha', memberId: 'u2', name: '林小星', joinedSeq: 1, readSeq: 40 },
-    ]
+    chats.state = {
+      ...chats.state,
+      rooms: [
+        {
+          id: 'room-alpha',
+          direct: false,
+          title: '产品研发群',
+          ownerId: 'u1',
+          lastSeq: 42,
+          updatedAt: '2026-12-30T10:00:00Z',
+          joinedSeq: 1,
+          readSeq: 40,
+          pinned: false,
+          muted: false,
+          preview: '今晚确认星辰发布节奏',
+          unread: 0,
+        },
+      ],
+      people: [
+        { roomId: 'room-alpha', memberId: 'u2', name: '林小星', joinedSeq: 1, readSeq: 40 },
+      ],
+    }
     chats.rememberPage(chats.state.rooms[0]!, {
       messages: [
         {

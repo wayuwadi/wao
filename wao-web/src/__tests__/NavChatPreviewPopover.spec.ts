@@ -157,7 +157,9 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     const router = createTestRouter()
     await router.push('/todo')
     const { store } = seedUnreadConversations()
-    if (!unread) for (const room of store.state.rooms) room.unread = 0
+    if (!unread) {
+      store.state = { ...store.state, rooms: store.state.rooms.map((room) => ({ ...room, unread: 0 })) }
+    }
     vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
     vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
     const wrapper = mount(SideNav, { global: { plugins: [router] } })
@@ -178,38 +180,41 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     const router = createTestRouter()
     await router.push('/todo')
     const { store } = seedUnreadConversations()
-    for (const room of store.state.rooms) room.unread = 0
-    store.state.rooms.push(
-      {
-        id: 'room-muted',
-        direct: false,
-        title: '消息通知群',
-        ownerId: 'other',
-        lastSeq: 12,
-        updatedAt: '2026-12-10T12:00:00Z',
-        joinedSeq: 0,
-        readSeq: 12,
-        pinned: false,
-        muted: true,
-        preview: '通知',
-        unread: 0,
-      },
-      {
-        id: 'room-completed',
-        direct: false,
-        title: '项目设置成员验收（临时）',
-        ownerId: 'other',
-        lastSeq: 15,
-        updatedAt: '2026-12-10T12:30:00Z',
-        joinedSeq: 0,
-        readSeq: 15,
-        pinned: false,
-        muted: false,
-        completed: true,
-        preview: '已归档',
-        unread: 0,
-      },
-    )
+    store.state = {
+      ...store.state,
+      rooms: [
+        ...store.state.rooms.map((room) => ({ ...room, unread: 0 })),
+        {
+          id: 'room-muted',
+          direct: false,
+          title: '消息通知群',
+          ownerId: 'other',
+          lastSeq: 12,
+          updatedAt: '2026-12-10T12:00:00Z',
+          joinedSeq: 0,
+          readSeq: 12,
+          pinned: false,
+          muted: true,
+          preview: '通知',
+          unread: 0,
+        },
+        {
+          id: 'room-completed',
+          direct: false,
+          title: '项目设置成员验收（临时）',
+          ownerId: 'other',
+          lastSeq: 15,
+          updatedAt: '2026-12-10T12:30:00Z',
+          joinedSeq: 0,
+          readSeq: 15,
+          pinned: false,
+          muted: false,
+          completed: true,
+          preview: '已归档',
+          unread: 0,
+        },
+      ],
+    }
     const wrapper = mount(SideNav, { global: { plugins: [router] } })
     try {
       await wrapper.get('[aria-label="消息"]').trigger('mouseenter')
@@ -223,7 +228,10 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
       expect(names).not.toContain('项目设置成员验收（临时）')
 
       // 当所有会话都被屏蔽或完成时，悬停不再弹出浮层
-      for (const room of store.state.rooms) room.completed = true
+      store.state = {
+        ...store.state,
+        rooms: store.state.rooms.map((room) => ({ ...room, completed: true })),
+      }
       await flushPromises()
       expect(document.body.querySelector('.nav-quick-popover[data-active]')).toBeNull()
     } finally {
@@ -236,30 +244,38 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     await router.push('/todo')
     const { session, store } = seedUnreadConversations()
     session.account = { accountId: 'acc-1', member: { id: 'me', name: '娃哥' } } as AuthSession
-    for (const room of store.state.rooms) room.unread = 0
-    store.state.rooms.unshift({
-      id: 'room-self',
-      direct: true,
-      isSelfChat: true,
-      title: '',
-      ownerId: 'me',
-      lastSeq: 2,
-      updatedAt: '2026-12-10T13:00:00Z',
-      joinedSeq: 0,
-      readSeq: 2,
-      pinned: false,
-      muted: false,
-      preview: '记一条灵感',
-      unread: 0,
-    })
-    store.state.people.push({
-      roomId: 'room-self',
-      memberId: 'me',
-      name: '娃哥',
-      avatarVersion: 7,
-      joinedSeq: 0,
-      readSeq: 2,
-    })
+    store.state = {
+      ...store.state,
+      rooms: [
+        {
+          id: 'room-self',
+          direct: true,
+          isSelfChat: true,
+          title: '',
+          ownerId: 'me',
+          lastSeq: 2,
+          updatedAt: '2026-12-10T13:00:00Z',
+          joinedSeq: 0,
+          readSeq: 2,
+          pinned: false,
+          muted: false,
+          preview: '记一条灵感',
+          unread: 0,
+        },
+        ...store.state.rooms.map((room) => ({ ...room, unread: 0 })),
+      ],
+      people: [
+        ...store.state.people,
+        {
+          roomId: 'room-self',
+          memberId: 'me',
+          name: '娃哥',
+          avatarVersion: 7,
+          joinedSeq: 0,
+          readSeq: 2,
+        },
+      ],
+    }
     vi.spyOn(store, 'resolveAvatar').mockImplementation((url) => url)
     const wrapper = mount(SideNav, { global: { plugins: [router] } })
     try {
@@ -281,9 +297,9 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     const router = createTestRouter()
     await router.push('/todo')
     const { store } = seedUnreadConversations()
-    for (const room of store.state.rooms) {
-      room.unread = 0
-      room.readSeq = room.lastSeq
+    store.state = {
+      ...store.state,
+      rooms: store.state.rooms.map((room) => ({ ...room, unread: 0, readSeq: room.lastSeq })),
     }
     const detail = vi.spyOn(im, 'messages')
     const send = vi.spyOn(im, 'send').mockResolvedValue(9)
@@ -302,7 +318,10 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     expect(document.activeElement).toBe(input)
     input.value = '整理好了'
     input.dispatchEvent(new Event('input'))
-    store.state.rooms[1]!.unread = 1
+    store.state = {
+      ...store.state,
+      rooms: store.state.rooms.map((room, idx) => (idx === 1 ? { ...room, unread: 1 } : room)),
+    }
     await flushPromises()
     expect(document.activeElement).toBe(input)
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -527,7 +546,10 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     await flushPromises()
     expect(document.querySelector('.nav-chat-error')?.textContent).toContain('20 个附件')
     expect(document.querySelectorAll('.nav-chat-photo')).toHaveLength(1)
-    store.state.rooms = store.state.rooms.map(room => ({ ...room, joinedSeq: 5 }))
+    store.state = {
+      ...store.state,
+      rooms: store.state.rooms.map((room) => ({ ...room, joinedSeq: 5 })),
+    }
     await flushPromises()
     expect(document.querySelector('.nav-chat-photo')).toBeNull()
     expect(input.value).toBe('')
@@ -621,7 +643,12 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     expect(router.currentRoute.value.path).toBe('/todo')
 
     // 新到的一条消息不在快捷回复所确认的序号范围内。
-    store.state.rooms[1] = { ...store.state.rooms[1]!, lastSeq: 7, latestUnreadSeq: 7, unread: 3 }
+    store.state = {
+      ...store.state,
+      rooms: store.state.rooms.map((room, idx) =>
+        idx === 1 ? { ...room, lastSeq: 7, latestUnreadSeq: 7, unread: 3 } : room,
+      ),
+    }
     confirm(6)
     await flushPromises()
     expect(readSpy).toHaveBeenCalledWith('room-latest', 5)
@@ -731,23 +758,26 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     const router = createTestRouter()
     await router.push('/todo')
     const { store } = seedUnreadConversations()
-    store.state.rooms = [
-      {
-        id: 'room-empty',
-        direct: true,
-        title: '娃弟',
-        ownerId: 'wadi',
-        lastSeq: 0,
-        updatedAt: '2026-12-10T11:00:00Z',
-        joinedSeq: 0,
-        readSeq: 0,
-        pinned: false,
-        muted: false,
-        manualUnread: true,
-        preview: null,
-        unread: 0,
-      },
-    ]
+    store.state = {
+      ...store.state,
+      rooms: [
+        {
+          id: 'room-empty',
+          direct: true,
+          title: '娃弟',
+          ownerId: 'wadi',
+          lastSeq: 0,
+          updatedAt: '2026-12-10T11:00:00Z',
+          joinedSeq: 0,
+          readSeq: 0,
+          pinned: false,
+          muted: false,
+          manualUnread: true,
+          preview: null,
+          unread: 0,
+        },
+      ],
+    }
     const wrapper = mount(SideNav, { global: { plugins: [router] } })
     try {
       await wrapper.get('[aria-label="消息，1 条未读"]').trigger('mouseenter')

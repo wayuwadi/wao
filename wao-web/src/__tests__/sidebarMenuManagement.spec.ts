@@ -59,11 +59,14 @@ describe('统一主菜单', () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
     await router.push('/')
     const store = useConversations()
-    store.state.rooms = [{ id: 'room', unread: 101, muted: false } as typeof store.state.rooms[number]]
+    store.state = {
+      ...store.state,
+      rooms: [{ id: 'room', unread: 101, muted: false } as typeof store.state.rooms[number]],
+    }
     const view = mount(SideNav, { global: { plugins: [router], stubs: { Popover: { template: '<slot />' } } } })
     const badge = view.get('[aria-label="消息，101 条未读"] .side-nav-icon .side-chat-unread')
     expect(badge.text()).toBe('99+')
-    store.state.rooms = []
+    store.state = { ...store.state, rooms: [] }
     await view.vm.$nextTick()
     expect(view.find('.side-chat-unread').exists()).toBe(false)
     view.unmount()
@@ -79,7 +82,10 @@ describe('统一主菜单', () => {
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('窗口不可用'))
     const store = useConversations()
-    store.state.rooms = [{ id: 'room', unread: 2, latestUnreadSeq: 7, muted: false } as typeof store.state.rooms[number]]
+    store.state = {
+      ...store.state,
+      rooms: [{ id: 'room', unread: 2, latestUnreadSeq: 7, muted: false } as typeof store.state.rooms[number]],
+    }
     vi.stubGlobal('waoDesktop', { openCommunication })
     const view = mount(SideNav, { global: { plugins: [router] } })
     try {

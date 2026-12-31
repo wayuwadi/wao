@@ -472,9 +472,12 @@ describe('通知中心', () => {
     api.fetch.mockResolvedValue({ ...sample, unreadCount: 0 })
     const { wrapper, pinia } = await mounted()
     const chats = useConversations(pinia)
-    chats.state.rooms = [
-      { id: 'r1', unread: 4, muted: false } as ReturnType<typeof useConversations>['state']['rooms'][number],
-    ]
+    chats.state = {
+      ...chats.state,
+      rooms: [
+        { id: 'r1', unread: 4, muted: false } as ReturnType<typeof useConversations>['state']['rooms'][number],
+      ],
+    }
     await flushPromises()
 
     const trigger = wrapper.get('.notification-trigger')

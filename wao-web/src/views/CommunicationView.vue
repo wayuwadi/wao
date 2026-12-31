@@ -19,6 +19,7 @@ import {
   organizeRoom,
   createRoom,
   ensureSelfRoom,
+  type Participant,
   type Room,
 } from '@/api/conversations'
 import { contacts as fetchMembers } from '@/api/conversations'
@@ -144,7 +145,74 @@ function onLocatedMessage(seq: number) {
     focusedRouteMessage.value = null
   }
 }
-const people = (id: string) => store.state.people.filter((p) => p.roomId === id)
+const EMPTY_PEOPLE: Participant[] = []
+const peopleByRoomCache = new Map<string, Participant[]>()
+
+function sameParticipantList(prev: Participant[] | undefined, next: Participant[]): boolean {
+  if (!prev || prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i]!
+    const b = next[i]!
+    if (
+      a.memberId !== b.memberId ||
+      a.roomId !== b.roomId ||
+      a.name !== b.name ||
+      a.joinedSeq !== b.joinedSeq ||
+      a.readSeq !== b.readSeq ||
+      a.groupAdmin !== b.groupAdmin ||
+      a.avatarVersion !== b.avatarVersion ||
+      a.clientVersion !== b.clientVersion ||
+      a.clientPlatform !== b.clientPlatform ||
+      a.clientOutdated !== b.clientOutdated ||
+      a.lastWaterAt !== b.lastWaterAt ||
+      a.lastReadyAt !== b.lastReadyAt ||
+      a.lastOfflineAt !== b.lastOfflineAt ||
+      a.lastMeditateAt !== b.lastMeditateAt ||
+      a.meditateTodayCount !== b.meditateTodayCount
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+const peopleByRoom = computed(() => {
+  const grouped = new Map<string, Participant[]>()
+  for (const person of store.state.people) {
+    let list = grouped.get(person.roomId)
+    if (!list) {
+      list = []
+      grouped.set(person.roomId, list)
+    }
+    list.push(person)
+  }
+  const nextMap = new Map<string, Participant[]>()
+  for (const [roomId, list] of grouped) {
+    const prev = peopleByRoomCache.get(roomId)
+    nextMap.set(roomId, sameParticipantList(prev, list) ? prev! : list)
+  }
+  peopleByRoomCache.clear()
+  for (const [roomId, list] of nextMap) peopleByRoomCache.set(roomId, list)
+  return nextMap
+})
+
+const people = (id: string) => peopleByRoom.value.get(id) ?? EMPTY_PEOPLE
+const currentPeople = computed(() => (current.value ? people(current.value.id) : EMPTY_PEOPLE))
+function onThreadBack() {
+  list.value = true
+}
+function onThreadExpandSidebar() {
+  fold(false)
+}
+function startGroupFromCurrent() {
+  if (!current.value) return
+  start(
+    currentPeople.value
+      .map((p) => p.memberId)
+      .filter((id) => id !== me.value),
+    true,
+  )
+}
 const isSelfRoom = (r: Room) =>
   Boolean(r.isSelfChat || (r.direct && !people(r.id).some((p) => p.memberId !== me.value)))
 const selfDisplayName = computed(
@@ -558,6 +626,7 @@ onBeforeUnmount(() => {
   generation++
   poll.stop()
   store.pruneChatImagesExcept()
+  peopleByRoomCache.clear()
   window.removeEventListener('online', resume)
 })
 </script>
@@ -816,7 +885,7 @@ onBeforeUnmount(() => {
       :key="session.account?.accountId + ':' + me + ':' + current.id + ':' + current.joinedSeq"
       :room="current"
       :title="name(current)"
-      :people="people(current.id)"
+      :people="currentPeople"
       :contacts="contacts"
       :visible="!list && !creating && pageVisible"
       :focus-message="focusMessage"
@@ -824,18 +893,10 @@ onBeforeUnmount(() => {
       :other-unread-count="otherUnreadCount"
       :other-muted-unread="otherMutedUnread"
       @contacts="loadContacts"
-      @back="list = true"
-      @expand-sidebar="fold(false)"
+      @back="onThreadBack"
+      @expand-sidebar="onThreadExpandSidebar"
       @located-message="onLocatedMessage"
-      @group="
-        () => {
-          start(
-            people(current!.id)
-              .map((p) => p.memberId)
-              .filter((id) => id !== me), true,
-          )
-        }
-      "
+      @group="startGroupFromCurrent"
     />
     <div v-else class="im-blank">
       <p v-if="target && !store.error" role="status">正在打开会话…</p>

@@ -210,14 +210,14 @@ describe('沟通 · 私聊与群聊', () => {
     const store = useConversations()
     const room = { ...direct, joinedSeq: 1 }
     const page = { messages: [], reactions: [] }
-    store.state.rooms = [room]
+    store.state = { ...store.state, rooms: [room] }
     store.rememberPage(room, page)
     expect(store.recentPage(room)?.page).toEqual(page)
     expect(store.recentPage({ ...room, joinedSeq: 3 })).toBeUndefined()
     vi.spyOn(im, 'inbox').mockResolvedValue({ rooms: [], people: [], calls: [] })
     await store.refresh()
     expect(store.recentPage(room)).toBeUndefined()
-    store.state.rooms = [room]
+    store.state = { ...store.state, rooms: [room] }
     store.rememberPage(room, page)
     login('b')
     expect(store.recentPage(room)).toBeUndefined()
@@ -382,7 +382,7 @@ describe('沟通 · 私聊与群聊', () => {
     const imgUrl = im.fileUrl('room-a', 10)
 
     const store1 = useConversations()
-    store1.state.rooms = [roomA]
+    store1.state = { ...store1.state, rooms: [roomA] }
     expect(store1.chatImageCacheEnabled()).toBe(true)
     expect(store1.resolveChatImage(imgUrl)).toBe('')
     await vi.waitFor(() => {
@@ -394,7 +394,7 @@ describe('沟通 · 私聊与群聊', () => {
     setActivePinia(createPinia())
     login('a')
     const store2 = useConversations()
-    store2.state.rooms = [roomA]
+    store2.state = { ...store2.state, rooms: [roomA] }
     expect(store2.resolveChatImage(imgUrl)).toBe('')
     await vi.waitFor(() => {
       expect(store2.resolveChatImage(imgUrl)).toBe('blob:img-2')
@@ -560,7 +560,7 @@ describe('沟通 · 私聊与群聊', () => {
       pinned: false,
       preview: '消息3',
     } as im.Room
-    store.state.rooms = [roomA]
+    store.state = { ...store.state, rooms: [roomA] }
     const mk = (seq: number): im.Message => ({
       seq,
       senderId: 'other',
@@ -614,7 +614,7 @@ describe('沟通 · 私聊与群聊', () => {
       pinned: false,
       preview: '回复你',
     } as im.Room
-    store.state.rooms = [roomA]
+    store.state = { ...store.state, rooms: [roomA] }
     const pageData: im.Page = {
       messages: [
         {

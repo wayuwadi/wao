@@ -496,6 +496,8 @@ describe('WAO 群聊原生接入 Orca 数字分身 UI', () => {
 
     // P1-1a: 点击折叠成果卡悬停「引用回复」→ 优先展示去 Markdown 后的标题与摘要（底栏 CTA 已升级为「分支回复」）
     expect(wrapper.get('[data-seq="10"]').text()).toContain('分支回复')
+    await wrapper.get('[data-seq="10"]').trigger('pointerenter')
+    await flushPromises()
     const cardQuoteBtn = wrapper.get('[data-seq="10"] button.im-quick-reply')
     await cardQuoteBtn.trigger('click')
     await flushPromises()
@@ -510,6 +512,8 @@ describe('WAO 群聊原生接入 Orca 数字分身 UI', () => {
     expect(sentQuoteExcerpt).not.toMatch(/[#*\-]/)
 
     // P1-1b: 点击无 cardTitle/cardSummary 的短分身回复悬停「引用回复」→ 剥离原始 Markdown
+    await wrapper.get('[data-seq="11"]').trigger('pointerenter')
+    await flushPromises()
     const shortQuoteBtn = wrapper.get('[data-seq="11"] button.im-quick-reply')
     await shortQuoteBtn.trigger('click')
     await flushPromises()

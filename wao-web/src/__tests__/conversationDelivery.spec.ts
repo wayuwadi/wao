@@ -108,9 +108,12 @@ describe('聊天发送与阅读', () => {
   })
   it('将他人的消息转为自己的收集箱任务，等待回执期间不重复提交', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 1))
+    vi.spyOn(api, 'recordConversionsBatch').mockResolvedValue([])
     const submission = defer<unknown>()
     addTask.mockReturnValueOnce(submission.promise)
     await start(room, document.body)
+    await w.get('[data-seq="1"]').trigger('pointerenter')
+    await flushPromises()
     const button = w.get('[aria-label="转待办"]')
     await button.trigger('click')
     await button.trigger('click')
@@ -127,6 +130,8 @@ describe('聊天发送与阅读', () => {
     addTask.mockClear().mockResolvedValueOnce({ task: { id: 'saved-locally' }, persisted: false })
     taskSaveState.mockReturnValueOnce('failed').mockReturnValueOnce('saved')
     await start(room, document.body)
+    await w.get('[data-seq="1"]').trigger('pointerenter')
+    await flushPromises()
     const button = w.get('[aria-label="转待办"]')
     await button.trigger('click')
     await flushPromises()
@@ -1074,7 +1079,7 @@ describe('聊天发送与阅读', () => {
   it('快速重开直接显示缓存，序号前进后后台拉取最新消息', async () => {
     const r = { ...room, lastSeq: 61, unread: 3 }
     const store = useConversations()
-    store.state.rooms = [r]
+    store.state = { ...store.state, rooms: [r] }
     const latest = defer<api.Page>()
     const messages = vi.spyOn(api, 'messages').mockResolvedValueOnce(page(2, 61)).mockReturnValue(latest.promise)
     await start(r)
@@ -1096,7 +1101,7 @@ describe('聊天发送与阅读', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const store = useConversations()
     const current = { ...room, lastSeq: 5, unread: 1, latestUnreadSeq: 4 }
-    store.state.rooms = [current]
+    store.state = { ...store.state, rooms: [current] }
     store.rememberPage({ ...current, lastSeq: 3 }, page(1, 3))
     const live = defer<api.Page>()
     vi.spyOn(api, 'messages').mockReturnValue(live.promise)
@@ -2271,7 +2276,7 @@ describe('聊天发送与阅读', () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const send = vi.spyOn(api, 'send').mockResolvedValue(1)
     const store = useConversations()
-    store.state.latestClientVersion = '2.0.0-alpha.1537'
+    store.state = { ...store.state, latestClientVersion: '2.0.0-alpha.1537' }
     w = mount(RoomThread, {
       props: {
         room,
@@ -2406,12 +2411,12 @@ describe('聊天发送与阅读', () => {
     const draft = w.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
     await draft.setValue('已有草稿')
     const focus = vi.spyOn(draft.element, 'focus')
-    const reply = w.get('[data-seq="1"] .im-hover-tools .im-quick-reply')
-
     expect(w.find('[aria-label="语音通话"], [aria-label="视频通话"]').exists()).toBe(false)
     const row = w.get('[data-seq="1"]')
-    const tools = row.get<HTMLElement>('.im-hover-tools').element
     await row.trigger('pointerenter')
+    await flushPromises()
+    const tools = row.get<HTMLElement>('.im-hover-tools').element
+    const reply = w.get('[data-seq="1"] .im-hover-tools .im-quick-reply')
     expect(tools.getAttribute('aria-label')).toBe('消息快捷操作')
     expect(reply.attributes('aria-label')).toBe('引用回复')
     await reply.trigger('click')
@@ -2438,7 +2443,7 @@ describe('聊天发送与阅读', () => {
     const recall = vi.spyOn(api, 'change').mockReturnValue(response.promise)
     const store = useConversations()
     const currentRoom = { ...room, lastSeq: 3, readSeq: 3 }
-    store.state.rooms = [currentRoom]
+    store.state = { ...store.state, rooms: [currentRoom] }
     await start(currentRoom)
     const reads = messages.mock.calls.length
     const refreshes = vi.mocked(store.refresh).mock.calls.length
@@ -2507,7 +2512,7 @@ describe('聊天发送与阅读', () => {
   it('冷启动挂起网络请求期间，本机缓存到达后立即渲染消息不再提示加载中', async () => {
     const store = useConversations()
     const r = { ...room, lastSeq: 12, joinedSeq: 0 }
-    store.state.rooms = [r]
+    store.state = { ...store.state, rooms: [r] }
     const pending = defer<api.Page>()
     vi.spyOn(api, 'messages').mockReturnValue(pending.promise)
     await start(r)
@@ -2548,6 +2553,8 @@ describe('聊天发送与阅读', () => {
       ],
     })
 
+    await w.get('article[data-seq="1"]').trigger('pointerenter')
+    await flushPromises()
     w.get('article[data-seq="1"] button[aria-label="点赞"]').element.dispatchEvent(
       new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
     )
@@ -2619,6 +2626,8 @@ describe('聊天发送与阅读', () => {
   it('长引用与正文共用滚动区，输入末尾跟随光标，编辑中段时不跳到底部', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 1))
     await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+    await w.get('[data-seq="1"]').trigger('pointerenter')
+    await flushPromises()
     await w.get('[data-seq="1"] .im-quick-reply').trigger('click')
     const viewport = w.get<HTMLElement>('.im-compose-scroll')
     expect(viewport.find('.im-quote-compose').exists()).toBe(true)
@@ -2628,12 +2637,14 @@ describe('聊天发送与阅读', () => {
     Object.defineProperty(input.element, 'scrollHeight', { value: 650 })
     input.element.focus()
     await input.setValue('连续输入'.repeat(80))
+    await new Promise((r) => requestAnimationFrame(r))
     await flushPromises()
     expect(input.element.style.height).toBe('650px')
     expect(viewport.element.scrollTop).toBe(720)
     viewport.element.scrollTop = 50
     input.element.setRangeText('修改', 5, 6, 'end')
     await input.trigger('input')
+    await new Promise((r) => requestAnimationFrame(r))
     await flushPromises()
     expect(viewport.element.scrollTop).toBe(50)
   })
@@ -2697,6 +2708,8 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
 
     const sending = w.get('[data-outgoing="sending"]')
+    await sending.trigger('pointerenter')
+    await flushPromises()
     expect(sending.find('.im-hover-tools').exists()).toBe(true)
     expect(sending.find('.im-receipt').exists()).toBe(false)
 
@@ -2721,6 +2734,8 @@ describe('聊天发送与阅读', () => {
     expect(w.get('.im-quote-compose').text()).toContain('丝滑发送消息')
     await w.get('.im-quote-dismiss').trigger('click')
 
+    await sending.trigger('pointerenter')
+    await flushPromises()
     await sending.get('.im-hover-tools .im-quick-reply').trigger('click')
     await flushPromises()
     expect(w.find('.im-quote-compose').exists()).toBe(true)
@@ -2769,6 +2784,8 @@ describe('聊天发送与阅读', () => {
     await w.setProps({ visible: true })
     await flushPromises()
 
+    await w.get('[data-seq="1"]').trigger('pointerenter')
+    await flushPromises()
     w.get('[data-seq="1"] .im-hover-tools button[aria-label="点赞"]')
       .element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
     await flushPromises()
@@ -2881,6 +2898,8 @@ describe('聊天发送与阅读', () => {
       window.waoDesktop = { localFirst: true, sync: desktopSync } as never
 
       await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+      await w.get('[data-seq="1"]').trigger('pointerenter')
+      await flushPromises()
       await w.get('[data-seq="1"] [aria-label="转待办"]').trigger('click')
       await flushPromises()
       expect(materializeSpy).toHaveBeenCalledWith('r', { target: 'todo', attachments: [{ seq: 1, idx: 0 }] })
@@ -3079,6 +3098,8 @@ describe('聊天发送与阅读', () => {
       addNote.mockReset().mockResolvedValueOnce('note-1').mockResolvedValueOnce('note-2')
 
       await start({ ...room, lastSeq: 2, readSeq: 2 }, document.body)
+      await w.get('[data-seq="1"]').trigger('pointerenter')
+      await flushPromises()
       await w.get('[data-seq="1"] [aria-label="更多操作"]').trigger('click')
       await flushPromises()
       document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转小记"]')!.click()
@@ -3127,10 +3148,14 @@ describe('聊天发送与阅读', () => {
       addNote.mockReset().mockReturnValueOnce(firstAttempt.promise).mockResolvedValueOnce('note-retry')
 
       await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+      await w.get('[data-seq="1"]').trigger('pointerenter')
+      await flushPromises()
       await w.get('[data-seq="1"] [aria-label="更多操作"]').trigger('click')
       await flushPromises()
       const menuNoteBtn = document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转小记"]')!
       menuNoteBtn.click()
+      await flushPromises()
+      await w.get('[data-seq="1"]').trigger('pointerenter')
       await flushPromises()
       await w.get('[data-seq="1"] [aria-label="更多操作"]').trigger('click')
       await flushPromises()
@@ -3148,6 +3173,8 @@ describe('聊天发送与阅读', () => {
       expect(useToastHost().items.some((item) => item.text.includes('转小记失败'))).toBe(true)
 
       // 第二次失败仍保留相同 noteId
+      await w.get('[data-seq="1"]').trigger('pointerenter')
+      await flushPromises()
       await w.get('[data-seq="1"] [aria-label="更多操作"]').trigger('click')
       await flushPromises()
       document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转小记"]')!.click()
@@ -3157,6 +3184,8 @@ describe('聊天发送与阅读', () => {
       expect(w.find('[data-seq="1"] .im-conv-chip.is-note').exists()).toBe(false)
 
       // 第三次成功复用相同 noteId 并贴标
+      await w.get('[data-seq="1"]').trigger('pointerenter')
+      await flushPromises()
       await w.get('[data-seq="1"] [aria-label="更多操作"]').trigger('click')
       await flushPromises()
       document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转小记"]')!.click()
@@ -3195,6 +3224,8 @@ describe('聊天发送与阅读', () => {
       addNote.mockReset().mockResolvedValueOnce('note-lf-1')
 
       await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+      await w.get('[data-seq="1"]').trigger('pointerenter')
+      await flushPromises()
       await w.get('[data-seq="1"] [aria-label="更多操作"]').trigger('click')
       await flushPromises()
       document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转小记"]')!.click()
@@ -3287,6 +3318,8 @@ describe('聊天发送与阅读', () => {
       await start({ ...room, lastSeq: 3660, readSeq: 3660 }, document.body)
 
       // 物化失败时不调用 addTask、不贴假标，并显示错误提示
+      await w.get('[data-seq="3658"]').trigger('pointerenter')
+      await flushPromises()
       await w.get('[data-seq="3658"] [aria-label="转待办"]').trigger('click')
       await flushPromises()
       expect(addTask).not.toHaveBeenCalled()
@@ -3305,6 +3338,8 @@ describe('聊天发送与阅读', () => {
       expect(addTask.mock.calls[0]?.[0].desc).not.toMatch(/\nimage\.png$/)
 
       // 纯通用图名（seq 3659）：待办标题优化为「测试 · 图片待办」，不再是裸 image.png
+      await w.get('[data-seq="3659"]').trigger('pointerenter')
+      await flushPromises()
       await w.get('[data-seq="3659"] [aria-label="转待办"]').trigger('click')
       await flushPromises()
       expect(addTask).toHaveBeenLastCalledWith(
@@ -4060,6 +4095,8 @@ describe('聊天发送与阅读', () => {
       addTask.mockReset().mockResolvedValueOnce({ task: { id: 'todo-unmount-1' }, persisted: true })
 
       await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+      await w.get('[data-seq="1"]').trigger('pointerenter')
+      await flushPromises()
       await w.get('[data-seq="1"] [aria-label="转待办"]').trigger('click')
       await flushPromises()
       expect(desktopSync).toHaveBeenCalledWith('conversion')
@@ -4381,7 +4418,7 @@ describe('聊天发送与阅读', () => {
   it('切房间或卸载重挂后：非底部离开精准恢复原窗口与锚点位置，贴底离开切回仍贴底', async () => {
     const store = useConversations()
     const longRoom: api.Room = { ...room, lastSeq: 120, readSeq: 120 }
-    store.state.rooms = [longRoom]
+    store.state = { ...store.state, rooms: [longRoom] }
     const messagesSpy = vi.spyOn(api, 'messages').mockImplementation(async (_id, before) => {
       if (before === undefined) return page(61, 120)
       const end = Math.max(1, before - 1)
@@ -4423,6 +4460,7 @@ describe('聊天发送与阅读', () => {
     bindStreamGeometry(log1, () => top1, (v) => { top1 = v }, () => w.findAll('article[data-seq]').length)
     top1 = 24 * 60 + 12 // seq 25 在容器顶部上方 12px（offsetTop = -12）
     await w.get('[role="log"]').trigger('scroll')
+    await new Promise((resolve) => setTimeout(resolve, 180))
     expect(store.getRoomViewport(longRoom)).toMatchObject({ mode: 'anchor', seq: 25, offsetTop: -12 })
 
     // 卸载（模拟切房间或组件卸载重挂）

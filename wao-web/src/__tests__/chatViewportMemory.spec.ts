@@ -152,6 +152,7 @@ describe('CommunicationView 聊天离开位置记忆与旧深链不回弹', () =
     bindLog(logA1)
     logA1.scrollTop = 19 * rowHeight + 10
     await wrapper.get('[role="log"]').trigger('scroll')
+    await new Promise((resolve) => setTimeout(resolve, 180))
     expect(store.getRoomViewport(roomA)).toMatchObject({ mode: 'anchor', seq: 20, offsetTop: -10 })
 
     // 切换到房间 B，再切回房间 A（此时 URL query 仍残留 room=room-a&message=2）
@@ -247,6 +248,7 @@ describe('CommunicationView 聊天离开位置记忆与旧深链不回弹', () =
     // 1. 用户先上滚停在旧消息处（anchor 态），显示「回到最新 ↓」
     scrollTop = 6 * rowHeight
     await wrapper.get('[role="log"]').trigger('scroll')
+    await new Promise((resolve) => setTimeout(resolve, 180))
     expect(store.getRoomViewport(roomA)?.mode).toBe('anchor')
     expect(wrapper.text()).toContain('回到最新')
 
@@ -276,6 +278,7 @@ describe('CommunicationView 聊天离开位置记忆与旧深链不回弹', () =
     await wrapper.get('[role="log"]').trigger('wheel')
     scrollTop = 4 * rowHeight
     await wrapper.get('[role="log"]').trigger('scroll')
+    await new Promise((resolve) => setTimeout(resolve, 180))
     await flushPromises()
     expect(scrollTop).toBe(4 * rowHeight)
     expect(store.getRoomViewport(roomA)?.mode).toBe('anchor')
@@ -449,6 +452,7 @@ describe('CommunicationView 聊天离开位置记忆与旧深链不回弹', () =
     // 初始贴底：触发一次 bottom 态滚动，确认 viewport = bottom
     scrollTop = 30 * rowHeight - 300
     await wrapper.get('[role="log"]').trigger('scroll')
+    await new Promise((resolve) => setTimeout(resolve, 180))
     expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
 
     // 1. 窗口隐藏期间（document.hidden=true）有新消息到达（unread=0 如自己发喝水），同时图片异步撑高 260px
@@ -564,6 +568,7 @@ describe('CommunicationView 聊天离开位置记忆与旧深链不回弹', () =
 
     scrollTop = 30 * rowHeight - clientHeight // 1300
     await wrapper.get('[role="log"]').trigger('scroll')
+    await new Promise((resolve) => setTimeout(resolve, 180))
     expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
     expect(wrapper.text()).not.toContain('回到最新')
 
@@ -671,6 +676,7 @@ describe('CommunicationView 聊天离开位置记忆与旧深链不回弹', () =
 
     // 先在贴底态确认 bottom
     await wrapper.get('[role="log"]').trigger('scroll')
+    await new Promise((resolve) => setTimeout(resolve, 180))
     expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
 
     // 模拟多行输入触发 syncEditorSize：height='auto' 读取 scrollHeight 时 .im-stream 临时缩高并产生 scrollTop 夹紧与缩高竞态
@@ -760,6 +766,7 @@ describe('CommunicationView 聊天离开位置记忆与旧深链不回弹', () =
     await wrapper.get('[role="log"]').trigger('wheel')
     scrollTop = 7 * rowHeight
     await wrapper.get('[role="log"]').trigger('scroll')
+    await new Promise((resolve) => setTimeout(resolve, 180))
     expect(store.getRoomViewport(roomA)?.mode).toBe('anchor')
     expect(wrapper.text()).toContain('回到最新')
 

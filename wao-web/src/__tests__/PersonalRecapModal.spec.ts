@@ -330,7 +330,8 @@ describe('PersonalRecapModal', () => {
     weread.reset()
     vi.mocked(fetchVoiceRecordings).mockRejectedValueOnce(new Error('录音服务暂时不可用'))
     vi.mocked(ensureSelfRoom).mockRejectedValueOnce(new Error('no self room'))
-    useConversations().state.rooms = []
+    const conv = useConversations()
+    conv.state = { ...conv.state, rooms: [] }
 
     const router = makeRouter()
     const wrapper = mount(PersonalRecapModal, {

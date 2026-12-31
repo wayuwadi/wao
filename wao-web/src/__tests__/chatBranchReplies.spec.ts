@@ -509,6 +509,8 @@ describe('chat-branch-v1 UI & SSE isolation', () => {
     expect(wrapper.get('[data-testid="chat-branch-summary-pill"]').text()).toContain('思考中…')
 
     // 点击普通消息悬停工具条的「分支回复」按钮打开右侧抽屉
+    await wrapper.findAll('article.im-message')[0]!.trigger('pointerenter')
+    await flushPromises()
     await wrapper.findAll('button.im-quick-branch')[0]!.trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="chat-branch-drawer"]').exists()).toBe(true)

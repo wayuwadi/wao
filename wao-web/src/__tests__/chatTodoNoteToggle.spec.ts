@@ -382,6 +382,8 @@ describe('聊天消息快捷「转待办 / 转小记」二次点击取消（Togg
     await row1.trigger('pointerenter')
     await flushPromises()
 
+    await row1.trigger('pointerenter')
+    await flushPromises()
     await row1.get('.im-hover-tools button[aria-label="取消待办"]').trigger('click')
     await flushPromises()
 

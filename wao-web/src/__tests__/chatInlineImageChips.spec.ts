@@ -498,7 +498,7 @@ describe('RoomThread 方案 A 图文混排与双向联动闭环', () => {
     // 给 store 注入另一个会话以测试转发抽屉
     const { useConversations } = await import('@/stores/conversations')
     const convStore = useConversations()
-    convStore.state.rooms = [room, targetRoom]
+    convStore.state = { ...convStore.state, rooms: [room, targetRoom] }
     await nextTick()
 
     await wrapper.get('article[data-seq="1"]').trigger('pointerenter')

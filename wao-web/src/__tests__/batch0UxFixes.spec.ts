@@ -406,6 +406,8 @@ describe('B0-3 消息悬停快捷操作条瘦身重构、3 表情记忆与单键
     wrapper = await mountThread(makeMessages(3))
 
     const row1 = wrapper.get('article[data-seq="1"]')
+    await row1.trigger('pointerenter')
+    await flushPromises()
     const quickBtns = row1.findAll('.im-hover-tools .im-ht-emoji')
     expect(quickBtns.map((b) => b.attributes('aria-label'))).toEqual(['OK', '点赞', '在看'])
 

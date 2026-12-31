@@ -200,7 +200,8 @@ const positionStyle = computed(() =>
   position: absolute;
   z-index: 6;
   top: -22px;
-  right: 8px;
+  left: var(--im-hover-left, auto);
+  right: var(--im-hover-right, 8px);
   display: inline-flex;
   align-items: center;
   gap: 2px;

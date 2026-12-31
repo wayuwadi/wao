@@ -169,9 +169,13 @@ describe('左下角铃铛通知中心直达面板', () => {
     expect(trigger.attributes('data-bell-priority')).toBe('P5')
 
     // 切回「动态与通知」并测试未读消息快捷条
-    useConversations().state.rooms = [
-      { id: 'r1', unread: 3, muted: false } as ReturnType<typeof useConversations>['state']['rooms'][number],
-    ]
+    const conversations = useConversations()
+    conversations.state = {
+      ...conversations.state,
+      rooms: [
+        { id: 'r1', unread: 3, muted: false } as ReturnType<typeof useConversations>['state']['rooms'][number],
+      ],
+    }
     const notifyTab = [...panel.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((btn) =>
       btn.textContent?.includes('动态与通知'),
     )!

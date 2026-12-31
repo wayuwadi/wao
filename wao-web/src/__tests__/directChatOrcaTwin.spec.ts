@@ -431,12 +431,16 @@ describe('WAO 双人私聊原生支持 @数字分身', () => {
 
     // 引用自己的分身（canInvoke: true）-> 显示自动免 @ 续聊提示（成果卡底栏 CTA 已升级为「分支回复」）
     expect(wrapper.get('[data-seq="11"]').text()).toContain('分支回复')
+    await wrapper.get('[data-seq="11"]').trigger('pointerenter')
+    await flushPromises()
     await wrapper.get('[data-seq="11"] button.im-quick-reply').trigger('click')
     await flushPromises()
     expect(wrapper.find('.im-quote-twin-hint').exists()).toBe(true)
     expect(wrapper.get('.im-quote-twin-hint').text()).toContain('发送即自动免 @ 续聊「林晨·分身」')
 
     // 引用未授权的对方分身（canInvoke: false）-> 仅普通引用讨论，不误提示免 @ 续聊
+    await wrapper.get('[data-seq="12"]').trigger('pointerenter')
+    await flushPromises()
     await wrapper.get('[data-seq="12"] button.im-quick-reply').trigger('click')
     await flushPromises()
     expect(wrapper.find('.im-quote-twin-hint').exists()).toBe(false)

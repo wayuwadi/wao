@@ -172,8 +172,7 @@ describe('Batch 3 聊天模块深度修复回归守护', () => {
     const sendSpy = vi.spyOn(api, 'send').mockResolvedValue(99)
     const targetRoom: api.Room = { ...groupRoom, id: 'room-target', title: '目标群' }
     const convStore = useConversations()
-    convStore.state.rooms = [groupRoom, targetRoom]
-    convStore.state.people = people
+    convStore.state = { ...convStore.state, rooms: [groupRoom, targetRoom], people }
 
     const router = createRouter({
       history: createMemoryHistory(),

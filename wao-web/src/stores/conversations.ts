@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowReactive, watch } from 'vue'
+import { computed, ref, shallowReactive, shallowRef, watch } from 'vue'
 import type { Activity, MemberPresence, PresenceChangedEvent } from '@/api/presence'
 import { PRESENCE_WAKE_EVENT } from './presence'
 import { normalizeMemberPresence } from '@/utils/presenceClient'
@@ -294,7 +294,7 @@ function canFetchAssets(): boolean {
 
 export const useConversations = defineStore('conversations', () => {
   const session = useSessionStore()
-  const state = ref<Inbox>({ rooms: [], people: [], calls: [] })
+  const state = shallowRef<Inbox>({ rooms: [], people: [], calls: [] })
   const ready = ref(false),
     error = ref('')
   // 按房间保留最近一页消息，供切换房间或跨组件挂载时秒开复用。
@@ -1503,10 +1503,13 @@ export const useConversations = defineStore('conversations', () => {
     }
     const existing = typingByRoom.value[roomId] ?? []
     const idx = existing.findIndex((t) => t.memberId === item.memberId)
-    const nextList = idx >= 0
-      ? existing.map((t, i) => (i === idx ? entry : t))
-      : [...existing, entry]
-    typingByRoom.value = { ...typingByRoom.value, [roomId]: nextList }
+    const prev = idx >= 0 ? existing[idx] : undefined
+    if (!prev || prev.memberName !== memberName) {
+      const nextList = idx >= 0
+        ? existing.map((t, i) => (i === idx ? entry : t))
+        : [...existing, entry]
+      typingByRoom.value = { ...typingByRoom.value, [roomId]: nextList }
+    }
     const timer = setTimeout(() => {
       typingTimers.delete(key)
       clearMemberTyping(roomId, item.memberId)

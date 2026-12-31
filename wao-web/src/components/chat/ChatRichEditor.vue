@@ -603,6 +603,27 @@ const inlineImage = Node.create({
   },
 })
 
+let lastEmittedText = props.text
+let lastEmittedHtml = props.html
+let lastCaretDoc: unknown
+let lastCaretFrom = -1
+let lastCaretTo = -1
+
+function emitCaretOnce(ed: {
+  state: { doc: unknown; selection: { from: number; to: number } }
+  view: { composing: boolean }
+}) {
+  if (ed.view.composing) return
+  const { doc, selection } = ed.state
+  if (doc === lastCaretDoc && selection.from === lastCaretFrom && selection.to === lastCaretTo) {
+    return
+  }
+  lastCaretDoc = doc
+  lastCaretFrom = selection.from
+  lastCaretTo = selection.to
+  emit('caret')
+}
+
 const editor = useEditor({
   editable: !props.readonly,
   extensions: [
@@ -622,6 +643,7 @@ const editor = useEditor({
   editorProps: {
     handleDOMEvents: {
       compositionend() {
+        lastCaretDoc = undefined
         queueMicrotask(() => emit('caret'))
         return false
       },
@@ -637,15 +659,17 @@ const editor = useEditor({
     emit('focus')
   },
   onUpdate({ editor }) {
-    emit(
-      'change',
-      stripZeroWidthSpaces(editor.getText({ blockSeparator: '\n' })),
-      stripZeroWidthSpaces(editor.getHTML()),
-    )
-    if (!editor.view.composing) emit('caret')
+    const nextText = stripZeroWidthSpaces(editor.getText({ blockSeparator: '\n' }))
+    const nextHtml = stripZeroWidthSpaces(editor.getHTML())
+    if (nextText !== lastEmittedText || nextHtml !== lastEmittedHtml) {
+      lastEmittedText = nextText
+      lastEmittedHtml = nextHtml
+      emit('change', nextText, nextHtml)
+    }
+    emitCaretOnce(editor)
   },
   onSelectionUpdate({ editor }) {
-    if (!editor.view.composing) emit('caret')
+    emitCaretOnce(editor)
   },
 })
 

@@ -10,19 +10,15 @@ import { useSessionStore } from '@/stores/session'
 import ConversationDailyArchiveSettings from '@/components/capabilities/ConversationDailyArchiveSettings.vue'
 import DirectPresencePill from './DirectPresencePill.vue'
 import TypingIndicatorDots from './TypingIndicatorDots.vue'
-import WeReadQuoteCard from './WeReadQuoteCard.vue'
 import { fetchWeReadPeerReading, type WeReadPeerReading } from '@/api/weread'
 import {
   createNativeTypingPoller,
   createTypingSender,
   formatTypingText,
 } from '@/utils/chatTyping'
-import { drinkBody, drinkHtml } from '@/stores/waterReminder'
-import WaterMessageEffect from './WaterMessageEffect.vue'
 import ChatHistoryPanel from './ChatHistoryPanel.vue'
 import DirectRhythmBar from './DirectRhythmBar.vue'
 import DirectMediaTopbarControls from './media/DirectMediaTopbarControls.vue'
-import DirectCallMessageBubble from './media/DirectCallMessageBubble.vue'
 import DirectMediaCompanionBar from './media/DirectMediaCompanionBar.vue'
 import DirectMediaScreenStage from './media/DirectMediaScreenStage.vue'
 import { resolveDirectMediaPeer, useDirectMedia } from '@/stores/directMedia'
@@ -31,14 +27,12 @@ import WaoTimeStatusPill from '@/components/waoTime/WaoTimeStatusPill.vue'
 import { roomReadTarget, useConversations, type RoomViewportSnapshot } from '@/stores/conversations'
 import { useDataStore } from '@/stores/data'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
+import { useCurrentDay } from '@/composables/now'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
-import MessageReadReceipt from './MessageReadReceipt.vue'
-import MessageConversionBadges from './MessageConversionBadges.vue'
-import ChatAiAnswerView from './ChatAiAnswerView.vue'
-import ChatBranchSummaryPill from './ChatBranchSummaryPill.vue'
 import ChatBranchDrawer from './ChatBranchDrawer.vue'
+import ChatMessageStream, { type ChatTimelineItem } from './ChatMessageStream.vue'
+import { createChatMessageTimeFormatter, localDayBoundsForIso } from '@/utils/chatMessageTime'
 import { hasBranchUnread, markBranchSeen, recordBranchIncoming } from '@/utils/chatBranchUnread'
-import OrcaTwinMessageView from './OrcaTwinMessageView.vue'
 import { copyText } from '@/utils/clipboard'
 import {
   copyChatMarkdownWithToast,
@@ -70,10 +64,7 @@ import {
 } from '@/utils/orderedListContinue'
 import ChatRichEditor from './ChatRichEditor.vue'
 import ChatDraftMediaStrip, { type DraftMediaItem } from './ChatDraftMediaStrip.vue'
-import InlineMessageEditor from './InlineMessageEditor.vue'
-import TaskCommentMentionCard from './TaskCommentMentionCard.vue'
 import ReactionPalette from './ReactionPalette.vue'
-import ReactionBadge from './ReactionBadge.vue'
 import GroupConversationTabs from './GroupConversationTabs.vue'
 import GroupMembers from './GroupMembers.vue'
 import GroupProfile from './GroupProfile.vue'
@@ -85,16 +76,13 @@ import { accessAttachmentDraft, type StoredAttachmentDraft } from '@/utils/chatA
 import { safeChatHtml, stripMarkdownForPreview } from '@/utils/chatFormatting'
 import { plainPreview } from '@/utils/plainPreview'
 import { useMessageLinks } from '@/composables/messageLinks'
-import ChatMessageText from './ChatMessageText.vue'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
-import MessageHoverToolbar from './MessageHoverToolbar.vue'
 import {
   applySelectToHere,
   applyShiftClickSelect,
   computeDragSweepSelection,
   MAX_MULTI_SELECT_MESSAGES,
   rangeSelectHint,
-  rangeSelectLabel,
   type MultiSelectItem,
 } from '@/utils/chatMultiSelect'
 import { useQuickReactions } from '@/utils/chatQuickReactions'
@@ -104,12 +92,7 @@ import {
   HOVER_TOOLBAR_EDGE_PADDING,
 } from '@/utils/chatHoverToolbar'
 import { isChatEmoji, prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
-import ChatImage from './ChatImage.vue'
 import ChatImageViewer, { type ChatPhoto } from './ChatImageViewer.vue'
-import ChatFileCard from './ChatFileCard.vue'
-import ChatMessageCard from './ChatMessageCard.vue'
-import ChatLinkCard from './ChatLinkCard.vue'
-import ChatSnapshotCard from './ChatSnapshotCard.vue'
 import ChatShareDialog from './ChatShareDialog.vue'
 import { sourceForChatLink, type ChatSnapshot, type ShareSource } from '@/utils/chatSnapshot'
 import { chatFileKind } from '@/utils/chatFilePreview'
@@ -896,14 +879,23 @@ const isReactionOpenForKey = (key: string) =>
 let closeReactionTimer: ReturnType<typeof setTimeout>
 function documentFocusReaction() { document.querySelector<HTMLButtonElement>('.im-reaction-palette button')?.focus() }
 function keepReactions() { clearTimeout(closeReactionTimer) }
+const EMPTY_REACTIONS: readonly string[] = Object.freeze([])
+const reactionOpenKey = computed<string | null>(() =>
+  reactionMessage.value ? timelineKeyFor(reactionMessage.value, reactionPending.value) : null,
+)
 function closeReactions() {
   keepReactions()
   reactionMessage.value = undefined
   reactionPending.value = undefined
   reactionAnchor.value = undefined
-  if (hoveredRowKey.value !== toolbarAnchorRowKey.value && contextMenuSeq.value === null) {
+  if (
+    hoveredRowKey.value !== toolbarAnchorRowKey.value &&
+    focusedRowKey.value !== toolbarAnchorRowKey.value &&
+    contextMenuSeq.value === null
+  ) {
     toolbarAnchorRowKey.value = null
-    toolbarAnchorLeft.value = null
+    clearRowHoverPosition(activeMessageRow)
+    clearHoverGeometryCache()
     hoverToolbarLocked.value = false
   }
 }
@@ -941,17 +933,16 @@ function quickReact(message: im.Message, emoji: string, pending?: Outgoing) {
   }
   void reactTo(message, emoji, pending)
 }
-function ownReactionsForItem(m: im.Message, pending?: Outgoing): string[] {
+function ownReactionsForItem(m: im.Message, pending?: Outgoing): readonly string[] {
   if (pending && !pending.seq) {
-    return (pending.pendingReactions ?? [])
+    const pendingMine = (pending.pendingReactions ?? [])
       .filter((r) => r.memberId === me)
       .map((r) => r.emoji)
+    return pendingMine.length ? pendingMine : EMPTY_REACTIONS
   }
   const seq = pending?.seq || m.seq
-  if (!(seq > 0)) return []
-  return effectiveReactions.value
-    .filter((r) => r.seq === seq && r.memberId === me)
-    .map((r) => r.emoji)
+  if (!(seq > 0)) return EMPTY_REACTIONS
+  return ownReactionsBySeq.value.get(seq) ?? EMPTY_REACTIONS
 }
 const toolsMenu = ref<InstanceType<typeof ContextActionMenu>>()
 const shortcutKey = 'wao.im.sendShortcut.' + me
@@ -1127,8 +1118,6 @@ function replaceComposerSlashRange(range: ChatSlashTrigger | undefined, replacem
 function clearComposerDraft() {
   pendingInlineQueue.length = 0
   pendingInlineKeys.clear()
-  messageSegmentCache.clear()
-  messageBubbleSegmentCache.clear()
   draftFilePool.clear()
   draftOrderHint.clear()
   draftHoveredImageId.value = null
@@ -1149,6 +1138,14 @@ function clearComposerDraft() {
   closeSlashCapture(false)
   failure.value = ''
   multilineWrapped.value = false
+  lastAppliedEditorHeight = 0
+  lastEditorDraftLen = 0
+  lastSyncedMultiline = false
+  lastRichComposeHeight = 0
+  cancelRichHeightRaf()
+  draftNonce = ''
+  suppressNextEmptyPersist = true
+  persist()
   void nextTick(() => {
     editor.value?.focus()
     syncEditorSize()
@@ -1645,8 +1642,12 @@ const choosing = ref(false),
 const noteDrafts = conversationNoteDrafts(me, id, props.room.joinedSeq)
 let noteSelection = ''
 const draftKey = 'wao.im.draft.' + me + '.' + id + '.' + props.room.joinedSeq
-const draft = ref(''),
-  token = ref(crypto.randomUUID())
+const draft = ref('')
+let draftNonce: string = crypto.randomUUID()
+function ensureDraftNonce(): string {
+  if (!draftNonce) draftNonce = crypto.randomUUID()
+  return draftNonce
+}
 let alive = true,
   request = 0,
   readTo = props.room.readSeq
@@ -1673,23 +1674,67 @@ const composeMultiline = computed(() =>
   ),
 )
 const composeHintText = computed(() => (shiftSend.value ? 'Enter 换行' : 'Shift + Enter 换行'))
-let lastEditorHeight = 0
+let lastAppliedEditorHeight = 0
 let lastEditorDraftLen = 0
+let lastSyncedMultiline = false
+let editorSizeRaf = 0
+let editorSizeQueued = false
+let lastRichComposeHeight = 0
+let richHeightRaf = 0
+function cancelRichHeightRaf() {
+  if (richHeightRaf) {
+    cancelAnimationFrame(richHeightRaf)
+    richHeightRaf = 0
+  }
+}
+function cancelSyncEditorSizeRaf() {
+  editorSizeQueued = false
+  if (editorSizeRaf) {
+    cancelAnimationFrame(editorSizeRaf)
+    editorSizeRaf = 0
+  }
+}
 function syncEditorSize() {
+  cancelSyncEditorSizeRaf()
   if (!draft.value && !reply.value && !pendingReplyNonce.value && !attachments.value.length && !showFormat.value && !subject.value) {
     multilineWrapped.value = false
   }
   const el = editor.value
-  if (!el || formatted.value) return
-  if (expanded.value) {
-    if (el.style.height) el.style.height = ''
-    lastEditorHeight = 0
-    lastEditorDraftLen = draft.value.length
+  if (!el || formatted.value) {
+    lastAppliedEditorHeight = 0
+    lastEditorDraftLen = 0
+    lastSyncedMultiline = false
     return
   }
+  if (expanded.value) {
+    if (el.style.height) el.style.height = ''
+    lastAppliedEditorHeight = 0
+    lastEditorDraftLen = draft.value.length
+    lastSyncedMultiline = false
+    return
+  }
+  const isMultiline = composeMultiline.value
   const currentDraftLen = draft.value.length
-  const shrinking = currentDraftLen < lastEditorDraftLen
-  const needsAutoMeasure = lastEditorHeight === 0 || (shrinking && lastEditorHeight > 24)
+  const singleLinePlain =
+    !isMultiline &&
+    !lastSyncedMultiline &&
+    !draft.value.includes('\n') &&
+    lastAppliedEditorHeight > 0 &&
+    lastAppliedEditorHeight <= 34 &&
+    el.scrollHeight <= lastAppliedEditorHeight
+  if (singleLinePlain) {
+    lastEditorDraftLen = currentDraftLen
+    const viewport = el.parentElement
+    if (viewport && document.activeElement === el && el.selectionStart === el.value.length) {
+      viewport.scrollTop = viewport.scrollHeight
+    }
+    return
+  }
+  const shrinking = currentDraftLen < lastEditorDraftLen || (lastSyncedMultiline && !isMultiline)
+  const needsAutoMeasure =
+    lastAppliedEditorHeight === 0 ||
+    (shrinking && lastAppliedEditorHeight > 24) ||
+    (!isMultiline && lastAppliedEditorHeight > 34)
   if (needsAutoMeasure) {
     el.style.height = 'auto'
   }
@@ -1700,12 +1745,14 @@ function syncEditorSize() {
     multilineWrapped.value = true
   }
   lastEditorDraftLen = currentDraftLen
-  const heightChanged = nextHeight !== lastEditorHeight
+  lastSyncedMultiline = composeMultiline.value
+  const heightChanged = nextHeight !== lastAppliedEditorHeight
   if (heightChanged || needsAutoMeasure) {
     el.style.height = `${nextHeight}px`
-    lastEditorHeight = nextHeight
+    lastAppliedEditorHeight = nextHeight
   }
   if (heightChanged) {
+    armLayoutBottomGuard()
     const shouldKeepBottom =
       props.visible && !document.hidden && canFollowBottom() && hasUsableStreamLayout(stream.value)
     if (shouldKeepBottom) {
@@ -1720,8 +1767,6 @@ function syncEditorSize() {
     viewport.scrollTop = viewport.scrollHeight
   }
 }
-let editorSizeRaf = 0
-let editorSizeQueued = false
 function scheduleSyncEditorSize() {
   if (typeof requestAnimationFrame !== 'function') {
     void nextTick(syncEditorSize)
@@ -1732,11 +1777,27 @@ function scheduleSyncEditorSize() {
   const id = requestAnimationFrame(() => {
     editorSizeQueued = false
     editorSizeRaf = 0
+    if (!alive) return
     syncEditorSize()
   })
   if (editorSizeQueued) editorSizeRaf = id
 }
-watch([draft, formatted, expanded, composeMultiline, customComposeHeight], scheduleSyncEditorSize, { immediate: true })
+watch(composeMultiline, (next, prev) => {
+  if (prev && !next) lastAppliedEditorHeight = 0
+})
+watch([formatted, expanded, composeMultiline, customComposeHeight], () => {
+  if (!formatted.value) {
+    lastRichComposeHeight = 0
+    cancelRichHeightRaf()
+  }
+  void nextTick(syncEditorSize)
+}, { immediate: true })
+watch(draft, () => {
+  if (!draft.value && !reply.value && !pendingReplyNonce.value && !attachments.value.length && !showFormat.value && !subject.value) {
+    multilineWrapped.value = false
+  }
+  scheduleSyncEditorSize()
+})
 let composeResizeStartY = 0
 let composeResizeStartHeight = 0
 function moveComposeResize(event: PointerEvent) {
@@ -1937,10 +1998,10 @@ function onQuoteClick(m: im.Message) {
   }
   void jump(m.replySeq)
 }
-const time = (s: string) =>
-  new Date(s).toDateString() === new Date().toDateString()
-    ? s.slice(11, 16)
-    : s.slice(5, 16).replace('T', ' ')
+const todayIso = useCurrentDay()
+const localDayBounds = computed(() => localDayBoundsForIso(todayIso.value))
+const timeFormatter = createChatMessageTimeFormatter()
+const time = (s: string) => timeFormatter.format(s, localDayBounds.value)
 const messageMenu = ref<InstanceType<typeof ContextActionMenu>>()
 const contextMenuSeq = ref<number | string | null>(null)
 function onContextMenuPointerDown(event: PointerEvent) {
@@ -1961,9 +2022,14 @@ function clearContextMenuState() {
   window.removeEventListener('keydown', onContextMenuKeydown, true)
   window.removeEventListener('scroll', onContextMenuScroll, true)
   window.removeEventListener('resize', clearContextMenuState)
-  if (hoveredRowKey.value !== toolbarAnchorRowKey.value && !reactionMessage.value) {
+  if (
+    hoveredRowKey.value !== toolbarAnchorRowKey.value &&
+    focusedRowKey.value !== toolbarAnchorRowKey.value &&
+    !reactionMessage.value
+  ) {
     toolbarAnchorRowKey.value = null
-    toolbarAnchorLeft.value = null
+    clearRowHoverPosition(activeMessageRow)
+    clearHoverGeometryCache()
     hoverToolbarLocked.value = false
   }
 }
@@ -1980,6 +2046,16 @@ const isFailedPending = (pending?: Outgoing) => pending?.status === 'failed'
 const canQuote = (m: im.Message, pending?: Outgoing) =>
   !m.recalled && !isFailedPending(pending) && ((pending?.seq || m.seq) > 0 || Boolean(pending))
 const effectiveReactions = computed(() => outbox.applyReactions(id, reactions.value))
+const ownReactionsBySeq = computed<Map<number, readonly string[]>>(() => {
+  const result = new Map<number, string[]>()
+  for (const r of effectiveReactions.value) {
+    if (r.memberId !== me) continue
+    const list = result.get(r.seq)
+    if (list) list.push(r.emoji)
+    else result.set(r.seq, [r.emoji])
+  }
+  return result
+})
 const reactionGroups = computed(() => {
   const result = new Map<number, Map<string, string[]>>()
   const names = new Map(props.people.map(p => [p.memberId, p.name]))
@@ -1993,7 +2069,7 @@ const reactionGroups = computed(() => {
   return result
 })
 const ownReaction = (seq: number, emoji: string) =>
-  effectiveReactions.value.some((r) => r.seq === seq && r.memberId === me && r.emoji === emoji)
+  ownReactionsBySeq.value.get(seq)?.includes(emoji) ?? false
 
 function itemReactionMap(m: im.Message, pending?: Outgoing) {
   if (!pending || m.seq > 0) return reactionGroups.value.get(m.seq)
@@ -2013,15 +2089,9 @@ function ownItemReaction(m: im.Message, emoji: string, pending?: Outgoing) {
   return !!pending.pendingReactions?.some((r) => r.memberId === me && r.emoji === emoji)
 }
 
-const paletteSelected = computed(() => {
+const paletteSelected = computed<string[]>(() => {
   if (!reactionMessage.value) return []
-  if (reactionPending.value && !reactionPending.value.seq) {
-    return (reactionPending.value.pendingReactions ?? [])
-      .filter((r) => r.memberId === me)
-      .map((r) => r.emoji)
-  }
-  const seq = reactionPending.value?.seq || reactionMessage.value.seq
-  return effectiveReactions.value.filter((r) => r.seq === seq && r.memberId === me).map((r) => r.emoji)
+  return [...ownReactionsForItem(reactionMessage.value, reactionPending.value)]
 })
 
 function syncCachedReactions() {
@@ -2537,7 +2607,7 @@ function onWindowKeydown(event: KeyboardEvent) {
   }
   const key = event.key.toLowerCase()
   if (!['r', 't', 'f', 'a'].includes(key)) return
-  const activeKey = hoveredRowKey.value
+  const activeKey = hoveredRowKey.value || focusedRowKey.value
   let item = activeKey ? timeline.value.find((entry) => entry.key === activeKey) : undefined
   if (!item && document.activeElement instanceof HTMLElement) {
     const row = document.activeElement.closest<HTMLElement>('article[data-seq]')
@@ -2824,12 +2894,27 @@ async function saveMessageEdit() {
     editSaving.value = false
   }
 }
+const DRAFT_PERSIST_DEBOUNCE_MS = 300
+let persistTimer: ReturnType<typeof setTimeout> | undefined
+let persistDirty = false
+let suppressNextEmptyPersist = false
 function persist() {
+  if (persistTimer !== undefined) {
+    clearTimeout(persistTimer)
+    persistTimer = undefined
+  }
+  persistDirty = false
   try {
     if (draft.value || reply.value || subject.value || richBody.value)
       sessionStorage.setItem(
         draftKey,
-        JSON.stringify({ body: draft.value, subject: subject.value, richBody: richBody.value, reply: reply.value, nonce: token.value }),
+        JSON.stringify({
+          body: draft.value,
+          subject: subject.value,
+          richBody: richBody.value,
+          reply: reply.value,
+          nonce: ensureDraftNonce(),
+        }),
       )
     else sessionStorage.removeItem(draftKey)
     return true
@@ -2837,6 +2922,23 @@ function persist() {
     failure.value = '草稿仅保留在当前页面'
     return false
   }
+}
+function flushPersist() {
+  if (persistTimer !== undefined) {
+    clearTimeout(persistTimer)
+    persistTimer = undefined
+  }
+  if (!persistDirty) return
+  persist()
+}
+function schedulePersist() {
+  persistDirty = true
+  if (persistTimer !== undefined) clearTimeout(persistTimer)
+  persistTimer = setTimeout(() => {
+    persistTimer = undefined
+    if (!alive) return
+    persist()
+  }, DRAFT_PERSIST_DEBOUNCE_MS)
 }
 try {
   const d = JSON.parse(sessionStorage.getItem(draftKey) || 'null')
@@ -2846,7 +2948,7 @@ try {
     richBody.value = d.richBody || ''
     formatted.value = !!richBody.value || !!subject.value
     reply.value = d.reply
-    token.value = d.nonce
+    draftNonce = d.nonce || crypto.randomUUID()
   }
 } catch {
   /* 忽略损坏的草稿 */
@@ -2854,11 +2956,23 @@ try {
 watch(
   [draft, reply, attachments, richBody, subject],
   () => {
-    token.value = crypto.randomUUID()
-    persist()
+    draftNonce = ''
+    if (
+      suppressNextEmptyPersist &&
+      !draft.value &&
+      !reply.value &&
+      !attachments.value.length &&
+      !richBody.value &&
+      !subject.value
+    ) {
+      suppressNextEmptyPersist = false
+      return
+    }
+    suppressNextEmptyPersist = false
+    schedulePersist()
   },
-  { flush: 'sync' },
 )
+watch(() => props.room.id, flushPersist)
 const roomTypers = computed(() => (isSelfChat.value ? [] : store.typingForRoom(id)))
 const headerTypingText = computed(() =>
   formatTypingText(roomTypers.value, { direct: props.room.direct, placement: 'header' }),
@@ -2917,6 +3031,7 @@ watch(
   },
 )
 function stopTypingBeforeUnload() {
+  flushPersist()
   typingSender.stop({ keepalive: true })
 }
 let attachmentsTouched = false
@@ -3371,10 +3486,61 @@ function bottom() {
 function followLatest() {
   if (canFollowBottom()) bottom()
 }
+const MAX_BOTTOM_ROWS = 180
+const TRIMMED_BOTTOM_ROWS = 120
+let trimmingBottomRows = false
+function trimBottomRowsIfNeeded(): boolean {
+  if (
+    away.value ||
+    hasNewer.value ||
+    Boolean(props.focusMessage) ||
+    pageEnd.value !== undefined ||
+    choosing.value ||
+    editing.value ||
+    pendingAnchor ||
+    advanceTo ||
+    older.value ||
+    rows.value.length <= MAX_BOTTOM_ROWS
+  ) {
+    return false
+  }
+  const keptRows = rows.value.slice(-TRIMMED_BOTTOM_ROWS)
+  const minKeptSeq = keptRows[0]?.seq ?? 0
+  rows.value = keptRows
+  reactions.value = reactions.value.filter((r) => r.seq >= minKeptSeq)
+  pageAttachments.value = pageAttachments.value.filter((a) => a.seq >= minKeptSeq)
+  pageConversions.value = pageConversions.value.filter((c) => c.seq >= minKeptSeq)
+  pageAiAsks.value = pageAiAsks.value.filter((a) => a.answerSeq >= minKeptSeq)
+  hasOlder.value = true
+  lastRenderedPageSignature = pageContentSignature(
+    rows.value,
+    reactions.value,
+    pageAttachments.value,
+    pageConversions.value,
+    pageAiAsks.value,
+  )
+  return true
+}
+function trimBottomRowsAndKeepBottom(): boolean {
+  if (!trimBottomRowsIfNeeded()) return false
+  trimmingBottomRows = true
+  armLayoutBottomGuard()
+  void nextTick(() => {
+    try {
+      if (active() && canFollowBottom()) bottom()
+    } finally {
+      queueMicrotask(() => {
+        trimmingBottomRows = false
+      })
+    }
+  })
+  return true
+}
 function jumpToBottom() {
   cancelPendingAnchorRestore()
   pendingBottomRestore = false
   bottom()
+  trimBottomRowsAndKeepBottom()
   store.saveRoomViewport(props.room, { mode: 'bottom' })
   autoReadVisible()
   readVisible(true)
@@ -3382,9 +3548,21 @@ function jumpToBottom() {
 }
 const initialUnread = props.room.unread ? (props.room.firstUnreadSeq ?? props.room.readSeq + 1) : 0
 // Keep each message independently actionable, even when it shares a sender heading.
+function sameLocalDay(aMs: number, bMs: number): boolean {
+  const bounds = localDayBounds.value
+  if (aMs >= bounds.start && aMs < bounds.end && bMs >= bounds.start && bMs < bounds.end) {
+    return true
+  }
+  const da = new Date(aMs)
+  const db = new Date(bMs)
+  return (
+    da.getFullYear() === db.getFullYear() &&
+    da.getMonth() === db.getMonth() &&
+    da.getDate() === db.getDate()
+  )
+}
 function closeInTime(previous: number, current: number) {
-  return current >= previous && current - previous <= 5 * 60_000 &&
-    new Date(previous).toDateString() === new Date(current).toDateString()
+  return current >= previous && current - previous <= 5 * 60_000 && sameLocalDay(previous, current)
 }
 const continuations = computed(() => {
   const result = new Set<number>()
@@ -3406,20 +3584,14 @@ const outgoingContinues = computed(() => {
     return continues
   })
 })
-interface TimelineItem {
-  key: string
-  message: im.Message
-  segments?: MessageSegment[]
-  bubbleSegments?: MessageSegment[]
-  continued: boolean
-  pending?: Outgoing
-}
-const timeline = computed<TimelineItem[]>(() => {
+const timeline = computed<ChatTimelineItem[]>(() => {
+  const bounds = localDayBounds.value
   const quoteBySeq = new Map(rows.value.map(message => [message.seq, message]))
   return [
     ...rows.value.map(message => ({
       key: message.nonce ? 'send:' + message.nonce : 'seq:' + message.seq,
       message,
+      formattedTime: timeFormatter.format(message.createdAt, bounds),
       segments: messageSegments.value.get(message.seq),
       bubbleSegments: messageBubbleSegments.value.get(message.seq),
       continued: continuations.value.has(message.seq),
@@ -3427,6 +3599,9 @@ const timeline = computed<TimelineItem[]>(() => {
     ...outgoing.value.map((entry, index) => {
       const quoted = quoteBySeq.get(entry.draft.reply ?? 0)
       const sentAt = entry.queuedAt === undefined ? undefined : new Date(entry.queuedAt)
+      const createdAt = sentAt
+        ? new Date(sentAt.getTime() - sentAt.getTimezoneOffset() * 60_000).toISOString().slice(0, -1)
+        : ''
       const message: im.Message = {
         seq: entry.seq ?? 0,
         senderId: me,
@@ -3441,9 +3616,7 @@ const timeline = computed<TimelineItem[]>(() => {
         quoteFileIdx: quoted ? messageAttachmentsFor(quoted)[0]?.idx : undefined,
         fileName: entry.fileName ?? null,
         mediaType: entry.mediaType ?? null,
-        createdAt: sentAt
-          ? new Date(sentAt.getTime() - sentAt.getTimezoneOffset() * 60_000).toISOString().slice(0, -1)
-          : '',
+        createdAt,
         revision: 0,
         recalled: !!entry.pendingRecall,
         urgent: !!entry.draft.urgentRecipients?.length || !!entry.pendingUrgent?.length,
@@ -3451,6 +3624,7 @@ const timeline = computed<TimelineItem[]>(() => {
       return {
         key: 'send:' + entry.draft.nonce,
         message,
+        formattedTime: timeFormatter.format(createdAt, bounds),
         segments: outgoingSegments.value.get(entry.draft.nonce),
         bubbleSegments: outgoingBubbleSegments.value.get(entry.draft.nonce),
         continued: outgoingContinues.value[index] ?? false,
@@ -3459,6 +3633,33 @@ const timeline = computed<TimelineItem[]>(() => {
     }),
   ]
 })
+const editingSeq = computed<number | null>(() => editing.value?.seq ?? null)
+const editErrorMessage = computed(() => editBlocker.value || editError.value)
+const waterEffectScope = computed(() => JSON.stringify([account, me, id, props.room.joinedSeq]))
+const waterEffectVisible = computed(() =>
+  Boolean(props.visible && !expanded.value && !previewSource.value && !urgentOpen.value && !streamCovered.value),
+)
+function onStreamEditAddImage(key: string, file: File) {
+  editImages.value.set(key, file)
+}
+function onStreamEditReorderImages(order: string[]) {
+  editImageOrder.value = order
+}
+function onStreamEditInvalid(message: string) {
+  editError.value = message
+}
+function onStreamPreviewImage(source: ChatPhoto['source']) {
+  previewSource.value = source
+}
+function onStreamImageLoad() {
+  void nextTick(followLatest)
+}
+function onStreamRetryOutgoing(pending: Outgoing) {
+  outbox.retry(pending)
+}
+function onStreamDiscardOutgoing(pending: Outgoing) {
+  outbox.discard(pending)
+}
 const hoveredBubbleImage = ref<{ key: string; idx: number } | null>(null)
 function bubbleHighlightedIdx(timelineKey: string): number | null {
   return hoveredBubbleImage.value?.key === timelineKey ? hoveredBubbleImage.value.idx : null
@@ -3561,17 +3762,18 @@ function resetIntent() {
   clearTimeout(readTimer)
 }
 let activeMessageRow: HTMLElement | undefined
+let activeHoverLeft: number | null = null
 let cachedHoverRowKey: string | null = null
 let cachedHoverRowRect: DOMRect | null = null
 let cachedHoverToolbarWidth = 0
 let hoverMoveRaf = 0
 let hoverMoveQueued = false
-let pendingHoverMoveClientX = Number.NaN
+let pendingHoverMove: { row: HTMLElement; key: string; clientX: number } | null = null
 let lastHoverClientX = Number.NaN
 const hoveredRowKey = ref<string | null>(null)
+const focusedRowKey = ref<string | null>(null)
 const insideTopRowKey = ref<string | null>(null)
 const toolbarAnchorRowKey = ref<string | null>(null)
-const toolbarAnchorLeft = ref<number | null>(null)
 const hoverToolbarLocked = ref(false)
 function cancelHoverMoveRaf() {
   hoverMoveQueued = false
@@ -3579,14 +3781,26 @@ function cancelHoverMoveRaf() {
     cancelAnimationFrame(hoverMoveRaf)
     hoverMoveRaf = 0
   }
+  pendingHoverMove = null
 }
 function clearHoverGeometryCache() {
   cachedHoverRowKey = null
   cachedHoverRowRect = null
   cachedHoverToolbarWidth = 0
   lastHoverClientX = Number.NaN
-  pendingHoverMoveClientX = Number.NaN
   cancelHoverMoveRaf()
+}
+function clearRowHoverPosition(row: HTMLElement | undefined) {
+  if (row) {
+    row.style.removeProperty('--im-hover-left')
+    row.style.removeProperty('--im-hover-right')
+  }
+  activeHoverLeft = null
+}
+function applyRowHoverLeft(row: HTMLElement, left: number) {
+  activeHoverLeft = left
+  row.style.setProperty('--im-hover-left', `${left}px`)
+  row.style.setProperty('--im-hover-right', 'auto')
 }
 function isToolbarLockedForRow(key: string) {
   return hoverToolbarLocked.value || isReactionOpenForKey(key) || contextMenuSeq.value !== null
@@ -3609,19 +3823,52 @@ function applyToolbarAnchorFromCache(row: HTMLElement, key: string, clientX: num
   }
   lastHoverClientX = clientX
   toolbarAnchorRowKey.value = key
-  toolbarAnchorLeft.value = computeHoverToolbarLeft({
+  const left = computeHoverToolbarLeft({
     clientX,
     rowLeft: rowRect.left,
     rowWidth: rowRect.width,
     toolbarWidth: cachedHoverToolbarWidth,
     padding: HOVER_TOOLBAR_EDGE_PADDING,
   })
+  if (left !== activeHoverLeft) {
+    applyRowHoverLeft(row, left)
+  }
 }
 function updateToolbarAnchorFromClientX(row: HTMLElement, key: string, clientX: number) {
   cachedHoverRowKey = key
   cachedHoverRowRect = row.getBoundingClientRect()
   cachedHoverToolbarWidth = measureHoverToolbarWidth(row)
   applyToolbarAnchorFromCache(row, key, clientX)
+  if (cachedHoverToolbarWidth <= 0) {
+    // 懒挂载工具栏在首帧挂载完成后再按真实宽度重新夹紧，避免贴右侧溢出
+    void nextTick(() => {
+      if (
+        !alive ||
+        activeMessageRow !== row ||
+        toolbarAnchorRowKey.value !== key ||
+        !row.isConnected ||
+        isToolbarLockedForRow(key)
+      ) {
+        return
+      }
+      const measured = measureHoverToolbarWidth(row)
+      if (!(measured > 0)) return
+      cachedHoverToolbarWidth = measured
+      const rect = row.getBoundingClientRect()
+      if (!(rect.width > 0)) return
+      cachedHoverRowKey = key
+      cachedHoverRowRect = rect
+      const targetX = Number.isFinite(lastHoverClientX) ? lastHoverClientX : clientX
+      const nextLeft = computeHoverToolbarLeft({
+        clientX: targetX,
+        rowLeft: rect.left,
+        rowWidth: rect.width,
+        toolbarWidth: measured,
+        padding: HOVER_TOOLBAR_EDGE_PADDING,
+      })
+      if (nextLeft !== activeHoverLeft) applyRowHoverLeft(row, nextLeft)
+    })
+  }
 }
 function updateToolbarAnchorFromBubble(row: HTMLElement, key: string) {
   const rowRect = row.getBoundingClientRect()
@@ -3651,13 +3898,17 @@ function onMessageRowEnter(event: Event, key: string) {
   if (!(event.currentTarget instanceof HTMLElement)) return
   const row = event.currentTarget
   const switchedRow = toolbarAnchorRowKey.value !== key
+  if (activeMessageRow && activeMessageRow !== row) {
+    clearRowHoverPosition(activeMessageRow)
+    clearHoverGeometryCache()
+  }
   activeMessageRow = row
   hoveredRowKey.value = key
   updateToolbarInsideTop(row, key)
   if (switchedRow) {
     hoverToolbarLocked.value = false
     toolbarAnchorRowKey.value = key
-    toolbarAnchorLeft.value = null
+    clearRowHoverPosition(row)
     cachedHoverToolbarWidth = 0
   }
   if (isToolbarLockedForRow(key)) return
@@ -3667,21 +3918,62 @@ function onMessageRowEnter(event: Event, key: string) {
       : Number.NaN
   if (Number.isFinite(clientX)) {
     updateToolbarAnchorFromClientX(row, key, clientX)
-  } else if (switchedRow || toolbarAnchorLeft.value === null) {
+  } else if (switchedRow || activeHoverLeft === null) {
     updateToolbarAnchorFromBubble(row, key)
   }
-  if (cachedHoverToolbarWidth <= 0) {
-    void nextTick(() => {
-      if (hoveredRowKey.value !== key || toolbarAnchorRowKey.value !== key || !row.isConnected) return
-      const width = measureHoverToolbarWidth(row)
-      if (width > 0) {
-        cachedHoverToolbarWidth = width
-        if (Number.isFinite(lastHoverClientX) && !isToolbarLockedForRow(key)) {
-          applyToolbarAnchorFromCache(row, key, lastHoverClientX)
-        }
-      }
-    })
+}
+function onMessageRowFocusIn(event: FocusEvent, key: string) {
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  const row = event.currentTarget
+  focusedRowKey.value = key
+  const switchedRow = toolbarAnchorRowKey.value !== key
+  if (activeMessageRow && activeMessageRow !== row && hoveredRowKey.value !== toolbarAnchorRowKey.value) {
+    clearRowHoverPosition(activeMessageRow)
+    clearHoverGeometryCache()
   }
+  activeMessageRow = row
+  updateToolbarInsideTop(row, key)
+  if (switchedRow) {
+    hoverToolbarLocked.value = false
+    toolbarAnchorRowKey.value = key
+    clearRowHoverPosition(row)
+    cachedHoverToolbarWidth = 0
+  }
+  if (isToolbarLockedForRow(key)) return
+  if (switchedRow || activeHoverLeft === null) {
+    updateToolbarAnchorFromBubble(row, key)
+  }
+}
+function onMessageRowFocusOut(event: FocusEvent, key: string) {
+  const row = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  const related = event.relatedTarget instanceof Node ? event.relatedTarget : null
+  if (row && related && row.contains(related)) return
+  if (focusedRowKey.value === key) {
+    focusedRowKey.value = null
+  }
+  if (hoveredRowKey.value === key || isReactionOpenForKey(key) || contextMenuSeq.value !== null) return
+  if (toolbarAnchorRowKey.value === key) {
+    toolbarAnchorRowKey.value = null
+    clearRowHoverPosition(row ?? activeMessageRow)
+    clearHoverGeometryCache()
+  }
+  if (insideTopRowKey.value === key) insideTopRowKey.value = null
+  hoverToolbarLocked.value = false
+}
+function flushPendingHoverMove() {
+  hoverMoveQueued = false
+  hoverMoveRaf = 0
+  const next = pendingHoverMove
+  pendingHoverMove = null
+  if (!alive || !next) return
+  if (
+    activeMessageRow !== next.row ||
+    toolbarAnchorRowKey.value !== next.key ||
+    isToolbarLockedForRow(next.key)
+  ) {
+    return
+  }
+  applyToolbarAnchorFromCache(next.row, next.key, next.clientX)
 }
 function onMessageRowMove(event: PointerEvent, key: string) {
   if (!(event.currentTarget instanceof HTMLElement)) return
@@ -3693,34 +3985,25 @@ function onMessageRowMove(event: PointerEvent, key: string) {
   if (isToolbarLockedForRow(key)) return
   if (event.target instanceof Element && event.target.closest('.im-hover-tools')) {
     hoverToolbarLocked.value = true
+    cancelHoverMoveRaf()
     return
   }
   if (!Number.isFinite(event.clientX)) return
-  pendingHoverMoveClientX = event.clientX
-  const flush = () => {
-    hoverMoveRaf = 0
-    if (hoveredRowKey.value !== key || toolbarAnchorRowKey.value !== key || isToolbarLockedForRow(key)) return
-    if (Number.isFinite(pendingHoverMoveClientX)) {
-      applyToolbarAnchorFromCache(row, key, pendingHoverMoveClientX)
-    }
-  }
+  pendingHoverMove = { row, key, clientX: event.clientX }
   if (typeof requestAnimationFrame === 'function') {
     if (!hoverMoveQueued) {
       hoverMoveQueued = true
-      const id = requestAnimationFrame(() => {
-        hoverMoveQueued = false
-        hoverMoveRaf = 0
-        flush()
-      })
+      const id = requestAnimationFrame(flushPendingHoverMove)
       if (hoverMoveQueued) hoverMoveRaf = id
     }
   } else {
-    flush()
+    flushPendingHoverMove()
   }
 }
 function onHoverToolbarEnter(key: string) {
-  if (toolbarAnchorRowKey.value === key || hoveredRowKey.value === key) {
+  if (toolbarAnchorRowKey.value === key || hoveredRowKey.value === key || focusedRowKey.value === key) {
     hoverToolbarLocked.value = true
+    cancelHoverMoveRaf()
   }
 }
 function onMessageRowLeave(key: string) {
@@ -3728,38 +4011,45 @@ function onMessageRowLeave(key: string) {
   if (hoveredRowKey.value === key) {
     hoveredRowKey.value = null
   }
-  if (isReactionOpenForKey(key) || contextMenuSeq.value !== null) return
+  if (focusedRowKey.value === key || isReactionOpenForKey(key) || contextMenuSeq.value !== null) return
   if (toolbarAnchorRowKey.value === key) {
     toolbarAnchorRowKey.value = null
-    toolbarAnchorLeft.value = null
+    clearRowHoverPosition(activeMessageRow)
     clearHoverGeometryCache()
   }
   hoverToolbarLocked.value = false
 }
 function placeTools() {
   const row = activeMessageRow
-  if (!row || !hoveredRowKey.value) return
+  const activeKey = hoveredRowKey.value || focusedRowKey.value
+  if (!row || !activeKey) return
   if (!row.isConnected) {
+    clearHoverGeometryCache()
     activeMessageRow = undefined
     hoveredRowKey.value = null
+    focusedRowKey.value = null
     insideTopRowKey.value = null
     if (!reactionMessage.value && contextMenuSeq.value === null) {
       toolbarAnchorRowKey.value = null
-      toolbarAnchorLeft.value = null
+      clearRowHoverPosition(undefined)
       hoverToolbarLocked.value = false
     }
     return
   }
-  updateToolbarInsideTop(row, hoveredRowKey.value)
-  if (toolbarAnchorRowKey.value === hoveredRowKey.value && toolbarAnchorLeft.value !== null) {
+  updateToolbarInsideTop(row, activeKey)
+  if (toolbarAnchorRowKey.value === activeKey && activeHoverLeft !== null) {
     const rowRect = row.getBoundingClientRect()
     if (rowRect.width > 0) {
-      toolbarAnchorLeft.value = clampHoverToolbarLeft({
-        left: toolbarAnchorLeft.value,
+      cachedHoverRowKey = activeKey
+      cachedHoverRowRect = rowRect
+      cachedHoverToolbarWidth = measureHoverToolbarWidth(row)
+      const clamped = clampHoverToolbarLeft({
+        left: activeHoverLeft,
         rowWidth: rowRect.width,
-        toolbarWidth: measureHoverToolbarWidth(row),
+        toolbarWidth: cachedHoverToolbarWidth,
         padding: HOVER_TOOLBAR_EDGE_PADDING,
       })
+      if (clamped !== activeHoverLeft) applyRowHoverLeft(row, clamped)
     }
   }
 }
@@ -3767,7 +4057,7 @@ function scrolled() {
   placeTools()
   const el = stream.value
   if (!el || !props.visible || document.hidden || !hasUsableStreamLayout(el)) return
-  if (applyingViewportRestore || pendingAnchor || pendingBottomRestore) return
+  if (applyingViewportRestore || trimmingBottomRows || pendingAnchor || pendingBottomRestore) return
   const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight
   const clientHeightShrank =
     lastStreamClientHeight !== undefined && el.clientHeight < lastStreamClientHeight - 0.5
@@ -3811,6 +4101,7 @@ function scrolled() {
       !props.focusMessage
     ) {
       pinnedTop = el.scrollTop
+      trimBottomRowsAndKeepBottom()
     }
     recordStreamGeometry(el)
     scheduleSaveCurrentViewport()
@@ -3838,7 +4129,12 @@ function scrolled() {
     pinnedTop = undefined
   }
   away.value = nextAway
-  if (!away.value) newCount.value = 0
+  if (!away.value) {
+    newCount.value = 0
+    if (distanceToBottom <= 4) {
+      trimBottomRowsAndKeepBottom()
+    }
+  }
   recordStreamGeometry(el)
   scheduleSaveCurrentViewport()
   if ((Date.now() <= intentUntil && readingSurface(true)) || (!away.value && readingSurface())) {
@@ -4011,6 +4307,7 @@ async function reload(options?: { force?: boolean }) {
         retryPendingOptimisticConversions()
         refreshStaleLoadedConversions(false)
       }
+      trimBottomRowsAndKeepBottom()
       if (bottomSettlePending && !away.value && !pendingAnchor && pageEnd.value === undefined && hasUsableStreamLayout(stream.value)) {
         bottom()
         autoReadVisible()
@@ -4098,6 +4395,7 @@ async function reload(options?: { force?: boolean }) {
       if (Array.isArray(page.conversions)) refreshStaleLoadedConversions(false)
       outbox.reconcile(id, page.messages)
       if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
+      trimBottomRowsAndKeepBottom()
       issue.value = ''
       if (bottomSettlePending && !away.value && !pendingAnchor && pageEnd.value === undefined && hasUsableStreamLayout(stream.value)) {
         bottom()
@@ -4137,35 +4435,48 @@ async function reload(options?: { force?: boolean }) {
     if (Array.isArray(page.conversions)) refreshStaleLoadedConversions(false)
     outbox.reconcile(id, page.messages)
     if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
+    const trimmedOnReload = trimBottomRowsIfNeeded()
+    if (trimmedOnReload) {
+      trimmingBottomRows = true
+      armLayoutBottomGuard()
+    }
     issue.value = ''
     // A failed receipt retains only the furthest position the reader already acknowledged.
     if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
     if (hasNewer.value && pageEnd.value === undefined) poll.reschedule()
     const opening = !ready.value
     ready.value = true
-    await nextTick()
-    if (advanceTo && lastLoaded.value >= advanceTo) {
-      stream.value
-        ?.querySelector('[data-seq="' + advanceTo + '"]')
-        ?.scrollIntoView({ block: 'start' })
-      advanceTo = 0
-      intentUntil = 0
-    } else if (opening) {
-      if (pendingAnchor) {
-        if (rows.value.some((m) => m.seq === pendingAnchor!.seq) && stream.value) {
-          applyAnchorScroll(stream.value, pendingAnchor)
-          if (hasUsableStreamLayout(stream.value)) pendingAnchor = undefined
+    try {
+      await nextTick()
+      if (advanceTo && lastLoaded.value >= advanceTo) {
+        stream.value
+          ?.querySelector('[data-seq="' + advanceTo + '"]')
+          ?.scrollIntoView({ block: 'start' })
+        advanceTo = 0
+        intentUntil = 0
+      } else if (opening) {
+        if (pendingAnchor) {
+          if (rows.value.some((m) => m.seq === pendingAnchor!.seq) && stream.value) {
+            applyAnchorScroll(stream.value, pendingAnchor)
+            if (hasUsableStreamLayout(stream.value)) pendingAnchor = undefined
+          }
+        } else {
+          bottom()
+          autoReadVisible()
         }
-      } else {
+      } else if (survivingAnchor && stream.value) {
+        restoreSurvivingAnchor(stream.value, survivingAnchor)
+      } else if (!editing.value && !away.value && !hasNewer.value && !pendingAnchor) {
         bottom()
-        autoReadVisible()
+        if (readingSurface() && (props.room.unread > 0 || lastLoaded.value > prior)) readVisible()
+      } else if (!pendingAnchor) newCount.value += Math.max(0, lastLoaded.value - prior)
+    } finally {
+      if (trimmedOnReload) {
+        queueMicrotask(() => {
+          trimmingBottomRows = false
+        })
       }
-    } else if (survivingAnchor && stream.value) {
-      restoreSurvivingAnchor(stream.value, survivingAnchor)
-    } else if (!editing.value && !away.value && !hasNewer.value && !pendingAnchor) {
-      bottom()
-      if (readingSurface() && (props.room.unread > 0 || lastLoaded.value > prior)) readVisible()
-    } else if (!pendingAnchor) newCount.value += Math.max(0, lastLoaded.value - prior)
+    }
   } catch (e) {
     if (active() && key === request) {
       issue.value = reporting(e)
@@ -4324,9 +4635,31 @@ async function flushInlineImages(selectStart?: number, selectEnd?: number) {
   }
 }
 
+function scheduleRichComposeHeightCheck() {
+  const measure = () => {
+    richHeightRaf = 0
+    if (!alive || !formatted.value) return
+    const composeHeight = composeRef.value?.offsetHeight ?? 0
+    if (composeHeight > 0 && composeHeight !== lastRichComposeHeight) {
+      const hadPrev = lastRichComposeHeight > 0
+      lastRichComposeHeight = composeHeight
+      if (hadPrev) armLayoutBottomGuard()
+    }
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    if (!richHeightRaf) richHeightRaf = requestAnimationFrame(measure)
+  } else {
+    measure()
+  }
+}
 function onRichChange(text: string, html: string) {
   draft.value = text
   richBody.value = html
+  scheduleRichComposeHeightCheck()
+  const hasInlineInState = attachments.value.some((entry) => entry.inline)
+  if (!hasInlineInState && draftFilePool.size === 0 && !html.includes('data-chat-attachment')) {
+    return
+  }
   const activeKeys = draftAttachmentKeys(html)
   const existingInline = attachments.value.filter((entry) => entry.inline)
   const existingNonInline = attachments.value.filter((entry) => !entry.inline)
@@ -4456,12 +4789,13 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
     reply.value = undefined
   }
   const attachRecentContext = showIncludeRecentContextPill.value && includeRecentContext.value
+  const sendNonce = ensureDraftNonce()
   outbox.enqueue(
     props.room,
     {
       body: finalBody,
       richBody: copy ? undefined : html || undefined,
-      nonce: token.value,
+      nonce: sendNonce,
       reply: reply.value,
       ...(urgent?.length && { urgentRecipients: urgent }),
       ...(attachRecentContext ? { includeRecentContext: true } : {}),
@@ -4472,8 +4806,6 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   typingSender.stop()
   pendingInlineQueue.length = 0
   pendingInlineKeys.clear()
-  messageSegmentCache.clear()
-  messageBubbleSegmentCache.clear()
   draftFilePool.clear()
   draftOrderHint.clear()
   draftHoveredImageId.value = null
@@ -4494,8 +4826,16 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   closeSlashCapture(false)
   failure.value = ''
   multilineWrapped.value = false
+  lastAppliedEditorHeight = 0
+  lastEditorDraftLen = 0
+  lastSyncedMultiline = false
+  lastRichComposeHeight = 0
+  cancelRichHeightRaf()
   imeComposing = false
   lastCompositionEndAt = 0
+  draftNonce = ''
+  suppressNextEmptyPersist = true
+  persist()
   if (!hasNewer.value && !away.value) {
     if (readingSurface(true)) engaged = true
     readPending = Math.max(readPending, lastLoaded.value)
@@ -4507,6 +4847,7 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   void nextTick(() => {
     if (!active()) return
     editor.value?.focus({ preventScroll: true })
+    syncEditorSize()
     bottom()
     store.saveRoomViewport(props.room, { mode: 'bottom' })
     if (leavingHistory) void reload()
@@ -5950,6 +6291,7 @@ watch(
   (visible) => {
     if (!visible) {
       poll.stop()
+      flushPersist()
       pendingBottomRestore = false
       cancelPendingBottomSettle()
       cancelLayoutBottomGuard()
@@ -6073,6 +6415,7 @@ function openLatest() {
   const leavingHistoryPage = leaveHistory()
   pendingBottomRestore = !hasUsableStreamLayout(stream.value)
   bottom()
+  trimBottomRowsAndKeepBottom()
   store.saveRoomViewport(props.room, { mode: 'bottom' })
   autoReadVisible()
   scheduleBottomSettle()
@@ -6088,6 +6431,7 @@ function jumpToLatest() {
   const leavingHistoryPage = leaveHistory()
   pendingBottomRestore = !hasUsableStreamLayout(stream.value)
   bottom()
+  trimBottomRowsAndKeepBottom()
   store.saveRoomViewport(props.room, { mode: 'bottom' })
   autoReadVisible()
   scheduleBottomSettle()
@@ -6112,6 +6456,16 @@ function leaveWindow() {
   typingSender.stop()
   nativeTypingPoller.sync()
   resetIntent()
+  cancelHoverMoveRaf()
+  if (!reactionMessage.value && contextMenuSeq.value === null) {
+    hoveredRowKey.value = null
+    if (focusedRowKey.value !== toolbarAnchorRowKey.value) {
+      toolbarAnchorRowKey.value = null
+      clearRowHoverPosition(activeMessageRow)
+      clearHoverGeometryCache()
+      hoverToolbarLocked.value = false
+    }
+  }
 }
 function focusWindow() {
   windowFocused.value = true
@@ -6288,6 +6642,12 @@ onMounted(() => {
   poll.start(!needsAnchorWindowFetch && !fresh)
 })
 onBeforeUnmount(() => {
+  flushPersist()
+  cancelSyncEditorSizeRaf()
+  cancelRichHeightRaf()
+  clearHoverGeometryCache()
+  clearRowHoverPosition(activeMessageRow)
+  trimmingBottomRows = false
   pendingBottomRestore = false
   cancelPendingBottomSettle()
   cancelLayoutBottomGuard()
@@ -6299,12 +6659,6 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(streamResizeRaf)
     streamResizeRaf = 0
   }
-  editorSizeQueued = false
-  if (editorSizeRaf) {
-    cancelAnimationFrame(editorSizeRaf)
-    editorSizeRaf = 0
-  }
-  clearHoverGeometryCache()
   clearViewportSaveTimer()
   closeReactions()
   clearTimeout(highlightTimer)
@@ -6324,6 +6678,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKeydown)
   messageSegmentCache.clear()
   messageBubbleSegmentCache.clear()
+  timeFormatter.clear()
   draftFilePool.clear()
   draftOrderHint.clear()
   clearContextMenuState()
@@ -6489,308 +6844,116 @@ onBeforeUnmount(() => {
       <button v-if="hasOlder" class="im-more" :disabled="older" @click="history">
         {{ older ? '加载中…' : '查看更早消息' }}
       </button>
-      <template v-for="{ key, message: m, bubbleSegments: renderedSegments, continued, pending } in timeline" :key="key">
-        <p v-if="!pending && m.seq === initialUnread" data-unread-start class="im-caption im-unread-start">
-          以下为进入时的未读消息
-        </p>
-        <article
-          :data-seq="pending ? undefined : m.seq"
-          :data-outgoing="pending?.status"
-          :aria-label="m.author + ' · ' + time(m.createdAt)"
-          @contextmenu="!choosing && !isFailedPending(pending) && !isOrcaTwinNotice(m) && showMessageMenu($event, m, pending)"
-          @click="onMessageRowClick($event, m, pending)"
-          class="im-message"
-          @pointerenter="onMessageRowEnter($event, key)"
-          @pointermove="onMessageRowMove($event, key)"
-          @pointerleave="onMessageRowLeave(key)"
-          @focusin="onMessageRowEnter($event, key)"
-          :class="{
-            own: mine(m),
-            continued,
-            'is-bot-message': m.senderId.startsWith('bot:') && !isAiAnswerMessage(m) && !isOrcaTwinNotice(m),
-            'is-ai-message': isAiAnswerMessage(m),
-            'is-twin-notice': isOrcaTwinNotice(m),
-            'im-recalled': m.recalled,
-            'im-message-editing': !pending && editing?.seq === m.seq,
-            'im-message-located': !pending && highlight === m.seq,
-            'im-message-choosing': !pending && !isOrcaTwinNotice(m) && choosing && m.seq > 0,
-            'im-message-selected': !pending && choosing && selected.includes(m.seq),
-          }"
-        >
-          <div v-if="isOrcaTwinNotice(m) && !m.recalled" class="im-twin-notice" role="status">
-            <i class="ri-shield-keyhole-line" aria-hidden="true" />
-            <span>{{ m.body }}</span>
-          </div>
-          <template v-else>
-          <div v-if="!pending && !isOrcaTwinNotice(m) && choosing && m.seq > 0" class="im-select-rail">
-            <button
-              v-if="rangeHintFor(m.seq)"
-              type="button"
-              class="im-select-to-here"
-              :aria-label="rangeSelectLabel(rangeHintFor(m.seq)!)"
-              @pointerdown.stop
-              @click.stop="selectToHere(m.seq)"
-            >
-              {{ rangeSelectLabel(rangeHintFor(m.seq)!) }}
-            </button>
-            <button
-              type="button"
-              class="im-select-check"
-              role="checkbox"
-              :aria-checked="selected.includes(m.seq)"
-              :aria-label="selected.includes(m.seq) ? '取消选择该消息' : '选择该消息'"
-              @pointerdown.stop="startCheckboxDrag($event, m.seq)"
-              @click.stop="onCheckboxClick($event, m.seq)"
-            >
-              <i v-if="selected.includes(m.seq)" class="ri-check-line" aria-hidden="true" />
-            </button>
-          </div>
-          <div v-if="m.recalled" class="im-recall-note">
-            <time :datetime="m.createdAt">{{ time(m.createdAt) }}</time>
-            <span>
-              {{ mine(m) ? '你撤回了一条消息' : m.author + '撤回了一条消息' }}
-              <button v-if="mine(m) && store.recalledText(room, m.seq)" type="button"
-                class="im-reedit" @click="reeditRecalled(m.seq)">重新编辑</button>
-            </span>
-          </div>
-          <span v-if="!m.recalled && !continued" class="im-avatar" :class="{ 'im-avatar-ai': isAiAnswerMessage(m), 'im-avatar-twin': isOrcaTwinMessage(m) }">
-            <i v-if="isAiAnswerMessage(m)" class="ri-sparkling-2-line" aria-hidden="true" />
-            <i v-else-if="isOrcaTwinMessage(m)" class="ri-sparkling-2-fill" aria-hidden="true" />
-            <ChatAvatarImage v-else :src="avatarFor(m.senderId)"><i v-if="m.senderId.startsWith('bot:')" class="ri-robot-2-line" aria-hidden="true" /><template v-else>{{ avatarMonogram(m.author) }}</template></ChatAvatarImage>
-          </span>
-          <div v-if="!m.recalled" class="im-packet">
-            <small v-if="!continued"
-              >{{ m.author }}<span v-if="isOrcaTwinMessage(m)" class="im-bot-badge"><i class="ri-sparkling-2-fill" aria-hidden="true" />分身</span><span v-else-if="isAiAnswerMessage(m)" class="im-bot-badge"><i class="ri-sparkling-2-line" aria-hidden="true" />AI</span><span v-else-if="m.senderId.startsWith('bot:')" class="im-bot-badge"><i class="ri-robot-2-line" aria-hidden="true" />Bot</span>　{{ time(m.createdAt) }}
-              {{ m.revision && !isAiAnswerMessage(m) && !isOrcaTwinMessage(m) && !isDirectCallMessage(m) ? ' · 已编辑' : '' }}</small
-            >
-            <small v-else-if="m.revision && !m.recalled && !isAiAnswerMessage(m) && !isOrcaTwinMessage(m) && !isDirectCallMessage(m)">已编辑</small>
-            <InlineMessageEditor v-if="!pending && editing?.seq === m.seq"
-              :text="editText" :html="editHtml" :saving="editSaving" :can-save="canSaveEdit"
-              :error="editBlocker || editError" :emoji-history-scope="emojiHistoryScope"
-              :saved-image-url="idx => store.resolveChatImage(im.fileUrl(id, m.seq, idx)) || im.fileUrl(id, m.seq, idx)"
-              :saved-image-name="editSavedImageName"
-              :image-order="editImageOrder"
-              :images="editImages" :existing-count="activeEditFiles"
-              @add-image="(key, file) => editImages.set(key, file)"
-              @reorder-images="editImageOrder = $event"
-              @preview-image="previewEditImage"
-              @invalid="editError = $event"
-              @change="changeMessageEdit"
-              @cancel="finishMessageEdit" @save="saveMessageEdit" />
-            <template v-else>
-              <div class="im-bubble-line">
-                <WaterMessageEffect v-if="room.direct && !pending && m.body === drinkBody && m.richBody === drinkHtml"
-                  :scope="JSON.stringify([account, me, id, room.joinedSeq])" :seq="m.seq"
-                  :visible="visible && !expanded && !previewSource && !urgentOpen && !streamCovered" />
-                <div
-                  class="im-bubble"
-                  :class="{
-                    'im-bubble-call': isDirectCallMessage(m),
-                    'im-bubble-call-live': isDirectCallMessage(m) && m.meta?.status === 'active',
-                  }"
-                  :tabindex="pending ? undefined : 0"
-                  @keydown.shift.f10="!pending && showMessageMenu($event, m)"
-                >
-                  <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
-                  <button
-                    v-if="m.replySeq"
-                    type="button"
-                    class="im-quote im-quote-link"
-                    :class="{ 'is-quote-deleted': isQuoteDeleted(m) }"
-                    :title="isQuoteDeleted(m) ? '原消息已删除' : '定位原消息'"
-                    @click="onQuoteClick(m)"
-                  >
-                    <img
-                      v-if="!isQuoteDeleted(m) && quoteIsImage(m) && quoteThumbSrc(m.replySeq, m.quoteFileIdx ?? 0)"
-                      class="im-quote-thumb"
-                      :src="quoteThumbSrc(m.replySeq, m.quoteFileIdx ?? 0)"
-                      loading="lazy"
-                      decoding="async"
-                      alt=""
-                    />
-                    <span class="im-quote-content">
-                      <strong v-if="m.quoteAuthor && !isQuoteDeleted(m)" class="im-clip">{{ m.quoteAuthor }}</strong>
-                      <span class="im-quote-excerpt">{{ isQuoteDeleted(m) ? '原消息已删除' : (m.quote ? (plainPreview(m.quote) || m.quote) : (quoteIsImage(m) ? '[图片]' : '原消息')) }}</span>
-                    </span>
-                  </button>
-                  <TaskCommentMentionCard v-if="m.taskCommentMention" :room="id" :seq="m.seq" :mine="mine(m)" @open="openCommentSource" />
-                  <ChatAiAnswerView
-                    v-else-if="isAiAnswerMessage(m)"
-                    :body="m.body"
-                    :ask="aiAskByAnswerSeq.get(m.seq)"
-                    :busy="aiActionBusy"
-                    @retry="retryAiAskAction"
-                    @cancel="cancelAiAskAction"
-                    @save-note="toNote([m])"
-                    @branch="openBranchDrawer(m, pending)"
-                  />
-                  <OrcaTwinMessageView
-                    v-else-if="isOrcaTwinMessage(m) && m.meta"
-                    :body="m.body"
-                    :meta="m.meta"
-                    :can-operate="canOperateTwin(m.meta)"
-                    :busy="twinActionBusy"
-                    @cancel="cancelOrcaTwinAction"
-                    @retry="retryOrcaTwinAction"
-                    @save-note="toNote([m])"
-                    @branch="openBranchDrawer(m, pending)"
-                  />
-                  <WeReadQuoteCard
-                    v-else-if="isWeReadQuoteMessage(m) && m.meta"
-                    :meta="m.meta"
-                    :author="m.author"
-                  />
-                  <DirectCallMessageBubble
-                    v-else-if="isDirectCallMessage(m) && m.meta"
-                    :meta="m.meta"
-                    :room-id="id"
-                    :mine="mine(m)"
-                    :peer="directMediaPeer"
-                    :fallback-body="m.body"
-                  />
-                  <template v-for="(seg, segIdx) in (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m) || isWeReadQuoteMessage(m) || isDirectCallMessage(m)) ? [] : renderedSegments ?? []" :key="segIdx">
-                    <ChatMessageText
-                      v-if="seg.kind === 'html' || seg.kind === 'text'"
-                      :segment="seg"
-                      :highlighted-attachment-idx="bubbleHighlightedIdx(key)"
-                      @preview-attachment="previewBubbleAttachment(renderedSegments, $event)"
-                      @hover-attachment="setBubbleImageHover(key, $event)"
-                    />
-                    <ChatMessageCard v-else-if="seg.kind === 'bot'" class="im-bot-card" kind="bot" :title="seg.title">
-                      <ChatMessageText :segment="{ kind: 'html', html: seg.html }" />
-                    </ChatMessageCard>
-                    <ChatLinkCard v-else-if="seg.kind === 'link'" :link="seg.link" @preview="previewWebsite" />
-                    <ChatSnapshotCard v-else-if="seg.kind === 'snapshot'" :card="seg.card" :item="seg.item" :mine="mine(m)" />
-                    <div
-                      v-else-if="seg.kind === 'images' && seg.compact"
-                      class="im-compact-image-strip"
-                      :class="{ 'is-single': seg.items.length === 1 }"
-                    >
-                      <div
-                        v-for="img in seg.items"
-                        :key="img.idx"
-                        class="im-compact-image-item"
-                        :class="{ 'is-highlighted': bubbleHighlightedIdx(key) === img.idx }"
-                        @pointerenter="setBubbleImageHover(key, img.idx)"
-                        @pointerleave="setBubbleImageHover(key, null)"
-                      >
-                        <ChatImage
-                          :source="img.source"
-                          :name="img.fileName"
-                          :data-attachment-index="img.idx"
-                          @preview="previewSource = $event"
-                          @load="nextTick(followLatest)"
-                        />
-                        <span v-if="seg.numbers?.get(img.idx)" class="im-image-num-badge" aria-hidden="true">
-                          #{{ seg.numbers.get(img.idx) }}
-                        </span>
-                      </div>
-                    </div>
-                    <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
-                      <ChatImage
-                        v-for="img in seg.items"
-                        :key="img.idx"
-                        :source="img.source"
-                        :name="img.fileName"
-                        :data-attachment-index="img.idx"
-                        @preview="previewSource = $event"
-                        @load="nextTick(followLatest)"
-                      />
-                    </div>
-                    <ChatImage
-                      v-else-if="seg.kind === 'images'"
-                      :source="seg.items[0]!.source"
-                      :name="seg.items[0]!.fileName"
-                      :data-attachment-index="seg.items[0]!.idx"
-                      @preview="previewSource = $event"
-                      @load="nextTick(followLatest)"
-                    />
-                    <audio
-                      v-else-if="seg.kind === 'file' && seg.item.mediaType.startsWith('audio/') && typeof seg.item.source === 'string'"
-                      controls
-                      preload="none"
-                      :src="seg.item.source"
-                    />
-                    <ChatFileCard
-                      v-else-if="seg.kind === 'file'"
-                      :source="seg.item.source"
-                      :name="seg.item.fileName"
-                      :media-type="seg.item.mediaType"
-                    />
-                  </template>
-                  <div
-                    v-if="itemReactionMap(m, pending) || (!pending && !m.recalled && m.seq > 0 && (conversionsBySeq.get(m.seq)?.length ?? 0) > 0)"
-                    class="im-bubble-meta-row"
-                  >
-                    <MessageConversionBadges
-                      v-if="!pending && !m.recalled && m.seq > 0 && (conversionsBySeq.get(m.seq)?.length ?? 0) > 0"
-                      :items="conversionsBySeq.get(m.seq) ?? []"
-                      :room-id="id"
-                      @open="openConversionTarget"
-                      @cancelled="onOrcaCancelled"
-                      @receipt="onOrcaReceiptUpdated"
-                    />
-                    <div v-if="itemReactionMap(m, pending)" class="im-reaction-chips"><button v-for="[value,names] in itemReactionMap(m, pending)" :key="value" :aria-pressed="ownItemReaction(m, value, pending)" :title="names.join('、')" @click="!isFailedPending(pending) && reactTo(m, value, pending)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
-                  </div>
-                </div>
-                <MessageReadReceipt v-if="(!pending || (pending.status === 'confirmed' && m.seq > 0)) && mine(m)" :people="people" :sender="me" :seq="m.seq" />
-                <span v-else-if="pending && !pending.files?.length && (pending.status === 'queued' || pending.status === 'sending')"
-                  class="im-send-status" role="status"
-                  :aria-label="pending.status === 'queued' ? '等待发送' : '发送中'"
-                  :title="pending.status === 'queued' ? '等待发送' : '发送中'">
-                  <i :class="pending.status === 'queued' ? 'ri-time-line' : 'ri-loader-4-line'" aria-hidden="true" />
-                </span>
-              </div>
-              <ChatBranchSummaryPill
-                v-if="!pending && !m.recalled && m.threadSummary && (m.threadSummary.replyCount > 0 || m.threadSummary.generating)"
-                :summary="m.threadSummary"
-                :active="activeBranchRootSeq === m.seq"
-                :unread="isBranchUnread(m.seq)"
-                @open="openBranchDrawer(m)"
-              />
-            </template>
-            <template v-if="pending?.status === 'failed'">
-              <small role="status">发送失败 · {{ pending.error }}</small>
-              <button @click="outbox.retry(pending)">重试发送</button>
-              <button @click="outbox.discard(pending)">移除</button>
-            </template>
-          </div>
-          <MessageHoverToolbar
-            v-if="(hoveredRowKey === key || toolbarAnchorRowKey === key || isReactionOpen(m, pending)) && !choosing && !m.recalled && !isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)"
-            :quick-reactions="quickReactions"
-            :active-reactions="ownReactionsForItem(m, pending)"
-            :reaction-palette-open="isReactionOpen(m, pending)"
-            :can-quote="canQuote(m, pending)"
-            :can-branch="canBranchMessage(m, pending)"
-            :can-convert-todo="canConvertTodoMessage(m, pending)"
-            :can-convert-note="canConvertNoteMessage(m, pending)"
-            :todo-converted="Boolean(ownConversionForMessage(pending?.seq || m.seq, 'todo'))"
-            :note-converted="Boolean(ownConversionForMessage(pending?.seq || m.seq, 'note'))"
-            :todo-busy="isConversionBusy(pending?.seq || m.seq, 'todo')"
-            :note-busy="isConversionBusy(pending?.seq || m.seq, 'note')"
-            :can-convert-orca="canConvertOrcaMessage(m, pending)"
-            :can-edit="canEditMessage(m, pending)"
-            :edit-disabled="Boolean(editing)"
-            :busy="busy"
-            :inside-top="insideTopRowKey === key"
-            :anchor-left="toolbarAnchorRowKey === key ? toolbarAnchorLeft : null"
-            @react="quickReact(m, $event, pending)"
-            @open-reactions="openReactions($event, m, pending)"
-            @reply="quote(m, pending)"
-            @branch="openBranchDrawer(m, pending)"
-            @convert-todo="toggleTodo({ ...m, seq: pending?.seq || m.seq })"
-            @convert-note="toggleNote({ ...m, seq: pending?.seq || m.seq })"
-            @convert-orca="openOrcaHandoff([{ ...m, seq: pending?.seq || m.seq }])"
-            @edit="beginMessageEdit({ ...m, seq: pending?.seq || m.seq })"
-            @more="showMessageMenu($event, m, pending)"
-            @toolbar-enter="onHoverToolbarEnter(key)"
-          />
-          <button v-if="!choosing && !m.recalled && !isFailedPending(pending) && editing?.seq !== m.seq"
-            type="button" class="im-touch-menu" aria-haspopup="menu" aria-label="更多消息操作"
-            @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" aria-hidden="true" /></button>
-          </template>
-        </article>
-      </template>
+      <ChatMessageStream
+        :timeline="timeline"
+        :room="room"
+        :room-id="id"
+        :me="me"
+        :people="people"
+        :direct-media-peer="directMediaPeer"
+        :initial-unread="initialUnread"
+        :choosing="choosing"
+        :selected="selected"
+        :editing-seq="editingSeq"
+        :highlight="highlight"
+        :hovered-row-key="hoveredRowKey"
+        :focused-row-key="focusedRowKey"
+        :toolbar-anchor-row-key="toolbarAnchorRowKey"
+        :inside-top-row-key="insideTopRowKey"
+        :reaction-open-key="reactionOpenKey"
+        :context-menu-seq="contextMenuSeq"
+        :quick-reactions="quickReactions"
+        :conversions-by-seq="conversionsBySeq"
+        :ai-ask-by-answer-seq="aiAskByAnswerSeq"
+        :active-branch-root-seq="activeBranchRootSeq"
+        :busy="busy"
+        :ai-action-busy="aiActionBusy"
+        :twin-action-busy="twinActionBusy"
+        :water-effect-visible="waterEffectVisible"
+        :water-effect-scope="waterEffectScope"
+        :hovered-bubble-image="hoveredBubbleImage"
+        :edit-text="editText"
+        :edit-html="editHtml"
+        :edit-saving="editSaving"
+        :can-save-edit="canSaveEdit"
+        :edit-error="editErrorMessage"
+        :emoji-history-scope="emojiHistoryScope"
+        :edit-image-order="editImageOrder"
+        :edit-images="editImages"
+        :active-edit-files="activeEditFiles"
+        :conversion-in-flight="conversionInFlight"
+        :avatar-for="avatarFor"
+        :quote-thumb-src="quoteThumbSrc"
+        :range-hint-for="rangeHintFor"
+        :edit-saved-image-name="editSavedImageName"
+        :can-quote="canQuote"
+        :can-branch-message="canBranchMessage"
+        :can-convert-todo-message="canConvertTodoMessage"
+        :can-convert-note-message="canConvertNoteMessage"
+        :can-convert-orca-message="canConvertOrcaMessage"
+        :can-edit-message="canEditMessage"
+        :own-conversion-for-message="ownConversionForMessage"
+        :is-conversion-busy="isConversionBusy"
+        :is-branch-unread="isBranchUnread"
+        :is-quote-deleted="isQuoteDeleted"
+        :quote-is-image="quoteIsImage"
+        :is-ai-answer-message="isAiAnswerMessage"
+        :is-orca-twin-message="isOrcaTwinMessage"
+        :is-orca-twin-notice="isOrcaTwinNotice"
+        :is-we-read-quote-message="isWeReadQuoteMessage"
+        :is-direct-call-message="isDirectCallMessage"
+        :can-operate-twin="canOperateTwin"
+        :is-failed-pending="isFailedPending"
+        :item-reaction-map="itemReactionMap"
+        :own-item-reaction="ownItemReaction"
+        :own-reactions-for-item="ownReactionsForItem"
+        @contextmenu-row="showMessageMenu"
+        @click-row="onMessageRowClick"
+        @row-enter="onMessageRowEnter"
+        @row-move="onMessageRowMove"
+        @row-leave="onMessageRowLeave"
+        @row-focus-in="onMessageRowFocusIn"
+        @row-focus-out="onMessageRowFocusOut"
+        @select-to-here="selectToHere"
+        @start-checkbox-drag="startCheckboxDrag"
+        @checkbox-click="onCheckboxClick"
+        @reedit-recalled="reeditRecalled"
+        @quote-click="onQuoteClick"
+        @open-comment-source="openCommentSource"
+        @retry-ai-ask="retryAiAskAction"
+        @cancel-ai-ask="cancelAiAskAction"
+        @save-note="toNote"
+        @branch="openBranchDrawer"
+        @cancel-twin="cancelOrcaTwinAction"
+        @retry-twin="retryOrcaTwinAction"
+        @preview-attachment="previewBubbleAttachment"
+        @hover-attachment="setBubbleImageHover"
+        @preview-website="previewWebsite"
+        @preview-image="onStreamPreviewImage"
+        @image-load="onStreamImageLoad"
+        @open-conversion="openConversionTarget"
+        @orca-cancelled="onOrcaCancelled"
+        @orca-receipt="onOrcaReceiptUpdated"
+        @react="reactTo"
+        @quick-react="quickReact"
+        @open-reactions="openReactions"
+        @reply="quote"
+        @convert-todo="toggleTodo"
+        @convert-note="toggleNote"
+        @convert-orca="openOrcaHandoff"
+        @edit="beginMessageEdit"
+        @more="showMessageMenu"
+        @toolbar-enter="onHoverToolbarEnter"
+        @retry-outgoing="onStreamRetryOutgoing"
+        @discard-outgoing="onStreamDiscardOutgoing"
+        @edit-add-image="onStreamEditAddImage"
+        @edit-reorder-images="onStreamEditReorderImages"
+        @edit-preview-image="previewEditImage"
+        @edit-invalid="onStreamEditInvalid"
+        @edit-change="changeMessageEdit"
+        @edit-cancel="finishMessageEdit"
+        @edit-save="saveMessageEdit"
+      />
       <button v-if="canContinueHistory" class="im-more" @click="nextPage">继续阅读后续消息</button>
     </div>
     <button v-if="hasNewer && room.unread && !canContinueHistory" class="im-more" @click="openLatest">
