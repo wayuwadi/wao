@@ -282,7 +282,14 @@ function restoreLegacyDraft() {
 }
 watch([tags, title, project, owner, workItemType, pr, due, desc, scheduleMode, start, startAt, endAt], saveDraft, { flush: 'sync', immediate: !!source })
 
-onBeforeUnmount(() => { createGeneration++; if (draftTimer) clearTimeout(draftTimer); ui.taskComposerLocked = false })
+onBeforeUnmount(() => {
+  createGeneration++
+  if (draftTimer) {
+    clearTimeout(draftTimer)
+    draftTimer = null
+  }
+  ui.taskComposerLocked = false
+})
 
 const descriptionEditor = ref<{ flush?: () => void; insertImages(files: File[]): void; hasPendingUploads(): boolean }>()
 const pendingShot = ref<File>()
@@ -803,7 +810,7 @@ useOverlayDismiss(() => true, requestClose)
         <button type="button" class="draft-retry-btn" @click="saveDraft">重试</button>
       </span>
       <span v-else class="draft-state">
-        <i :class="draftState === 'saving' ? 'ri-loader-4-line spin' : 'ri-checkbox-circle-line'" aria-hidden="true"></i>
+        <i :class="draftState === 'saving' ? 'ri-time-line' : 'ri-checkbox-circle-line'" aria-hidden="true"></i>
         {{ draftState === 'saving' ? '正在保存草稿' : '草稿已保存' }}
       </span>
       <div class="spacer"></div>
@@ -817,7 +824,7 @@ useOverlayDismiss(() => true, requestClose)
         :disabled="!title.trim() || createState === 'submitting'"
         @click="create"
       >
-        <i v-if="createState === 'submitting'" class="ri-loader-4-line spin" aria-hidden="true"></i>
+        <i v-if="createState === 'submitting'" class="ri-time-line" aria-hidden="true"></i>
         <template v-if="createState === 'submitting'">
           {{ taskSaved ? '保存标签中…' : '正在创建' }}
         </template>
@@ -973,7 +980,7 @@ useOverlayDismiss(() => true, requestClose)
   flex-wrap: wrap;
   gap: var(--wao-space-1);
   padding: 8px 12px;
-  border: 0;
+  border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
   color: var(--wao-text-2);
@@ -983,14 +990,15 @@ useOverlayDismiss(() => true, requestClose)
 }
 
 .task-soft-strip--accent {
-  background: var(--wao-primary-tint);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line-control);
+  color: var(--wao-text);
 }
 
 .task-soft-strip > i {
   flex-shrink: 0;
   font-size: var(--wao-font-body);
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
 }
 
 .strip-text {
@@ -1017,7 +1025,7 @@ useOverlayDismiss(() => true, requestClose)
 
 .strip-btn {
   padding: 3px 9px;
-  border: 0;
+  border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
@@ -1026,22 +1034,25 @@ useOverlayDismiss(() => true, requestClose)
   cursor: pointer;
   transition:
     background-color 0.12s ease,
+    border-color 0.12s ease,
     color 0.12s ease;
 }
 
 .strip-btn:hover:not(:disabled) {
-  background: var(--wao-bg-hover-2);
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
   color: var(--wao-text);
 }
 
 .strip-btn--primary {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-card);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
 }
 
 .strip-btn--primary:hover:not(:disabled) {
-  background: var(--wao-primary-soft-2);
+  background: var(--wao-bg-hover-2);
 }
 
 .strip-btn:disabled {
@@ -1070,7 +1081,7 @@ useOverlayDismiss(() => true, requestClose)
   max-width: 100%;
   height: 28px;
   padding: 0 10px;
-  border: 0;
+  border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-sub);
   color: var(--wao-text-2);
@@ -1080,45 +1091,59 @@ useOverlayDismiss(() => true, requestClose)
   cursor: pointer;
   transition:
     background-color 0.14s ease,
+    border-color 0.14s ease,
     color 0.14s ease,
     box-shadow 0.14s ease;
 }
 
 .task-pill:hover {
   background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
   color: var(--wao-text);
 }
 
 .task-pill.is-active {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-card);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
 }
 
-.task-pill.is-pr-p0 {
-  background: var(--wao-p0-bg);
-  color: var(--wao-p0);
-  font-weight: var(--wao-weight-heading);
-}
-
-.task-pill.is-pr-p1 {
-  background: var(--wao-p1-bg);
-  color: var(--wao-p1);
-  font-weight: var(--wao-weight-heading);
-}
-
+.task-pill.is-pr-p0,
+.task-pill.is-pr-p1,
 .task-pill.is-pr-p2 {
-  background: var(--wao-p2-bg);
-  color: var(--wao-p2);
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line-control);
+  color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
 }
 
 .task-pill.is-pr-p3 {
-  background: var(--wao-p3-bg);
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line-control);
+  color: var(--wao-text-2);
+}
+
+.task-pill.is-pr-p0 > i {
+  color: var(--wao-p0);
+}
+
+.task-pill.is-pr-p1 > i {
+  color: var(--wao-p1);
+}
+
+.task-pill.is-pr-p2 > i {
+  color: var(--wao-p2);
+}
+
+.task-pill.is-pr-p3 > i {
   color: var(--wao-p3);
 }
 
 .task-pill.is-open {
+  background: var(--wao-bg-card);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
   box-shadow: var(--wao-focus-ring);
 }
 
@@ -1161,7 +1186,7 @@ useOverlayDismiss(() => true, requestClose)
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: 0;
+  border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-sub);
 }
@@ -1182,7 +1207,7 @@ useOverlayDismiss(() => true, requestClose)
 .task-mini-chip {
   height: 24px;
   padding: 0 9px;
-  border: 0;
+  border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
@@ -1192,21 +1217,25 @@ useOverlayDismiss(() => true, requestClose)
   cursor: pointer;
   transition:
     background-color 0.12s ease,
+    border-color 0.12s ease,
     color 0.12s ease;
 }
 
 .task-mini-chip:hover:not(:disabled) {
-  background: var(--wao-bg-hover-2);
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
   color: var(--wao-text);
 }
 
 .task-mini-chip.is-selected {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-hover-2);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
 }
 
 .task-mini-chip--clear {
+  border-color: transparent;
   background: transparent;
   color: var(--wao-text-3);
 }
@@ -1214,6 +1243,7 @@ useOverlayDismiss(() => true, requestClose)
 .task-mini-chip--collapse {
   margin-left: auto;
   flex-shrink: 0;
+  border-color: transparent;
   background: transparent;
   color: var(--wao-text-3);
 }
@@ -1319,10 +1349,10 @@ useOverlayDismiss(() => true, requestClose)
 
 .draft-retry-btn {
   padding: 2px 8px;
-  border: 0;
+  border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
   font: inherit;
   cursor: pointer;
 }
@@ -1333,16 +1363,6 @@ useOverlayDismiss(() => true, requestClose)
   display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-
-.spin {
-  animation: waoSpin 0.9s linear infinite;
-}
-
-@keyframes waoSpin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .btn-ghost {
@@ -1356,11 +1376,16 @@ useOverlayDismiss(() => true, requestClose)
   font-size: var(--wao-font-body);
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.14s ease;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
 }
 
 .btn-ghost:hover:not(:disabled) {
   background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
 }
 
 .btn-primary {
@@ -1469,12 +1494,6 @@ useOverlayDismiss(() => true, requestClose)
   .task-attr-field input,
   .task-attr-field select {
     min-height: 36px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spin {
-    animation: none;
   }
 }
 </style>
