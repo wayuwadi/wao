@@ -135,15 +135,12 @@ function describeMeta(item: DailyRitualItem): string {
           <h3>个人每日节奏</h3>
           <span class="rituals-quota" data-testid="rituals-quota">{{ countLabel }}</span>
         </div>
-        <p class="rituals-subtitle">
-          仅在电脑活跃或就位后温和轻提，手机端自动静默；当日主动完成或访问目标页面后自动消退。
-        </p>
       </div>
       <div class="rituals-head-actions">
         <span v-if="rituals.saving" class="rituals-sync">保存中…</span>
         <span v-else-if="rituals.savedAt" class="rituals-sync is-saved">{{ rituals.savedAt }} 已同步</span>
         <WaoButton
-          variant="secondary"
+          :variant="editorOpen ? 'secondary' : 'primary'"
           size="small"
           :disabled="!rituals.canAddMore"
           data-testid="rituals-add-btn"
@@ -155,7 +152,7 @@ function describeMeta(item: DailyRitualItem): string {
     </header>
 
     <p v-if="!rituals.canAddMore" class="rituals-limit-hint" data-testid="rituals-limit-hint">
-      已达 {{ DAILY_RITUALS_MAX_ITEMS }} 条上限，保持节奏轻盈克制；可编辑或删除已有自定义节奏。
+      已达 {{ DAILY_RITUALS_MAX_ITEMS }} 条上限，可编辑或删除已有自定义节奏。
     </p>
     <p v-if="rituals.error" class="rituals-error" role="alert">
       {{ rituals.error }}
@@ -284,7 +281,7 @@ function describeMeta(item: DailyRitualItem): string {
         <label class="ritual-workday-row">
           <span class="ritual-workday-copy">
             <strong>仅工作日提醒</strong>
-            <small>开启后仅在周一至周五触发，周末保持静默</small>
+            <small>仅周一至周五触发</small>
           </span>
           <WaoSwitch v-model="form.workdaysOnly" aria-label="仅工作日提醒" data-testid="ritual-input-workdays" />
         </label>
@@ -334,7 +331,7 @@ function describeMeta(item: DailyRitualItem): string {
 }
 
 .rituals-title-row i {
-  color: var(--wao-primary-text);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-section);
   flex: none;
 }
@@ -350,19 +347,13 @@ function describeMeta(item: DailyRitualItem): string {
 .rituals-quota {
   padding: 1px 8px;
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.rituals-subtitle {
-  margin: 6px 0 0;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-help);
-  line-height: 1.6;
 }
 
 .rituals-head-actions {
@@ -379,7 +370,7 @@ function describeMeta(item: DailyRitualItem): string {
 }
 
 .rituals-sync.is-saved {
-  color: var(--wao-success);
+  color: var(--wao-success-strong);
 }
 
 .rituals-limit-hint {
@@ -404,7 +395,6 @@ function describeMeta(item: DailyRitualItem): string {
 .rituals-list {
   display: flex;
   flex-direction: column;
-  gap: var(--wao-space-1);
 }
 
 .ritual-row {
@@ -412,15 +402,12 @@ function describeMeta(item: DailyRitualItem): string {
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-2);
-  padding: 10px 14px;
-  border: 1px solid var(--wao-line);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-  transition: border-color 0.14s ease, opacity 0.14s ease;
+  padding: 11px 2px;
+  border-top: 1px solid var(--wao-divider);
 }
 
-.ritual-row.is-disabled {
-  opacity: 0.72;
+.ritual-row.is-disabled .ritual-name {
+  color: var(--wao-text-3);
 }
 
 .ritual-row-main {
@@ -428,7 +415,7 @@ function describeMeta(item: DailyRitualItem): string {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .ritual-row-title {
@@ -447,8 +434,9 @@ function describeMeta(item: DailyRitualItem): string {
 .ritual-badge {
   padding: 1px 8px;
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   font-weight: 500;
   white-space: nowrap;
@@ -456,7 +444,7 @@ function describeMeta(item: DailyRitualItem): string {
 
 .ritual-badge.is-custom {
   background: var(--wao-bg-card);
-  border: 1px solid var(--wao-line-control);
+  border-color: var(--wao-line-control);
   color: var(--wao-text-2);
 }
 
@@ -464,7 +452,7 @@ function describeMeta(item: DailyRitualItem): string {
   margin: 0;
   font-size: var(--wao-font-help);
   color: var(--wao-text-2);
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 .ritual-meta {
@@ -504,9 +492,9 @@ function describeMeta(item: DailyRitualItem): string {
 
 .ritual-editor {
   padding: 12px 14px;
-  border: 1px solid var(--wao-primary-line);
+  border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
-  background: var(--wao-primary-tint);
+  background: var(--wao-bg-sub);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -590,10 +578,8 @@ function describeMeta(item: DailyRitualItem): string {
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-2);
-  padding: 10px 12px;
-  border: 1px solid var(--wao-line);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
+  padding: 8px 0 2px;
+  border-top: 1px solid var(--wao-divider);
 }
 
 .ritual-workday-copy {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { confirmDiscard } from '@/composables/confirmAction'
 import { computed, reactive, ref, watch } from 'vue'
+import WaoSwitch from '@/components/ui/WaoSwitch.vue'
 import { useSessionStore } from '@/stores/session'
 import {
   fetchHomeDateSettings,
@@ -139,130 +140,151 @@ watch(
 )
 </script>
 <template>
-  <section class="home-reminder-settings card thin" aria-label="首页日期提醒设置">
-    <div class="home-reminder-title">
-      <i class="ri-calendar-heart-line" aria-hidden="true"></i><strong>首页记得你的重要日子</strong>
+  <section class="home-reminder-settings" aria-label="首页日期提醒设置">
+    <div class="home-reminder-head">
+      <div class="home-reminder-title">
+        <i class="ri-calendar-heart-line" aria-hidden="true"></i><strong>首页记得你的重要日子</strong>
+      </div>
+      <RouterLink class="home-reminder-link" to="/calendar">到日程设置我的生日和重要日子 ↗</RouterLink>
     </div>
-    <p>提醒短暂出现，随后回到留白。安静陪伴时保留文字，不播放小仪式。</p>
     <p v-if="loading" aria-busy="true"></p>
     <template v-if="server">
-      <label class="home-reminder-row"
-        ><span><b>首页轻提醒</b><small>生日、纪念日和日程重要事项</small></span
-        ><input
-          v-model="draft.enabled"
-          type="checkbox"
-          role="switch"
-          :disabled="loading || saving"
-          aria-label="首页轻提醒"
-      /></label>
-      <label class="home-reminder-row"
-        ><span><b>二十四节气</b><small>当天捎来一句季节提示</small></span
-        ><input
-          v-model="draft.solarTerms"
-          type="checkbox"
-          role="switch"
-          :disabled="loading || saving"
-          aria-label="二十四节气首页提醒"
-      /></label>
-      <p v-if="conflict">
-        账号当前：{{ server.enabled ? '开启首页提醒' : '关闭首页提醒' }}，{{
-          server.solarTerms ? '提醒节气' : '不提醒节气'
-        }}。本机选择仍保留。
-      </p>
-      <div v-if="conflict" class="home-reminder-footer">
-        <button type="button" :disabled="loading || saving" @click="useAccount">使用账号设置</button
-        ><button type="button" :disabled="loading || saving" @click="keepDraft">
-          保留草稿，采用最新版本
-        </button>
+      <label class="home-reminder-row">
+        <span><b>首页轻提醒</b><small>生日、纪念日和日程重要事项</small></span>
+        <WaoSwitch v-model="draft.enabled" :disabled="loading || saving" aria-label="首页轻提醒" />
+      </label>
+      <label class="home-reminder-row">
+        <span><b>二十四节气</b><small>当天捎来一句季节提示</small></span>
+        <WaoSwitch v-model="draft.solarTerms" :disabled="loading || saving" aria-label="二十四节气首页提醒" />
+      </label>
+      <div v-if="conflict" class="home-reminder-conflict">
+        <p>
+          账号当前：{{ server.enabled ? '开启首页提醒' : '关闭首页提醒' }}，{{
+            server.solarTerms ? '提醒节气' : '不提醒节气'
+          }}。本机选择仍保留。
+        </p>
+        <div class="home-reminder-actions">
+          <button type="button" class="home-reminder-btn" :disabled="loading || saving" @click="useAccount">
+            使用账号设置
+          </button>
+          <button type="button" class="home-reminder-btn" :disabled="loading || saving" @click="keepDraft">
+            保留草稿，采用最新版本
+          </button>
+        </div>
       </div>
       <div class="home-reminder-footer">
         <span role="status">{{
           saving ? '保存中…' : saved ? '已保存' : dirty ? '有未保存的修改' : '已读取账号设置'
-        }}</span
-        ><button type="button" :disabled="loading || saving || conflict || !dirty" @click="save">
-          {{ saving ? '保存中…' : error ? '重试保存' : '保存首页提醒设置' }}
-        </button>
+        }}</span>
+        <div class="home-reminder-actions">
+          <button
+            v-if="error"
+            type="button"
+            class="home-reminder-btn"
+            :disabled="loading || saving"
+            @click="load(true)"
+          >
+            重新读取
+          </button>
+          <button
+            type="button"
+            class="home-reminder-btn is-primary"
+            :disabled="loading || saving || conflict || !dirty"
+            @click="save"
+          >
+            {{ saving ? '保存中…' : error ? '重试保存' : '保存首页提醒设置' }}
+          </button>
+        </div>
       </div>
     </template>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <button
-      v-if="!server || error"
-      type="button"
-      :disabled="loading || saving"
-      @click="load(!!server)"
-    >
-      重新读取
-    </button>
-    <p><RouterLink to="/calendar">到日程设置我的生日和重要日子 ↗</RouterLink></p>
+    <div v-if="error" class="home-reminder-error" role="alert">
+      <span>{{ error }}</span>
+      <button
+        v-if="!server"
+        type="button"
+        class="home-reminder-btn"
+        :disabled="loading || saving"
+        @click="load(false)"
+      >
+        重新读取
+      </button>
+    </div>
   </section>
 </template>
 <style scoped>
 .home-reminder-settings {
-  padding: 18px;
-  margin: 16px 0;
+  padding: 14px var(--wao-space-2);
+  margin: var(--wao-space-2) 0 0;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
   font-size: var(--wao-font-body);
-  line-height: 1.7;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.home-reminder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 .home-reminder-title {
   display: flex;
-  gap: 9px;
+  gap: 8px;
   align-items: center;
-  color: var(--wao-text-1);
+  color: var(--wao-text);
+  font-size: var(--wao-font-card-title);
 }
 .home-reminder-title i {
-  color: var(--wao-primary-text);
-  font-size: 20px;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-section);
 }
-.home-reminder-settings p {
+.home-reminder-link {
   color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
+  text-decoration: none;
+}
+.home-reminder-link:hover {
+  color: var(--wao-text);
+  text-decoration: underline;
 }
 .home-reminder-row {
   display: flex;
   justify-content: space-between;
   gap: 16px;
   align-items: center;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--wao-line);
+  padding: 11px 0;
+  border-top: 1px solid var(--wao-divider);
 }
-.home-reminder-row b,
-.home-reminder-row small {
-  display: block;
-  font-weight: 400;
+.home-reminder-row > span {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.home-reminder-row b {
+  font-weight: 500;
+  color: var(--wao-text);
 }
 .home-reminder-row small {
   color: var(--wao-text-3);
   font-size: var(--wao-font-help);
 }
-.home-reminder-row input {
-  appearance: none;
-  width: 36px;
-  height: 21px;
-  flex-shrink: 0;
-  background: var(--wao-line);
-  border-radius: 16px;
-  position: relative;
-  cursor: pointer;
+.home-reminder-conflict {
+  padding: 10px 12px;
+  border: 1px solid var(--wao-warning-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.home-reminder-row input:checked {
-  background: var(--wao-primary-text);
-}
-.home-reminder-row input:before {
-  content: '';
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  background: var(--wao-bg-card);
-}
-.home-reminder-row input:checked:before {
-  left: 18px;
-}
-.home-reminder-row input:disabled {
-  opacity: 0.5;
-  cursor: default;
+.home-reminder-conflict p {
+  margin: 0;
+  font-size: var(--wao-font-caption);
 }
 .home-reminder-footer {
   display: flex;
@@ -270,26 +292,55 @@ watch(
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--wao-divider);
 }
 .home-reminder-footer span {
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
-.home-reminder-settings button {
+.home-reminder-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.home-reminder-btn {
   border: 1px solid var(--wao-line-control);
-  border-radius: 8px;
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  padding: 8px 12px;
-  font: inherit;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  padding: 6px 12px;
+  font-size: var(--wao-font-caption);
+  font-family: inherit;
   cursor: pointer;
 }
-.home-reminder-settings button:disabled {
+.home-reminder-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+}
+.home-reminder-btn.is-primary {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+}
+.home-reminder-btn.is-primary:hover:not(:disabled) {
+  background: var(--wao-primary-hover);
+}
+.home-reminder-btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
-.home-reminder-settings [role='alert'] {
-  color: var(--wao-danger);
+.home-reminder-error {
+  padding: 8px 12px;
+  border: 1px solid var(--wao-danger-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+  font-size: var(--wao-font-caption);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 </style>
