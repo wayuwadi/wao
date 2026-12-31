@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Palette (Pure Light Mode, WCAG AA/AAA >= 4.5:1)
+// MARK: - Palette (Pure Light Mode, Single-Focus Neutral Selections)
 
 enum AutoEvolvePalette {
     static let background = Color(red: 245/255, green: 246/255, blue: 248/255)      // #F5F6F8
@@ -9,16 +9,21 @@ enum AutoEvolvePalette {
     static let cardBorder = Color(red: 226/255, green: 230/255, blue: 237/255)      // #E2E6ED
     static let divider = Color(red: 234/255, green: 237/255, blue: 241/255)         // #EAEDF1
     static let surfaceSub = Color(red: 248/255, green: 250/255, blue: 252/255)      // #F8FAFC
+    static let quotaStripFill = Color(red: 238/255, green: 241/255, blue: 245/255)  // #EEF1F5
+    static let selectedFill = Color(red: 237/255, green: 240/255, blue: 245/255)    // #EDF0F5
+    static let selectedBorder = Color(red: 100/255, green: 116/255, blue: 139/255)  // #64748B
 
     static let ink = Color(red: 15/255, green: 23/255, blue: 42/255)                // #0F172A
     static let secondaryInk = Color(red: 51/255, green: 65/255, blue: 85/255)       // #334155
     static let mutedInk = Color(red: 71/255, green: 85/255, blue: 105/255)          // #475569
     static let placeholderInk = Color(red: 100/255, green: 116/255, blue: 139/255)  // #64748B
 
+    // Single-focus CTA only (idle/restart button)
     static let brand = Color(red: 67/255, green: 88/255, blue: 214/255)             // #4358D6
     static let brandSoft = Color(red: 238/255, green: 242/255, blue: 255/255)       // #EEF2FF
     static let brandBorder = Color(red: 199/255, green: 210/255, blue: 254/255)     // #C7D2FE
 
+    // Single-focus kill switch only (running/stopping button)
     static let dangerFill = Color(red: 220/255, green: 38/255, blue: 38/255)        // #DC2626
     static let dangerPressed = Color(red: 185/255, green: 28/255, blue: 28/255)     // #B91C1C
     static let dangerSoft = Color(red: 254/255, green: 242/255, blue: 242/255)      // #FEF2F2
@@ -83,6 +88,43 @@ struct AutoEvolveCompactStatusBadge: View {
     }
 }
 
+// MARK: - Neutral DisclosureGroup Style
+
+private struct NeutralDisclosureGroupStyle: DisclosureGroupStyle {
+    let accessibilityId: String
+    let accessibilityLabel: String
+
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.snappy(duration: 0.22)) {
+                    configuration.isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    configuration.label
+                    Spacer(minLength: 4)
+                    Image(systemName: configuration.isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AutoEvolvePalette.mutedInk)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityValue(configuration.isExpanded ? "已展开" : "已折叠")
+            .accessibilityIdentifier(accessibilityId)
+
+            if configuration.isExpanded {
+                Divider()
+                    .overlay(AutoEvolvePalette.divider)
+                    .padding(.vertical, 7)
+                configuration.content
+            }
+        }
+    }
+}
+
 // MARK: - Main Console View
 
 struct AutoEvolveConsoleView: View {
@@ -92,13 +134,17 @@ struct AutoEvolveConsoleView: View {
     @State private var scope: AutoEvolveScope = .all
     @State private var maxConcurrency: AutoEvolveConcurrencyOption = .dual
     @State private var laneMode: AutoEvolveLaneMode = .auto
-    @State private var selectedLanes: [String] = ["web_ux", "ios_native"]
+    @State private var selectedLanes: [String] = AutoEvolveLastConfig.defaultSelectedLanes
     @State private var durationPreset: AutoEvolveDurationPreset = .m120
     @State private var customMinutes: Int = 180
     @State private var minQuotaPct: Int = AutoEvolvePresentation.defaultMinQuotaPct
     @State private var maxRounds: Int = AutoEvolvePresentation.defaultMaxRounds
     @State private var autoDecide: Bool = true
     @State private var focusPrompt: String = ""
+    @State private var isAdvancedExpanded: Bool = false
+
+    @State private var hasAppliedPrefill = false
+    @State private var userEditedConfig = false
 
     private var effectiveConcurrency: Int {
         AutoEvolvePresentation.effectiveConcurrency(
@@ -110,6 +156,56 @@ struct AutoEvolveConsoleView: View {
 
     private var isConcurrencyConverged: Bool {
         laneMode == .custom && selectedLanes.count < maxConcurrency.rawValue
+    }
+
+    private var advancedSummaryDetails: String {
+        AutoEvolvePresentation.advancedSummaryDetails(
+            laneMode: laneMode,
+            selectedLaneCount: selectedLanes.count,
+            minQuotaPct: minQuotaPct,
+            maxRounds: maxRounds,
+            scope: scope
+        )
+    }
+
+    private var advancedSummaryText: String {
+        AutoEvolvePresentation.advancedSummaryText(
+            laneMode: laneMode,
+            selectedLaneCount: selectedLanes.count,
+            minQuotaPct: minQuotaPct,
+            maxRounds: maxRounds,
+            scope: scope
+        )
+    }
+
+    private var customMinutesBinding: Binding<Int> {
+        Binding(
+            get: { customMinutes },
+            set: { newValue in
+                userEditedConfig = true
+                customMinutes = newValue
+            }
+        )
+    }
+
+    private var autoDecideBinding: Binding<Bool> {
+        Binding(
+            get: { autoDecide },
+            set: { newValue in
+                userEditedConfig = true
+                autoDecide = newValue
+            }
+        )
+    }
+
+    private var focusPromptBinding: Binding<String> {
+        Binding(
+            get: { focusPrompt },
+            set: { newValue in
+                userEditedConfig = true
+                focusPrompt = newValue
+            }
+        )
     }
 
     @State private var selectedSummaryRun: AutoEvolveRun?
@@ -142,8 +238,13 @@ struct AutoEvolveConsoleView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                statusStrip
+            LazyVStack(alignment: .leading, spacing: 8) {
+                quotaBar
+
+                if space.autoEvolveCurrent != nil && !snapshot.orcaOnline && space.network.isOnline {
+                    mildNoticeRow(message: "本机 Orca 暂未连接，上线后将自动执行")
+                        .accessibilityIdentifier("autoEvolveOrcaOfflineNotice")
+                }
 
                 if !space.network.isOnline {
                     alertBanner(
@@ -175,14 +276,14 @@ struct AutoEvolveConsoleView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.top, 6)
             .padding(.bottom, 12)
         }
         .background(AutoEvolvePalette.background)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             pinnedActionBar
         }
-        .navigationTitle("自进化控制台")
+        .navigationTitle("自进化")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -190,8 +291,8 @@ struct AutoEvolveConsoleView: View {
                     showHistorySheet = true
                 } label: {
                     Image(systemName: "clock.arrow.circlepath")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AutoEvolvePalette.brand)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AutoEvolvePalette.secondaryInk)
                 }
                 .accessibilityLabel("历史战报")
                 .accessibilityIdentifier("autoEvolveHistoryToolbarBtn")
@@ -203,8 +304,8 @@ struct AutoEvolveConsoleView: View {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "arrow.clockwise")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AutoEvolvePalette.brand)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AutoEvolvePalette.secondaryInk)
                     }
                 }
                 .disabled(loading)
@@ -226,8 +327,12 @@ struct AutoEvolveConsoleView: View {
         .refreshable {
             await refresh(showSpinner: false)
         }
+        .onAppear {
+            applyLocalPrefillIfNeeded()
+        }
         .task {
             space.loadLocalAutoEvolveHistory()
+            applyLocalPrefillIfNeeded()
             await refresh(showSpinner: true)
         }
         .task(id: snapshot.active?.id) {
@@ -239,89 +344,78 @@ struct AutoEvolveConsoleView: View {
         }
     }
 
-    // MARK: - Top Status Strip
+    // MARK: - Top Compact Quota Bar (Single Soft Layer, No Online Badge)
 
-    private var statusStrip: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    if snapshot.quotaHint.hasAnyValue {
-                        if let agyW = snapshot.quotaHint.agyWeeklyRemainPct {
-                            quotaChip(label: "AGY 周", value: agyW)
-                        }
-                        if let agy5 = snapshot.quotaHint.agyFiveHourRemainPct {
-                            quotaChip(label: "5h", value: agy5)
-                        }
-                        if let codex = snapshot.quotaHint.codexRemainPct {
-                            quotaChip(label: "Codex", value: codex)
-                        }
-                    } else {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chart.pie")
-                                .font(.caption2)
-                            Text("额度待同步")
-                                .font(.caption)
-                        }
-                        .foregroundStyle(AutoEvolvePalette.mutedInk)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(AutoEvolvePalette.surfaceSub, in: Capsule())
-                        .overlay(Capsule().strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.7))
+    private var quotaBar: some View {
+        HStack(spacing: 0) {
+            if snapshot.quotaHint.hasAnyValue {
+                let items = quotaItems
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    if index > 0 {
+                        Text("·")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(AutoEvolvePalette.placeholderInk)
+                            .padding(.horizontal, 8)
                     }
-                }
-            }
-
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(snapshot.orcaOnline ? AutoEvolvePalette.greenText : AutoEvolvePalette.amberText)
-                    .frame(width: 6, height: 6)
-                Text(snapshot.orcaOnline ? "Orca 在线" : "Orca 离线")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(snapshot.orcaOnline ? AutoEvolvePalette.greenText : AutoEvolvePalette.amberText)
+                    HStack(spacing: 4) {
+                        Text(item.label)
+                            .font(.caption)
+                            .foregroundStyle(AutoEvolvePalette.mutedInk)
+                        Text("\(item.value)%")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(item.value <= minQuotaPct ? AutoEvolvePalette.amberText : AutoEvolvePalette.ink)
+                    }
                     .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            } else {
+                Text("额度同步中")
+                    .font(.caption)
+                    .foregroundStyle(AutoEvolvePalette.mutedInk)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                snapshot.orcaOnline ? AutoEvolvePalette.greenFill : AutoEvolvePalette.amberFill,
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    snapshot.orcaOnline ? AutoEvolvePalette.greenBorder : AutoEvolvePalette.amberBorder,
-                    lineWidth: 0.8
-                )
-            )
-            .fixedSize()
-            .accessibilityIdentifier("autoEvolveOrcaStatusBadge")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(AutoEvolvePalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.85)
+        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+        .background(
+            AutoEvolvePalette.quotaStripFill,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("autoEvolveQuotaBar")
     }
 
-    private func quotaChip(label: String, value: Int) -> some View {
-        let low = value <= minQuotaPct
-        return HStack(spacing: 4) {
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(low ? AutoEvolvePalette.amberText : AutoEvolvePalette.mutedInk)
-            Text("\(value)%")
-                .font(.caption2.weight(.semibold).monospacedDigit())
-                .foregroundStyle(low ? AutoEvolvePalette.amberText : AutoEvolvePalette.ink)
+    private var quotaItems: [(label: String, value: Int)] {
+        var list: [(String, Int)] = []
+        if let agyW = snapshot.quotaHint.agyWeeklyRemainPct {
+            list.append(("AGY 周", agyW))
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(low ? AutoEvolvePalette.amberFill : AutoEvolvePalette.surfaceSub, in: Capsule())
-        .overlay(
-            Capsule().strokeBorder(
-                low ? AutoEvolvePalette.amberBorder : AutoEvolvePalette.cardBorder,
-                lineWidth: 0.75
-            )
+        if let agy5 = snapshot.quotaHint.agyFiveHourRemainPct {
+            list.append(("5h", agy5))
+        }
+        if let codex = snapshot.quotaHint.codexRemainPct {
+            list.append(("Codex", codex))
+        }
+        return list
+    }
+
+    private func mildNoticeRow(message: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "info.circle")
+                .font(.caption)
+                .foregroundStyle(AutoEvolvePalette.amberText)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(AutoEvolvePalette.amberText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.88)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(
+            AutoEvolvePalette.amberFill,
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
         )
     }
 
@@ -348,99 +442,34 @@ struct AutoEvolveConsoleView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
                     isDanger ? AutoEvolvePalette.dangerBorder : AutoEvolvePalette.amberBorder,
-                    lineWidth: 0.9
+                    lineWidth: 0.85
                 )
         )
     }
 
-    // MARK: - 1. Idle / Configuration State
+    // MARK: - 1. Idle / Minimal Progressive-Disclosure Configuration
 
     private var idleConfigContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // 并发线程与 6 条正交泳道配置（0 套娃描边）
-            concurrencyAndLanesCard
-
-            // 范围选择器（白名单硬锁）
+        VStack(alignment: .leading, spacing: 8) {
+            // 主配置卡：运行时长 + 并发线程 + 1 行可选备注
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("进化范围")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AutoEvolvePalette.ink)
-                    Spacer()
-                    Text("仅限个人域 WAO")
-                        .font(.caption)
-                        .foregroundStyle(AutoEvolvePalette.mutedInk)
-                }
-
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(AutoEvolveScope.allCases) { option in
-                        let selected = scope == option
-                        Button {
-                            scope = option
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 4) {
-                                    Text(option.shortLabel)
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(selected ? AutoEvolvePalette.brand : AutoEvolvePalette.ink)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 2)
-                                    if selected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(AutoEvolvePalette.brand)
-                                    }
-                                }
-                                Text(option.hint)
-                                    .font(.caption2)
-                                    .foregroundStyle(AutoEvolvePalette.mutedInk)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                selected ? AutoEvolvePalette.brandSoft : AutoEvolvePalette.surfaceSub,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(
-                                        selected ? AutoEvolvePalette.brand : AutoEvolvePalette.cardBorder,
-                                        lineWidth: selected ? 1.3 : 0.8
-                                    )
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("autoEvolveScope-\(option.rawValue)")
-                    }
-                }
-            }
-            .cardContainer()
-
-            // 时长 / 额度底线 / 最大轮次 / 自主决策
-            VStack(alignment: .leading, spacing: 9) {
-                // 时长预设
+                // 运行时长
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("时长 / 截止预设")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(AutoEvolvePalette.ink)
-                        Spacer()
-                        Text("先触发先停")
-                            .font(.caption2)
-                            .foregroundStyle(AutoEvolvePalette.mutedInk)
-                    }
+                    Text("运行时长")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(AutoEvolvePalette.ink)
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             ForEach(AutoEvolveDurationPreset.allCases) { preset in
-                                choiceChip(
+                                neutralChoiceChip(
                                     title: preset.label,
                                     selected: durationPreset == preset,
+                                    horizontalPadding: 9,
+                                    fillWidth: false,
                                     id: "autoEvolveDuration-\(preset.rawValue)"
                                 ) {
+                                    userEditedConfig = true
                                     durationPreset = preset
                                 }
                             }
@@ -454,7 +483,7 @@ struct AutoEvolveConsoleView: View {
                                 .foregroundStyle(AutoEvolvePalette.mutedInk)
                             Spacer()
                             Stepper(
-                                value: $customMinutes,
+                                value: customMinutesBinding,
                                 in: AutoEvolvePresentation.durationMinutesRange,
                                 step: 15
                             ) {
@@ -470,262 +499,295 @@ struct AutoEvolveConsoleView: View {
 
                 Divider().overlay(AutoEvolvePalette.divider)
 
-                // 剩余额度底线 & 最大轮次
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("额度底线")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(AutoEvolvePalette.ink)
-                        HStack(spacing: 5) {
-                            ForEach(AutoEvolvePresentation.quotaFloorPresets, id: \.self) { pct in
-                                choiceChip(
-                                    title: "≤\(pct)%",
-                                    selected: minQuotaPct == pct,
-                                    id: "autoEvolveQuota-\(pct)"
-                                ) {
-                                    minQuotaPct = pct
-                                }
+                // 并发线程（1 / 2 / 4 / 6 线程）
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("并发线程")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(AutoEvolvePalette.ink)
+
+                    HStack(spacing: 6) {
+                        ForEach(AutoEvolveConcurrencyOption.allCases) { option in
+                            neutralChoiceChip(
+                                title: option.label,
+                                selected: maxConcurrency == option,
+                                horizontalPadding: 6,
+                                fillWidth: true,
+                                height: 31,
+                                id: "autoEvolveConcurrency-\(option.rawValue)"
+                            ) {
+                                userEditedConfig = true
+                                maxConcurrency = option
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 4) {
-                            Text("最大轮次")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(AutoEvolvePalette.ink)
-                            Text("1–10")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(AutoEvolvePalette.mutedInk)
-                        }
-                        HStack(spacing: 6) {
-                            Button {
-                                if maxRounds > AutoEvolvePresentation.maxRoundsRange.lowerBound {
-                                    maxRounds -= 1
-                                }
-                            } label: {
-                                Image(systemName: "minus")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(maxRounds > 1 ? AutoEvolvePalette.ink : AutoEvolvePalette.slateBorder)
-                                    .frame(width: 28, height: 28)
-                                    .background(AutoEvolvePalette.surfaceSub, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.8))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(maxRounds <= 1)
-                            .accessibilityIdentifier("autoEvolveRoundsMinus")
-
-                            Text("\(maxRounds) 轮")
-                                .font(.footnote.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(AutoEvolvePalette.brand)
-                                .frame(minWidth: 40)
-                                .accessibilityIdentifier("autoEvolveRoundsValue")
-
-                            Button {
-                                if maxRounds < AutoEvolvePresentation.maxRoundsRange.upperBound {
-                                    maxRounds += 1
-                                }
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(maxRounds < 10 ? AutoEvolvePalette.ink : AutoEvolvePalette.slateBorder)
-                                    .frame(width: 28, height: 28)
-                                    .background(AutoEvolvePalette.surfaceSub, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.8))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(maxRounds >= 10)
-                            .accessibilityIdentifier("autoEvolveRoundsPlus")
-                        }
-                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("autoEvolveConcurrencySegment")
                 }
 
                 Divider().overlay(AutoEvolvePalette.divider)
 
-                // 自主决策开关
-                Toggle(isOn: $autoDecide) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("按首推方案自主决策")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(AutoEvolvePalette.ink)
-                        Text("常规设计抉择自动采用首推方案推进，保留高风险门禁")
-                            .font(.caption2)
-                            .foregroundStyle(AutoEvolvePalette.mutedInk)
-                    }
-                }
-                .tint(AutoEvolvePalette.brand)
-                .accessibilityIdentifier("autoEvolveAutoDecideToggle")
-
-                // 可选焦点
+                // 1 行可选备注输入
                 TextField(
                     "",
-                    text: $focusPrompt,
-                    prompt: Text("可选焦点（留空由 Orca 自主挑选高优短板）")
-                        .foregroundStyle(AutoEvolvePalette.placeholderInk)
+                    text: focusPromptBinding,
+                    prompt: Text("备注本轮关注重点（选填）")
+                        .foregroundStyle(AutoEvolvePalette.placeholderInk),
+                    axis: .horizontal
                 )
-                    .font(.footnote)
-                    .foregroundStyle(AutoEvolvePalette.ink)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(AutoEvolvePalette.surfaceSub, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.8)
-                    )
-                    .accessibilityIdentifier("autoEvolveFocusPromptField")
+                .lineLimit(1)
+                .font(.footnote)
+                .foregroundStyle(AutoEvolvePalette.ink)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(
+                    AutoEvolvePalette.surfaceSub,
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.75)
+                )
+                .accessibilityIdentifier("autoEvolveFocusPromptField")
             }
-            .cardContainer()
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                AutoEvolvePalette.card,
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.85)
+            )
 
-            // 底部固定 4 条不可关闭安全护栏说明卡
-            guardrailsCard
+            // 默认折叠的 1 行 DisclosureGroup（展开零功能缩减）
+            advancedSettingsCard
 
-            // 历史战报回看入口（支持展开简要明细、打开完整战报或进入全部历史面板）
-            historyRecapCard
+            // 有历史记录时展示紧凑中性回看卡；无记录时保持首屏极简留白
+            if !historyRuns.isEmpty {
+                historyRecapCard
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("autoEvolveIdlePanel")
     }
 
-    private var concurrencyAndLanesCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // 标题 + 智能分轨 / 自选方向 切换
-            HStack(spacing: 8) {
-                Text("并发线程与泳道")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AutoEvolvePalette.ink)
-                Spacer(minLength: 4)
-                HStack(spacing: 2) {
-                    ForEach(AutoEvolveLaneMode.allCases) { mode in
-                        let selected = laneMode == mode
-                        Button {
-                            laneMode = mode
-                            if mode == .custom && selectedLanes.isEmpty {
-                                selectedLanes = ["web_ux", "ios_native"]
+    private var advancedSettingsCard: some View {
+        DisclosureGroup(isExpanded: $isAdvancedExpanded) {
+            advancedSettingsContent
+        } label: {
+            (Text("高级设置")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(AutoEvolvePalette.ink)
+             + Text(" · \(advancedSummaryDetails)")
+                .font(.caption)
+                .foregroundStyle(AutoEvolvePalette.mutedInk))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .disclosureGroupStyle(
+            NeutralDisclosureGroupStyle(
+                accessibilityId: "autoEvolveAdvancedToggle",
+                accessibilityLabel: advancedSummaryText
+            )
+        )
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            AutoEvolvePalette.card,
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.85)
+        )
+    }
+
+    private var advancedSettingsContent: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            // 1. 演进方向（智能分轨 / 自选方向 + 6 方向胶囊）
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text("演进方向")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AutoEvolvePalette.ink)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 5) {
+                        ForEach(AutoEvolveLaneMode.allCases) { mode in
+                            neutralChoiceChip(
+                                title: mode.label,
+                                selected: laneMode == mode,
+                                horizontalPadding: 9,
+                                fillWidth: false,
+                                height: 25,
+                                font: .caption2,
+                                id: "autoEvolveLaneMode-\(mode.rawValue)"
+                            ) {
+                                userEditedConfig = true
+                                laneMode = mode
+                                if mode == .custom && selectedLanes.isEmpty {
+                                    selectedLanes = AutoEvolveLastConfig.defaultSelectedLanes
+                                }
                             }
-                        } label: {
-                            Text(mode.label)
-                                .font(.caption2.weight(selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? AutoEvolvePalette.brand : AutoEvolvePalette.mutedInk)
-                                .padding(.horizontal, 9)
-                                .frame(height: 26)
-                                .background(
-                                    selected ? Color.white : Color.clear,
-                                    in: Capsule()
-                                )
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("autoEvolveLaneMode-\(mode.rawValue)")
                     }
                 }
-                .padding(2)
-                .background(AutoEvolvePalette.slateFill, in: Capsule())
-            }
 
-            // 4 档分段胶囊（1 单线 / 2 双线 / 4 四线 / 6 六线）
-            HStack(spacing: 3) {
-                ForEach(AutoEvolveConcurrencyOption.allCases) { option in
-                    let selected = maxConcurrency == option
-                    Button {
-                        maxConcurrency = option
-                    } label: {
-                        Text(option.label)
-                            .font(.caption.weight(selected ? .semibold : .medium).monospacedDigit())
-                            .foregroundStyle(selected ? AutoEvolvePalette.brand : AutoEvolvePalette.secondaryInk)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 32)
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
+                    spacing: 5
+                ) {
+                    ForEach(AutoEvolvePresentation.orthogonalLanes) { lane in
+                        let isSelected = laneMode == .custom && selectedLanes.contains(lane.id)
+                        let isAutoPreview = laneMode == .auto
+                        Button {
+                            toggleLaneSelection(lane.id)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(
+                                        isSelected
+                                            ? AutoEvolvePalette.ink
+                                            : (isAutoPreview ? AutoEvolvePalette.placeholderInk.opacity(0.65) : AutoEvolvePalette.slateBorder)
+                                    )
+                                    .frame(width: 5, height: 5)
+                                Text(lane.label)
+                                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? AutoEvolvePalette.ink : AutoEvolvePalette.secondaryInk)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Spacer(minLength: 2)
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(AutoEvolvePalette.ink)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                             .background(
-                                selected ? Color.white : Color.clear,
+                                isSelected ? AutoEvolvePalette.selectedFill : AutoEvolvePalette.card,
                                 in: Capsule()
                             )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    isSelected ? AutoEvolvePalette.selectedBorder : AutoEvolvePalette.cardBorder,
+                                    lineWidth: isSelected ? 1.0 : 0.75
+                                )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .accessibilityIdentifier("autoEvolveLane-\(lane.id)")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("autoEvolveConcurrency-\(option.rawValue)")
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("autoEvolveLaneGrid")
+
+                if isConcurrencyConverged {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Image(systemName: "info.circle")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(AutoEvolvePalette.amberText)
+                        Text("已选 \(selectedLanes.count) 个方向，实际按 \(effectiveConcurrency) 线程执行")
+                            .font(.caption2)
+                            .foregroundStyle(AutoEvolvePalette.amberText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityIdentifier("autoEvolveConcurrencyConvergenceHint")
                 }
             }
-            .padding(3)
-            .background(AutoEvolvePalette.slateFill, in: Capsule())
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("autoEvolveConcurrencySegment")
 
-            // 6 枚正交方向紧凑胶囊（0 套娃描边）
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                spacing: 7
-            ) {
-                ForEach(AutoEvolvePresentation.orthogonalLanes) { lane in
-                    let isSelected = laneMode == .custom && selectedLanes.contains(lane.id)
-                    let isAutoPreview = laneMode == .auto
-                    Button {
-                        toggleLaneSelection(lane.id)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(
-                                    isSelected
-                                        ? AutoEvolvePalette.brand
-                                        : (isAutoPreview ? AutoEvolvePalette.brand.opacity(0.45) : AutoEvolvePalette.slateBorder)
-                                )
-                                .frame(width: 6, height: 6)
-                            Text(lane.label)
-                                .font(.caption.weight(isSelected ? .semibold : .medium))
-                                .foregroundStyle(
-                                    isSelected ? AutoEvolvePalette.brand : AutoEvolvePalette.secondaryInk
-                                )
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.9)
-                            Spacer(minLength: 2)
-                            if isSelected {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(AutoEvolvePalette.brand)
+            Divider().overlay(AutoEvolvePalette.divider)
+
+            // 2. 额度留底 & 最大轮次（双列并排）
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("额度留底")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AutoEvolvePalette.ink)
+                    HStack(spacing: 4) {
+                        ForEach(AutoEvolvePresentation.quotaFloorPresets, id: \.self) { pct in
+                            neutralChoiceChip(
+                                title: "\(pct)%",
+                                selected: minQuotaPct == pct,
+                                horizontalPadding: 4,
+                                fillWidth: true,
+                                height: 28,
+                                id: "autoEvolveQuota-\(pct)"
+                            ) {
+                                userEditedConfig = true
+                                minQuotaPct = pct
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                        .background(
-                            isSelected ? AutoEvolvePalette.brandSoft : AutoEvolvePalette.surfaceSub,
-                            in: Capsule()
-                        )
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    .accessibilityIdentifier("autoEvolveLane-\(lane.id)")
                 }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("autoEvolveLaneGrid")
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 并发收敛克制轻提示
-            if isConcurrencyConverged {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Image(systemName: "info.circle")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(AutoEvolvePalette.amberText)
-                    Text("已选 \(selectedLanes.count) 条方向，实际并发自动收敛为 \(effectiveConcurrency) 线，避免空跑线程")
-                        .font(.caption2)
-                        .foregroundStyle(AutoEvolvePalette.amberText)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("最大轮次")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AutoEvolvePalette.ink)
+                    HStack(spacing: 4) {
+                        ForEach(AutoEvolvePresentation.roundPresets, id: \.self) { rounds in
+                            neutralChoiceChip(
+                                title: "\(rounds) 轮",
+                                selected: maxRounds == rounds,
+                                horizontalPadding: 4,
+                                fillWidth: true,
+                                height: 28,
+                                id: "autoEvolveRounds-\(rounds)"
+                            ) {
+                                userEditedConfig = true
+                                maxRounds = rounds
+                            }
+                        }
+                    }
                 }
-                .accessibilityIdentifier("autoEvolveConcurrencyConvergenceHint")
-            } else if laneMode == .auto {
-                Text("智能分轨将按目录互斥自动编排 \(effectiveConcurrency) 条并行泳道")
-                    .font(.caption2)
-                    .foregroundStyle(AutoEvolvePalette.mutedInk)
-            } else {
-                Text("已选 \(selectedLanes.count) 条方向，按 \(effectiveConcurrency) 线并发互斥推进")
-                    .font(.caption2)
-                    .foregroundStyle(AutoEvolvePalette.mutedInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            Divider().overlay(AutoEvolvePalette.divider)
+
+            // 3. 端侧范围（全端 / 仅 Web / 仅 iOS）
+            VStack(alignment: .leading, spacing: 4) {
+                Text("端侧范围")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AutoEvolvePalette.ink)
+                HStack(spacing: 6) {
+                    ForEach(AutoEvolvePresentation.consoleSelectableScopes) { option in
+                        neutralChoiceChip(
+                            title: option.minimalLabel,
+                            selected: scope == option,
+                            horizontalPadding: 6,
+                            fillWidth: true,
+                            height: 28,
+                            id: "autoEvolveScope-\(option.rawValue)"
+                        ) {
+                            userEditedConfig = true
+                            scope = option
+                        }
+                    }
+                }
+            }
+
+            Divider().overlay(AutoEvolvePalette.divider)
+
+            // 4. 自主决策（中性开关，无蓝/绿块）
+            Toggle(isOn: autoDecideBinding) {
+                Text("自主决策")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AutoEvolvePalette.ink)
+            }
+            .tint(AutoEvolvePalette.selectedBorder)
+            .accessibilityIdentifier("autoEvolveAutoDecideToggle")
         }
-        .cardContainer()
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("autoEvolveConcurrencyCard")
     }
 
     private func toggleLaneSelection(_ laneId: String) {
+        userEditedConfig = true
         if laneMode == .auto {
             laneMode = .custom
             selectedLanes = [laneId]
@@ -744,46 +806,30 @@ struct AutoEvolveConsoleView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
                 Image(systemName: "clock.arrow.circlepath")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AutoEvolvePalette.brand)
-                Text("历史战报回看")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AutoEvolvePalette.secondaryInk)
+                Text("历史战报")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AutoEvolvePalette.ink)
                 Spacer()
-                if !historyRuns.isEmpty {
-                    Button {
-                        showHistorySheet = true
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("共 \(historyRuns.count) 份")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .foregroundStyle(AutoEvolvePalette.brand)
+                Button {
+                    showHistorySheet = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("共 \(historyRuns.count) 份")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("autoEvolveOpenHistorySheetBtn")
+                    .foregroundStyle(AutoEvolvePalette.mutedInk)
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("autoEvolveOpenHistorySheetBtn")
             }
 
-            if historyRuns.isEmpty {
-                HStack(spacing: 9) {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.subheadline)
-                        .foregroundStyle(AutoEvolvePalette.mutedInk)
-                    Text("暂无已结束或急停的历史战报，完成一轮自进化后会自动归档。")
-                        .font(.caption)
-                        .foregroundStyle(AutoEvolvePalette.mutedInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 4)
-                .accessibilityIdentifier("autoEvolveHistoryEmptyState")
-            } else {
-                VStack(spacing: 8) {
-                    ForEach(historyRuns.prefix(3)) { run in
-                        historyCompactRow(run)
-                    }
+            VStack(spacing: 8) {
+                ForEach(historyRuns.prefix(3)) { run in
+                    historyCompactRow(run)
                 }
             }
         }
@@ -808,7 +854,7 @@ struct AutoEvolveConsoleView: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
-                            Text(run.scope.shortLabel)
+                            Text(run.scope.minimalLabel)
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(AutoEvolvePalette.ink)
                             Text("· \(run.currentRound)/\(run.maxRounds) 轮 · \(run.deliveredPrs.count) PR")
@@ -850,10 +896,10 @@ struct AutoEvolveConsoleView: View {
                                 ForEach(run.deliveredPrs.prefix(4)) { pr in
                                     Text("#\(pr.number) \(pr.title)")
                                         .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(AutoEvolvePalette.brand)
+                                        .foregroundStyle(AutoEvolvePalette.secondaryInk)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                                        .background(AutoEvolvePalette.slateFill, in: Capsule())
                                         .lineLimit(1)
                                 }
                             }
@@ -863,7 +909,7 @@ struct AutoEvolveConsoleView: View {
                     ForEach(Array(lines.prefix(3).enumerated()), id: \.offset) { _, line in
                         HStack(alignment: .top, spacing: 6) {
                             Circle()
-                                .fill(AutoEvolvePalette.brand)
+                                .fill(AutoEvolvePalette.placeholderInk)
                                 .frame(width: 4.5, height: 4.5)
                                 .padding(.top, 5.5)
                             Text(line)
@@ -877,12 +923,12 @@ struct AutoEvolveConsoleView: View {
                         selectedSummaryRun = run
                     } label: {
                         HStack(spacing: 4) {
-                            Text("查看完整收口战报")
+                            Text("查看完整战报")
                                 .font(.caption.weight(.semibold))
                             Image(systemName: "arrow.right")
                                 .font(.caption2.weight(.semibold))
                         }
-                        .foregroundStyle(AutoEvolvePalette.brand)
+                        .foregroundStyle(AutoEvolvePalette.ink)
                     }
                     .buttonStyle(.plain)
                     .padding(.top, 2)
@@ -895,62 +941,8 @@ struct AutoEvolveConsoleView: View {
         .background(AutoEvolvePalette.surfaceSub, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(isExpanded ? AutoEvolvePalette.brandBorder : AutoEvolvePalette.divider, lineWidth: 0.85)
+                .strokeBorder(isExpanded ? AutoEvolvePalette.selectedBorder : AutoEvolvePalette.divider, lineWidth: 0.85)
         )
-    }
-
-    private var guardrailsCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "shield.lefthalf.filled")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AutoEvolvePalette.brand)
-                Text("不可关闭安全护栏（4 项硬锁）")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AutoEvolvePalette.brand)
-                Spacer()
-                Text("始终生效")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AutoEvolvePalette.brand)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.white, in: Capsule())
-                    .overlay(Capsule().strokeBorder(AutoEvolvePalette.brandBorder, lineWidth: 0.75))
-            }
-
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                ForEach(AutoEvolvePresentation.immutableGuardrails) { rule in
-                    HStack(alignment: .center, spacing: 5) {
-                        Image(systemName: rule.systemImage)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(AutoEvolvePalette.brand)
-                        Text(rule.title)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(AutoEvolvePalette.ink)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.85)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(AutoEvolvePalette.brandBorder, lineWidth: 0.75)
-                    )
-                }
-            }
-        }
-        .padding(10)
-        .background(AutoEvolvePalette.brandSoft, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(AutoEvolvePalette.brandBorder, lineWidth: 0.9)
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("autoEvolveGuardrailsCard")
     }
 
     // MARK: - 2. Running / Stopping State
@@ -960,7 +952,7 @@ struct AutoEvolveConsoleView: View {
             ? min(1.0, max(0.0, Double(run.currentRound) / Double(run.maxRounds)))
             : 0.0
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 10) {
             // 实时状态 + KPI 卡片
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
@@ -968,7 +960,7 @@ struct AutoEvolveConsoleView: View {
                         Circle()
                             .fill(isStopping ? AutoEvolvePalette.amberText : AutoEvolvePalette.greenText)
                             .frame(width: 7, height: 7)
-                        Text(isStopping ? "正在安全收口…" : "自进化运行中")
+                        Text(isStopping ? "正在收口…" : "运行中")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(isStopping ? AutoEvolvePalette.amberText : AutoEvolvePalette.greenText)
                     }
@@ -986,14 +978,14 @@ struct AutoEvolveConsoleView: View {
                     )
                     .accessibilityIdentifier("autoEvolveLiveStatusBadge")
 
-                    Text(run.scope.shortLabel)
+                    Text(run.scope.minimalLabel)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(AutoEvolvePalette.brand)
+                        .foregroundStyle(AutoEvolvePalette.secondaryInk)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                        .background(AutoEvolvePalette.slateFill, in: Capsule())
 
-                    Text("\(run.effectiveConcurrencyCount) 线并行")
+                    Text("\(run.effectiveConcurrencyCount) 线程")
                         .font(.caption2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(AutoEvolvePalette.secondaryInk)
                         .padding(.horizontal, 7)
@@ -1002,7 +994,7 @@ struct AutoEvolveConsoleView: View {
                         .accessibilityIdentifier("autoEvolveActiveConcurrencyBadge")
 
                     if run.autoDecide {
-                        Text("自动拍板")
+                        Text("自主决策")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(AutoEvolvePalette.mutedInk)
                             .padding(.horizontal, 7)
@@ -1017,7 +1009,7 @@ struct AutoEvolveConsoleView: View {
                     kpiTile(
                         label: "轮次进度",
                         value: "\(run.currentRound) / \(run.maxRounds) 轮",
-                        sub: "底线 ≤\(run.minQuotaPct)%",
+                        sub: "留底 \(run.minQuotaPct)%",
                         id: "autoEvolveRoundProgress"
                     )
                     kpiTile(
@@ -1034,7 +1026,7 @@ struct AutoEvolveConsoleView: View {
                     )
                 }
 
-                // 轮次进度条
+                // 轮次进度条（中性深灰，保持单焦点红急停按钮）
                 VStack(alignment: .leading, spacing: 4) {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
@@ -1042,7 +1034,7 @@ struct AutoEvolveConsoleView: View {
                                 .fill(AutoEvolvePalette.slateFill)
                                 .frame(height: 6)
                             Capsule()
-                                .fill(isStopping ? AutoEvolvePalette.amberText : AutoEvolvePalette.brand)
+                                .fill(isStopping ? AutoEvolvePalette.amberText : AutoEvolvePalette.secondaryInk)
                                 .frame(width: max(12, geo.size.width * progress), height: 6)
                         }
                     }
@@ -1050,12 +1042,12 @@ struct AutoEvolveConsoleView: View {
 
                     if let focus = run.focusPrompt?.trimmed, !focus.isEmpty {
                         HStack(spacing: 6) {
-                            Text("焦点")
+                            Text("备注")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(AutoEvolvePalette.brand)
+                                .foregroundStyle(AutoEvolvePalette.secondaryInk)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                                .background(AutoEvolvePalette.slateFill, in: Capsule())
                             Text(focus)
                                 .font(.caption)
                                 .foregroundStyle(AutoEvolvePalette.secondaryInk)
@@ -1067,13 +1059,13 @@ struct AutoEvolveConsoleView: View {
             }
             .cardContainer()
 
-            // 并行泳道紧凑列表（静态状态微点 + 当前任务 + 已合 PR 数，0 套娃描边）
+            // 并行泳道紧凑列表
             if !run.laneStates.isEmpty {
                 parallelLanesCard(run, isStopping: isStopping)
             }
 
             // 已交付 PR 列表
-            deliveredPrsCard(run.deliveredPrs, emptyText: "暂未合入新 PR，Orca 正在按护栏编排执行…")
+            deliveredPrsCard(run.deliveredPrs, emptyText: "暂未合入新 PR，正在推进中…")
 
             // 中文短徽章时间线
             timelineCard(run.events)
@@ -1086,7 +1078,7 @@ struct AutoEvolveConsoleView: View {
         let activeCount = run.laneStates.filter { $0.status == .running || $0.status == .stopping }.count
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("并行泳道")
+                Text("并行方向")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AutoEvolvePalette.ink)
                 Spacer()
@@ -1138,11 +1130,11 @@ struct AutoEvolveConsoleView: View {
 
                 Text("\(state.mergedPrCount) PR")
                     .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(state.mergedPrCount > 0 ? AutoEvolvePalette.brand : AutoEvolvePalette.mutedInk)
+                    .foregroundStyle(state.mergedPrCount > 0 ? AutoEvolvePalette.ink : AutoEvolvePalette.mutedInk)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2.5)
                     .background(
-                        state.mergedPrCount > 0 ? AutoEvolvePalette.brandSoft : AutoEvolvePalette.slateFill,
+                        state.mergedPrCount > 0 ? AutoEvolvePalette.selectedFill : AutoEvolvePalette.slateFill,
                         in: Capsule()
                     )
             }
@@ -1166,7 +1158,7 @@ struct AutoEvolveConsoleView: View {
         case .running: return AutoEvolvePalette.greenText
         case .stopping: return AutoEvolvePalette.amberText
         case .stopped: return AutoEvolvePalette.mutedInk
-        case .completed: return AutoEvolvePalette.brand
+        case .completed: return AutoEvolvePalette.ink
         case .failed: return AutoEvolvePalette.dangerFill
         }
     }
@@ -1177,7 +1169,7 @@ struct AutoEvolveConsoleView: View {
         case .running: return AutoEvolvePalette.greenText
         case .stopping: return AutoEvolvePalette.amberText
         case .stopped: return AutoEvolvePalette.secondaryInk
-        case .completed: return AutoEvolvePalette.brand
+        case .completed: return AutoEvolvePalette.ink
         case .failed: return AutoEvolvePalette.dangerPressed
         }
     }
@@ -1187,7 +1179,7 @@ struct AutoEvolveConsoleView: View {
         case .queued, .stopped: return AutoEvolvePalette.slateFill
         case .running: return AutoEvolvePalette.greenFill
         case .stopping: return AutoEvolvePalette.amberFill
-        case .completed: return AutoEvolvePalette.brandSoft
+        case .completed: return AutoEvolvePalette.selectedFill
         case .failed: return AutoEvolvePalette.dangerSoft
         }
     }
@@ -1197,8 +1189,7 @@ struct AutoEvolveConsoleView: View {
     private func stoppedSummaryContent(_ run: AutoEvolveRun) -> some View {
         let stopReasonText = AutoEvolvePresentation.formatStopReason(run.stopReason)
 
-        return VStack(alignment: .leading, spacing: 12) {
-            // 结束状态与原因头部卡
+        return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     statusPill(for: run.status)
@@ -1221,13 +1212,13 @@ struct AutoEvolveConsoleView: View {
                     kpiTile(
                         label: "完成轮次",
                         value: "\(run.currentRound) / \(run.maxRounds) 轮",
-                        sub: run.scope.shortLabel,
+                        sub: run.scope.minimalLabel,
                         id: "autoEvolveSummaryRounds"
                     )
                     kpiTile(
                         label: "交付 PR",
                         value: "\(run.deliveredPrs.count) 个",
-                        sub: "底线 ≤\(run.minQuotaPct)%",
+                        sub: "留底 \(run.minQuotaPct)%",
                         id: "autoEvolveSummaryPrCount"
                     )
                     kpiTile(
@@ -1240,13 +1231,12 @@ struct AutoEvolveConsoleView: View {
             }
             .cardContainer()
 
-            // 战报摘要卡
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Image(systemName: "doc.text.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(AutoEvolvePalette.brand)
-                    Text("收口战报摘要")
+                    Image(systemName: "doc.text")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AutoEvolvePalette.secondaryInk)
+                    Text("收口战报")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AutoEvolvePalette.ink)
                     Spacer()
@@ -1257,7 +1247,7 @@ struct AutoEvolveConsoleView: View {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                         HStack(alignment: .top, spacing: 7) {
                             Circle()
-                                .fill(AutoEvolvePalette.brand)
+                                .fill(AutoEvolvePalette.placeholderInk)
                                 .frame(width: 5, height: 5)
                                 .padding(.top, 7)
                             Text(line)
@@ -1280,10 +1270,8 @@ struct AutoEvolveConsoleView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("autoEvolveSummaryCard")
 
-            // 已交付 PR 列表
             deliveredPrsCard(run.deliveredPrs, emptyText: "本次会话未产生已合入 PR。")
 
-            // 关键时间线（最近 4 条）
             if !run.events.isEmpty {
                 timelineCard(Array(run.events.suffix(4)))
             }
@@ -1317,10 +1305,10 @@ struct AutoEvolveConsoleView: View {
                         HStack(alignment: .center, spacing: 8) {
                             Text("#\(pr.number)")
                                 .font(.caption.weight(.bold).monospacedDigit())
-                                .foregroundStyle(AutoEvolvePalette.brand)
+                                .foregroundStyle(AutoEvolvePalette.secondaryInk)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                                .background(AutoEvolvePalette.slateFill, in: Capsule())
 
                             Text(pr.title)
                                 .font(.footnote.weight(.medium))
@@ -1343,7 +1331,7 @@ struct AutoEvolveConsoleView: View {
                                 } label: {
                                     Image(systemName: "arrow.up.right.square")
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(AutoEvolvePalette.brand)
+                                        .foregroundStyle(AutoEvolvePalette.secondaryInk)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("打开 PR #\(pr.number)")
@@ -1417,7 +1405,7 @@ struct AutoEvolveConsoleView: View {
         .accessibilityIdentifier("autoEvolveTimelineCard")
     }
 
-    // MARK: - Pinned Bottom Action Bar
+    // MARK: - Pinned Bottom Action Bar (Single-Focus CTA)
 
     @ViewBuilder
     private var pinnedActionBar: some View {
@@ -1427,98 +1415,94 @@ struct AutoEvolveConsoleView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 7)
+            .frame(height: 10)
             .allowsHitTesting(false)
 
             VStack(spacing: 0) {
                 Divider().overlay(AutoEvolvePalette.cardBorder)
                 Group {
-                switch phase {
-                case .idle:
-                    Button {
-                        Task { await startRun() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if submitting {
-                                ProgressView().tint(.white)
-                            } else {
-                                Image(systemName: "sparkles")
-                                    .font(.subheadline.weight(.semibold))
+                    switch phase {
+                    case .idle:
+                        Button {
+                            Task { await startRun() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if submitting {
+                                    ProgressView().tint(.white)
+                                }
+                                Text(submitting ? "正在开始…" : "开始自进化")
+                                    .font(.headline)
                             }
-                            Text(submitting ? "正在开启自进化…" : "开启自进化")
-                                .font(.headline)
-                        }
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .background(
-                            (submitting || !space.network.isOnline)
-                                ? AutoEvolvePalette.brand.opacity(0.45)
-                                : AutoEvolvePalette.brand,
-                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(submitting || !space.network.isOnline)
-                    .accessibilityIdentifier("autoEvolveStartButton")
-
-                case .running(let run), .stopping(let run):
-                    let isStoppingState = run.status == .stopping
-                    Button {
-                        let feedback = UINotificationFeedbackGenerator()
-                        feedback.prepare()
-                        feedback.notificationOccurred(.warning)
-                        Task { await stopRun(run) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if stopping {
-                                ProgressView().tint(.white)
-                            } else {
-                                Image(systemName: "stop.circle.fill")
-                                    .font(.body.weight(.bold))
-                            }
-                            Text(
-                                stopping
-                                    ? "正在发送急停指令…"
-                                    : (isStoppingState ? "再次确认一键紧急停止" : "一键紧急停止")
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background(
+                                (submitting || !space.network.isOnline)
+                                    ? AutoEvolvePalette.brand.opacity(0.45)
+                                    : AutoEvolvePalette.brand,
+                                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
                             )
-                            .font(.headline.weight(.bold))
                         }
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 52)
-                        .background(
-                            stopping ? AutoEvolvePalette.dangerPressed : AutoEvolvePalette.dangerFill,
-                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        )
-                    }
-                    .buttonStyle(KillSwitchButtonStyle())
-                    .disabled(stopping || !space.network.isOnline)
-                    .accessibilityIdentifier("autoEvolveKillSwitchButton")
+                        .buttonStyle(.plain)
+                        .disabled(submitting || !space.network.isOnline)
+                        .accessibilityIdentifier("autoEvolveStartButton")
 
-                case .stoppedSummary:
-                    Button {
-                        errorMessage = nil
-                        noticeMessage = nil
-                        selectedSummaryRun = nil
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "arrow.clockwise.circle.fill")
-                                .font(.subheadline.weight(.semibold))
-                            Text("再次开启")
-                                .font(.headline)
+                    case .running(let run), .stopping(let run):
+                        let isStoppingState = run.status == .stopping
+                        Button {
+                            let feedback = UINotificationFeedbackGenerator()
+                            feedback.prepare()
+                            feedback.notificationOccurred(.warning)
+                            Task { await stopRun(run) }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if stopping {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Image(systemName: "stop.circle.fill")
+                                        .font(.body.weight(.bold))
+                                }
+                                Text(
+                                    stopping
+                                        ? "正在停止…"
+                                        : (isStoppingState ? "确认急停" : "一键急停")
+                                )
+                                .font(.headline.weight(.bold))
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
+                            .background(
+                                stopping ? AutoEvolvePalette.dangerPressed : AutoEvolvePalette.dangerFill,
+                                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            )
                         }
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .background(AutoEvolvePalette.brand, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .buttonStyle(KillSwitchButtonStyle())
+                        .disabled(stopping || !space.network.isOnline)
+                        .accessibilityIdentifier("autoEvolveKillSwitchButton")
+
+                    case .stoppedSummary:
+                        Button {
+                            errorMessage = nil
+                            noticeMessage = nil
+                            selectedSummaryRun = nil
+                        } label: {
+                            Text("再次开始")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                                .background(
+                                    AutoEvolvePalette.brand,
+                                    in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("autoEvolveRestartButton")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("autoEvolveRestartButton")
                 }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
             .background(AutoEvolvePalette.card)
         }
@@ -1526,21 +1510,32 @@ struct AutoEvolveConsoleView: View {
 
     // MARK: - Helpers
 
-    private func choiceChip(title: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
+    private func neutralChoiceChip(
+        title: String,
+        selected: Bool,
+        horizontalPadding: CGFloat = 9,
+        fillWidth: Bool = false,
+        height: CGFloat = 30,
+        font: Font = .caption,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.caption.weight(selected ? .semibold : .medium).monospacedDigit())
-                .foregroundStyle(selected ? AutoEvolvePalette.brand : AutoEvolvePalette.secondaryInk)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 30)
+                .font(font.weight(selected ? .semibold : .medium).monospacedDigit())
+                .foregroundStyle(selected ? AutoEvolvePalette.ink : AutoEvolvePalette.mutedInk)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, horizontalPadding)
+                .frame(maxWidth: fillWidth ? .infinity : nil, minHeight: height)
                 .background(
-                    selected ? AutoEvolvePalette.brandSoft : AutoEvolvePalette.surfaceSub,
+                    selected ? AutoEvolvePalette.selectedFill : AutoEvolvePalette.card,
                     in: Capsule()
                 )
                 .overlay(
                     Capsule().strokeBorder(
-                        selected ? AutoEvolvePalette.brand : AutoEvolvePalette.cardBorder,
-                        lineWidth: selected ? 1.2 : 0.8
+                        selected ? AutoEvolvePalette.selectedBorder : AutoEvolvePalette.cardBorder,
+                        lineWidth: selected ? 1.0 : 0.75
                     )
                 )
         }
@@ -1593,9 +1588,9 @@ struct AutoEvolveConsoleView: View {
             bg = AutoEvolvePalette.dangerSoft
             border = AutoEvolvePalette.dangerBorder
         default:
-            fg = AutoEvolvePalette.brand
-            bg = AutoEvolvePalette.brandSoft
-            border = AutoEvolvePalette.brandBorder
+            fg = AutoEvolvePalette.secondaryInk
+            bg = AutoEvolvePalette.slateFill
+            border = AutoEvolvePalette.slateBorder
         }
         return HStack(spacing: 5) {
             Circle().fill(fg).frame(width: 6, height: 6)
@@ -1614,7 +1609,7 @@ struct AutoEvolveConsoleView: View {
         case "MANUAL_STOP", "FAILED": return AutoEvolvePalette.dangerPressed
         case "QUOTA_FLOOR_REACHED", "ORCA_OFFLINE", "STOPPING", "STOPPED": return AutoEvolvePalette.amberText
         case "COMPLETED", "STARTED": return AutoEvolvePalette.greenText
-        default: return AutoEvolvePalette.brand
+        default: return AutoEvolvePalette.secondaryInk
         }
     }
 
@@ -1623,12 +1618,64 @@ struct AutoEvolveConsoleView: View {
         case "MANUAL_STOP", "FAILED": return AutoEvolvePalette.dangerSoft
         case "QUOTA_FLOOR_REACHED", "ORCA_OFFLINE", "STOPPING", "STOPPED": return AutoEvolvePalette.amberFill
         case "COMPLETED", "STARTED": return AutoEvolvePalette.greenFill
-        default: return AutoEvolvePalette.brandSoft
+        default: return AutoEvolvePalette.slateFill
         }
     }
 
     private func formattedSummaryLines(for run: AutoEvolveRun) -> [String] {
         AutoEvolvePresentation.formattedSummaryLines(for: run)
+    }
+
+    // MARK: - Silent Prefill & Persistence
+
+    private func currentConfigSnapshot() -> AutoEvolveLastConfig {
+        AutoEvolveLastConfig(
+            scope: scope,
+            maxConcurrency: maxConcurrency,
+            laneMode: laneMode,
+            selectedLanes: selectedLanes,
+            durationPreset: durationPreset,
+            customMinutes: customMinutes,
+            minQuotaPct: minQuotaPct,
+            maxRounds: maxRounds,
+            autoDecide: autoDecide,
+            focusPrompt: focusPrompt
+        ).sanitized()
+    }
+
+    private func applyConfigSilently(_ config: AutoEvolveLastConfig) {
+        let safe = config.sanitized()
+        scope = safe.scope
+        maxConcurrency = safe.maxConcurrency
+        laneMode = safe.laneMode
+        selectedLanes = safe.selectedLanes
+        durationPreset = safe.durationPreset
+        customMinutes = safe.customMinutes
+        minQuotaPct = safe.minQuotaPct
+        maxRounds = safe.maxRounds
+        autoDecide = safe.autoDecide
+        focusPrompt = safe.focusPrompt
+        hasAppliedPrefill = true
+    }
+
+    private func applyLocalPrefillIfNeeded() {
+        guard !hasAppliedPrefill, !userEditedConfig else { return }
+        let defaults = AutoEvolveLastConfigStore.defaultUserDefaults()
+        if let saved = AutoEvolveLastConfigStore.load(memberId: space.me, defaults: defaults) {
+            applyConfigSilently(saved)
+        }
+    }
+
+    private func applyResolvedPrefillIfNeeded() {
+        guard !hasAppliedPrefill, !userEditedConfig else { return }
+        let defaults = AutoEvolveLastConfigStore.defaultUserDefaults()
+        if let prefill = AutoEvolveLastConfigStore.resolvePrefill(
+            memberId: space.me,
+            recentRuns: historyRuns,
+            defaults: defaults
+        ) {
+            applyConfigSilently(prefill)
+        }
     }
 
     // MARK: - Actions
@@ -1642,6 +1689,7 @@ struct AutoEvolveConsoleView: View {
         do {
             let res = try await space.refreshAutoEvolveCurrent()
             now = Date()
+            applyResolvedPrefillIfNeeded()
             if let active = res.active {
                 selectedSummaryRun = nil
                 noticeMessage = active.notice
@@ -1698,6 +1746,12 @@ struct AutoEvolveConsoleView: View {
 
         do {
             let created = try await space.startAutoEvolve(request)
+            AutoEvolveLastConfigStore.save(
+                currentConfigSnapshot(),
+                memberId: space.me,
+                defaults: AutoEvolveLastConfigStore.defaultUserDefaults()
+            )
+            hasAppliedPrefill = true
             selectedSummaryRun = nil
             noticeMessage = created.notice
             now = Date()
@@ -1744,12 +1798,12 @@ private extension View {
             .background(AutoEvolvePalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.9)
+                    .strokeBorder(AutoEvolvePalette.cardBorder, lineWidth: 0.85)
             )
     }
 }
 
-// MARK: - History War Report Sheet (Pure Light Mode)
+// MARK: - History War Report Sheet (Pure Light Mode, Neutral Chrome)
 
 struct AutoEvolveHistorySheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -1789,7 +1843,7 @@ struct AutoEvolveHistorySheet: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AutoEvolvePalette.mutedInk)
                             Spacer()
-                            Text("共 \(runs.count) 份 · 已同步本机缓存")
+                            Text("共 \(runs.count) 份 · 已同步本机")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(AutoEvolvePalette.mutedInk)
                         }
@@ -1808,6 +1862,7 @@ struct AutoEvolveHistorySheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
+                        .foregroundStyle(AutoEvolvePalette.secondaryInk)
                         .accessibilityIdentifier("autoEvolveHistoryCloseBtn")
                 }
             }
@@ -1838,15 +1893,15 @@ struct AutoEvolveHistorySheet: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(run.scope.shortLabel)
+                            Text(run.scope.minimalLabel)
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(AutoEvolvePalette.ink)
                             Text("\(run.currentRound)/\(run.maxRounds) 轮")
                                 .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(AutoEvolvePalette.brand)
+                                .foregroundStyle(AutoEvolvePalette.secondaryInk)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                                .background(AutoEvolvePalette.slateFill, in: Capsule())
                             Text("\(run.deliveredPrs.count) PR")
                                 .font(.caption.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(AutoEvolvePalette.secondaryInk)
@@ -1880,12 +1935,12 @@ struct AutoEvolveHistorySheet: View {
 
                 if let focus = run.focusPrompt?.trimmed, !focus.isEmpty {
                     HStack(alignment: .top, spacing: 6) {
-                        Text("焦点")
+                        Text("备注")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(AutoEvolvePalette.brand)
+                            .foregroundStyle(AutoEvolvePalette.secondaryInk)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                            .background(AutoEvolvePalette.slateFill, in: Capsule())
                         Text(focus)
                             .font(.caption)
                             .foregroundStyle(AutoEvolvePalette.ink)
@@ -1899,10 +1954,10 @@ struct AutoEvolveHistorySheet: View {
                             HStack(spacing: 7) {
                                 Text("#\(pr.number)")
                                     .font(.caption2.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(AutoEvolvePalette.brand)
+                                    .foregroundStyle(AutoEvolvePalette.secondaryInk)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(AutoEvolvePalette.brandSoft, in: Capsule())
+                                    .background(AutoEvolvePalette.slateFill, in: Capsule())
                                 Text(pr.title)
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(AutoEvolvePalette.ink)
@@ -1925,7 +1980,7 @@ struct AutoEvolveHistorySheet: View {
                     ForEach(Array(lines.prefix(4).enumerated()), id: \.offset) { _, line in
                         HStack(alignment: .top, spacing: 6) {
                             Circle()
-                                .fill(AutoEvolvePalette.brand)
+                                .fill(AutoEvolvePalette.placeholderInk)
                                 .frame(width: 5, height: 5)
                                 .padding(.top, 6)
                             Text(line)
@@ -1946,11 +2001,11 @@ struct AutoEvolveHistorySheet: View {
                         Text("展开完整战报")
                             .font(.caption.weight(.semibold))
                     }
-                    .foregroundStyle(AutoEvolvePalette.brand)
+                    .foregroundStyle(AutoEvolvePalette.ink)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(AutoEvolvePalette.brandSoft, in: Capsule())
-                    .overlay(Capsule().strokeBorder(AutoEvolvePalette.brandBorder, lineWidth: 0.75))
+                    .background(AutoEvolvePalette.selectedFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AutoEvolvePalette.selectedBorder, lineWidth: 0.9))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("autoEvolveHistoryOpenFull-\(run.id)")
@@ -1977,9 +2032,9 @@ struct AutoEvolveHistorySheet: View {
             bg = AutoEvolvePalette.dangerSoft
             border = AutoEvolvePalette.dangerBorder
         default:
-            fg = AutoEvolvePalette.brand
-            bg = AutoEvolvePalette.brandSoft
-            border = AutoEvolvePalette.brandBorder
+            fg = AutoEvolvePalette.secondaryInk
+            bg = AutoEvolvePalette.slateFill
+            border = AutoEvolvePalette.slateBorder
         }
         return HStack(spacing: 4) {
             Circle().fill(fg).frame(width: 6, height: 6)

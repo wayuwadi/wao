@@ -2461,9 +2461,11 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 6))
         tap(entry)
 
-        // 1. Idle / Config state (+ status strip + 4 immutable guardrails + #4358D6 Start button)
+        // 1. Minimal idle config state (no guardrails card, no green online pill, collapsed DisclosureGroup)
         XCTAssertTrue(app.buttons["autoEvolveStartButton"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.descendants(matching: .any)["autoEvolveGuardrailsCard"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["autoEvolveAdvancedToggle"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.descendants(matching: .any)["autoEvolveGuardrailsCard"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["autoEvolveOrcaStatusBadge"].exists)
         Thread.sleep(forTimeInterval: 0.45)
         saveShot("01-auto-evolve-idle-config.png")
 
@@ -2515,10 +2517,12 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 6))
         tap(entry)
 
-        // 1. Idle concurrency & 6 orthogonal lanes configuration state
+        // 1. Idle concurrency & 6 orthogonal lanes configuration state (inside expanded advanced section)
         XCTAssertTrue(app.buttons["autoEvolveStartButton"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.buttons["autoEvolveConcurrency-4"].waitForExistence(timeout: 4))
         tap(app.buttons["autoEvolveConcurrency-4"])
+        tap(app.buttons["autoEvolveAdvancedToggle"])
+        XCTAssertTrue(app.buttons["autoEvolveLaneMode-custom"].waitForExistence(timeout: 4))
         tap(app.buttons["autoEvolveLaneMode-custom"])
         XCTAssertTrue(app.staticTexts["autoEvolveConcurrencyConvergenceHint"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["autoEvolveLane-web_ux"].exists)
@@ -2545,6 +2549,118 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(restartBtn.waitForExistence(timeout: 6))
         XCTAssertTrue(app.descendants(matching: .any)["autoEvolveSummaryCard"].exists)
         app.terminate()
+    }
+
+    // MARK: - Auto-Evolve Minimal Single-Focus Denoise L2 Review Snapshots (2 Core 393pt Light-Mode PNGs)
+
+    func testAutoEvolveMinimalDenoiseSnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_AUTO_EVOLVE_MINIMAL_SHOT_DIR"]
+            ?? ProcessInfo.processInfo.environment["WAO_AUTO_EVOLVE_SHOT_DIR"]
+            ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let minimalAccount = fixtureAccount + "-autoevolve-minimal"
+        let app = launch(account: minimalAccount)
+        // Hard Baseline: 5-Tab bar intact
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        tap(app.tabBars.buttons["设置"])
+
+        let entry = app.buttons["autoEvolveConsoleEntry"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 6))
+        tap(entry)
+
+        // 1. Default minimal home screen
+        XCTAssertTrue(app.navigationBars["自进化"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["autoEvolveQuotaBar"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.descendants(matching: .any)["autoEvolveOrcaStatusBadge"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["autoEvolveGuardrailsCard"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["autoEvolveNoticeBanner"].exists)
+        XCTAssertTrue(app.buttons["autoEvolveDuration-120"].exists)
+        XCTAssertTrue(app.buttons["autoEvolveConcurrency-2"].exists)
+        XCTAssertTrue(app.textFields["autoEvolveFocusPromptField"].exists)
+
+        let startBtn = app.buttons["autoEvolveStartButton"]
+        XCTAssertTrue(startBtn.waitForExistence(timeout: 4))
+        XCTAssertTrue(startBtn.label.contains("开始自进化"))
+
+        let advancedToggle = app.buttons["autoEvolveAdvancedToggle"]
+        XCTAssertTrue(advancedToggle.waitForExistence(timeout: 4))
+        XCTAssertTrue(
+            advancedToggle.label.contains("高级设置 · 智能分轨 · 留底 15% · 最多 5 轮 · 全端"),
+            "Unexpected advancedToggle label: \(advancedToggle.label)"
+        )
+        XCTAssertFalse(app.buttons["autoEvolveLane-web_ux"].exists)
+
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("01-autoevolve-minimal-home.png")
+
+        // 2. Expanded advanced settings (all 6 lanes, quota floor, rounds, scope visible with zero blue clutter)
+        tap(advancedToggle)
+        XCTAssertTrue(app.buttons["autoEvolveLaneMode-auto"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["autoEvolveLaneMode-custom"].exists)
+        for laneId in ["web_ux", "perf_stability", "ios_native", "mac_desktop", "server_sync", "knowledge_tools"] {
+            XCTAssertTrue(app.buttons["autoEvolveLane-\(laneId)"].exists, "Missing lane button \(laneId)")
+        }
+        for pct in [10, 15, 20] {
+            XCTAssertTrue(app.buttons["autoEvolveQuota-\(pct)"].exists)
+        }
+        for rounds in [3, 5, 8] {
+            XCTAssertTrue(app.buttons["autoEvolveRounds-\(rounds)"].exists)
+        }
+        for scopeId in ["all", "pc", "ios"] {
+            XCTAssertTrue(app.buttons["autoEvolveScope-\(scopeId)"].exists)
+        }
+        XCTAssertTrue(app.switches["autoEvolveAutoDecideToggle"].exists)
+
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("02-autoevolve-advanced-expanded.png")
+
+        // 3. Dynamic summary updates on selection + collapses cleanly
+        tap(app.buttons["autoEvolveQuota-20"])
+        tap(app.buttons["autoEvolveRounds-8"])
+        tap(app.buttons["autoEvolveScope-ios"])
+        tap(advancedToggle)
+        XCTAssertFalse(app.buttons["autoEvolveLane-web_ux"].exists)
+        XCTAssertTrue(
+            advancedToggle.label.contains("高级设置 · 智能分轨 · 留底 20% · 最多 8 轮 · 仅 iOS"),
+            "Unexpected collapsed label: \(advancedToggle.label)"
+        )
+
+        // 4. Start -> emergency stop -> relaunch verifies silent prefill without banner
+        tap(app.buttons["autoEvolveDuration-240"])
+        tap(app.buttons["autoEvolveConcurrency-4"])
+        tap(startBtn)
+        let killSwitch = app.buttons["autoEvolveKillSwitchButton"]
+        XCTAssertTrue(killSwitch.waitForExistence(timeout: 6))
+        XCTAssertTrue(killSwitch.label.contains("一键急停"))
+        tap(killSwitch)
+        XCTAssertTrue(app.buttons["autoEvolveRestartButton"].waitForExistence(timeout: 6))
+        app.terminate()
+
+        let relaunched = launch(account: minimalAccount)
+        XCTAssertEqual(relaunched.tabBars.buttons.count, 5)
+        tap(relaunched.tabBars.buttons["设置"])
+        let relaunchEntry = relaunched.buttons["autoEvolveConsoleEntry"]
+        XCTAssertTrue(relaunchEntry.waitForExistence(timeout: 6))
+        tap(relaunchEntry)
+
+        let relaunchAdvanced = relaunched.buttons["autoEvolveAdvancedToggle"]
+        XCTAssertTrue(relaunchAdvanced.waitForExistence(timeout: 6))
+        XCTAssertTrue(
+            relaunchAdvanced.label.contains("高级设置 · 智能分轨 · 留底 20% · 最多 8 轮 · 仅 iOS"),
+            "Unexpected relaunch label: \(relaunchAdvanced.label)"
+        )
+        XCTAssertTrue(relaunched.buttons["autoEvolveDuration-240"].isSelected)
+        XCTAssertTrue(relaunched.buttons["autoEvolveConcurrency-4"].isSelected)
+        XCTAssertFalse(relaunched.descendants(matching: .any)["autoEvolveNoticeBanner"].exists)
+        relaunched.terminate()
     }
 
     // MARK: - Wave 4 Unified Search & Knowledge Base L2 Review Snapshots (4 Core 393pt Light-Mode PNGs)

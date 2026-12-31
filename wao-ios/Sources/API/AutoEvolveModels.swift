@@ -31,10 +31,10 @@ enum AutoEvolveConcurrencyOption: Int, Codable, Equatable, CaseIterable, Identif
 
     var label: String {
         switch self {
-        case .single: return "1 单线"
-        case .dual: return "2 双线"
-        case .quad: return "4 四线"
-        case .hexa: return "6 六线"
+        case .single: return "1 线程"
+        case .dual: return "2 线程"
+        case .quad: return "4 线程"
+        case .hexa: return "6 线程"
         }
     }
 }
@@ -184,6 +184,15 @@ enum AutoEvolveScope: String, Codable, Equatable, CaseIterable, Identifiable, Se
         }
     }
 
+    var minimalLabel: String {
+        switch self {
+        case .all: return "全端"
+        case .pc: return "仅 Web"
+        case .ios: return "仅 iOS"
+        case .polish: return "体验抛光"
+        }
+    }
+
     var hint: String {
         switch self {
         case .all: return "全仓库个人域协同演进"
@@ -194,7 +203,7 @@ enum AutoEvolveScope: String, Codable, Equatable, CaseIterable, Identifiable, Se
     }
 }
 
-enum AutoEvolveDurationPreset: String, CaseIterable, Identifiable, Equatable, Sendable {
+enum AutoEvolveDurationPreset: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
     case m60 = "60"
     case m120 = "120"
     case m240 = "240"
@@ -574,6 +583,28 @@ enum AutoEvolvePresentation {
 
     static let quotaFloorPresets: [Int] = [10, 15, 20]
     static let roundPresets: [Int] = [3, 5, 8]
+    static let consoleSelectableScopes: [AutoEvolveScope] = [.all, .pc, .ios]
+
+    static func advancedSummaryDetails(
+        laneMode: AutoEvolveLaneMode,
+        selectedLaneCount: Int,
+        minQuotaPct: Int,
+        maxRounds: Int,
+        scope: AutoEvolveScope
+    ) -> String {
+        let laneText = laneMode == .auto ? "智能分轨" : "自选 \(max(1, selectedLaneCount)) 方向"
+        return "\(laneText) · 留底 \(minQuotaPct)% · 最多 \(maxRounds) 轮 · \(scope.minimalLabel)"
+    }
+
+    static func advancedSummaryText(
+        laneMode: AutoEvolveLaneMode,
+        selectedLaneCount: Int,
+        minQuotaPct: Int,
+        maxRounds: Int,
+        scope: AutoEvolveScope
+    ) -> String {
+        "高级设置 · \(advancedSummaryDetails(laneMode: laneMode, selectedLaneCount: selectedLaneCount, minQuotaPct: minQuotaPct, maxRounds: maxRounds, scope: scope))"
+    }
 
     /// 6 条正交互斥泳道（与 24h Server / Web 逐字锁定）
     static let orthogonalLanes: [AutoEvolveLaneDefinition] = [
@@ -984,9 +1015,13 @@ enum AutoEvolveHistoryStore {
         return Array(sorted.prefix(max(1, limit)))
     }
 
+    static func defaultUserDefaults() -> UserDefaults {
+        AutoEvolveLastConfigStore.defaultUserDefaults()
+    }
+
     static func load(
         memberId: String,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = AutoEvolveHistoryStore.defaultUserDefaults()
     ) -> [AutoEvolveRun] {
         guard let data = defaults.data(forKey: storageKey(for: memberId)) else {
             return []
@@ -1001,7 +1036,7 @@ enum AutoEvolveHistoryStore {
     static func save(
         _ runs: [AutoEvolveRun],
         memberId: String,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = AutoEvolveHistoryStore.defaultUserDefaults()
     ) -> [AutoEvolveRun] {
         let normalized = merge(serverRecent: runs, localCached: [])
         if let data = try? JSONEncoder().encode(normalized) {
@@ -1014,7 +1049,7 @@ enum AutoEvolveHistoryStore {
     static func mergeAndPersist(
         serverRecent: [AutoEvolveRun],
         memberId: String,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = AutoEvolveHistoryStore.defaultUserDefaults()
     ) -> [AutoEvolveRun] {
         let local = load(memberId: memberId, defaults: defaults)
         let merged = merge(serverRecent: serverRecent, localCached: local)
@@ -1026,7 +1061,7 @@ enum AutoEvolveHistoryStore {
 
     static func clear(
         memberId: String,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = AutoEvolveHistoryStore.defaultUserDefaults()
     ) {
         defaults.removeObject(forKey: storageKey(for: memberId))
     }
@@ -1036,5 +1071,167 @@ enum AutoEvolveHistoryStore {
         if let d = AutoEvolvePresentation.parseTimestamp(run.updatedAt) { return d.timeIntervalSince1970 }
         if let d = AutoEvolvePresentation.parseTimestamp(run.startedAt) { return d.timeIntervalSince1970 }
         return 0
+    }
+}
+
+// MARK: - Silent Last Configuration Persistence & Prefill
+
+struct AutoEvolveLastConfig: Codable, Equatable, Sendable {
+    var scope: AutoEvolveScope
+    var maxConcurrency: AutoEvolveConcurrencyOption
+    var laneMode: AutoEvolveLaneMode
+    var selectedLanes: [String]
+    var durationPreset: AutoEvolveDurationPreset
+    var customMinutes: Int
+    var minQuotaPct: Int
+    var maxRounds: Int
+    var autoDecide: Bool
+    var focusPrompt: String
+
+    static let defaultSelectedLanes = ["web_ux", "ios_native"]
+
+    func sanitized() -> AutoEvolveLastConfig {
+        let validLaneIds = Set(AutoEvolvePresentation.orthogonalLanes.map(\.id))
+        var seen = Set<String>()
+        let cleanedLanes = selectedLanes
+            .map { $0.trimmed.lowercased() }
+            .filter { validLaneIds.contains($0) && seen.insert($0).inserted }
+        let safeLanes = cleanedLanes.isEmpty ? Self.defaultSelectedLanes : cleanedLanes
+        let safeCustomMinutes = max(
+            AutoEvolvePresentation.durationMinutesRange.lowerBound,
+            min(AutoEvolvePresentation.durationMinutesRange.upperBound, customMinutes)
+        )
+        let safeMinQuota = max(
+            AutoEvolvePresentation.minQuotaRange.lowerBound,
+            min(AutoEvolvePresentation.minQuotaRange.upperBound, minQuotaPct)
+        )
+        let safeMaxRounds = max(
+            AutoEvolvePresentation.maxRoundsRange.lowerBound,
+            min(AutoEvolvePresentation.maxRoundsRange.upperBound, maxRounds)
+        )
+        let safeFocus = String(focusPrompt.trimmed.prefix(AutoEvolvePresentation.maxFocusPromptChars))
+        return AutoEvolveLastConfig(
+            scope: scope,
+            maxConcurrency: maxConcurrency,
+            laneMode: laneMode,
+            selectedLanes: safeLanes,
+            durationPreset: durationPreset,
+            customMinutes: safeCustomMinutes,
+            minQuotaPct: safeMinQuota,
+            maxRounds: safeMaxRounds,
+            autoDecide: autoDecide,
+            focusPrompt: safeFocus
+        )
+    }
+}
+
+enum AutoEvolveLastConfigStore {
+    private static let keyPrefix = "wao.autoEvolve.lastConfig.v1."
+
+    static func storageKey(for memberId: String) -> String {
+        let clean = memberId.trimmed.isEmpty ? "default" : memberId.trimmed
+        return keyPrefix + clean
+    }
+
+    static func defaultUserDefaults() -> UserDefaults {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-fixture") {
+            let account = ProcessInfo.processInfo.environment["WAO_FIXTURE_ACCOUNT"] ?? "default"
+            let suiteName = "wao.fixture.autoevolve.\(account)"
+            return UserDefaults(suiteName: suiteName) ?? .standard
+        }
+        #endif
+        return .standard
+    }
+
+    static func load(
+        memberId: String,
+        defaults: UserDefaults = .standard
+    ) -> AutoEvolveLastConfig? {
+        guard let data = defaults.data(forKey: storageKey(for: memberId)) else {
+            return nil
+        }
+        guard let decoded = try? JSONDecoder().decode(AutoEvolveLastConfig.self, from: data) else {
+            return nil
+        }
+        return decoded.sanitized()
+    }
+
+    @discardableResult
+    static func save(
+        _ config: AutoEvolveLastConfig,
+        memberId: String,
+        defaults: UserDefaults = .standard
+    ) -> AutoEvolveLastConfig {
+        let normalized = config.sanitized()
+        if let data = try? JSONEncoder().encode(normalized) {
+            defaults.set(data, forKey: storageKey(for: memberId))
+        }
+        return normalized
+    }
+
+    static func clear(
+        memberId: String,
+        defaults: UserDefaults = AutoEvolveHistoryStore.defaultUserDefaults()
+    ) {
+        defaults.removeObject(forKey: storageKey(for: memberId))
+    }
+
+    static func fromRun(_ run: AutoEvolveRun) -> AutoEvolveLastConfig {
+        let durationPreset: AutoEvolveDurationPreset
+        let customMinutes: Int
+        if let start = AutoEvolvePresentation.parseTimestamp(run.startedAt),
+           let stop = AutoEvolvePresentation.parseTimestamp(run.stopAt),
+           stop > start {
+            let mins = max(
+                AutoEvolvePresentation.durationMinutesRange.lowerBound,
+                min(AutoEvolvePresentation.durationMinutesRange.upperBound, Int((stop.timeIntervalSince(start) / 60.0).rounded()))
+            )
+            switch mins {
+            case 60:
+                durationPreset = .m60
+                customMinutes = 180
+            case 120:
+                durationPreset = .m120
+                customMinutes = 180
+            case 240:
+                durationPreset = .m240
+                customMinutes = 180
+            default:
+                durationPreset = .custom
+                customMinutes = mins
+            }
+        } else {
+            durationPreset = .m120
+            customMinutes = 180
+        }
+
+        let concurrency = AutoEvolveConcurrencyOption.allCases.min { lhs, rhs in
+            abs(lhs.rawValue - run.maxConcurrency) < abs(rhs.rawValue - run.maxConcurrency)
+        } ?? .dual
+
+        return AutoEvolveLastConfig(
+            scope: run.scope,
+            maxConcurrency: concurrency,
+            laneMode: run.resolvedLaneMode,
+            selectedLanes: run.lanes,
+            durationPreset: durationPreset,
+            customMinutes: customMinutes,
+            minQuotaPct: run.minQuotaPct,
+            maxRounds: run.maxRounds,
+            autoDecide: run.autoDecide,
+            focusPrompt: run.focusPrompt ?? ""
+        ).sanitized()
+    }
+
+    static func resolvePrefill(
+        memberId: String,
+        recentRuns: [AutoEvolveRun],
+        defaults: UserDefaults = .standard
+    ) -> AutoEvolveLastConfig? {
+        if let saved = load(memberId: memberId, defaults: defaults) {
+            return saved
+        }
+        return recentRuns.first.map(fromRun)
     }
 }
