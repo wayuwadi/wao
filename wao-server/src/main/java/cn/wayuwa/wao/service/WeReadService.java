@@ -28,6 +28,7 @@ import cn.wayuwa.wao.mapper.DocMapper;
 import cn.wayuwa.wao.mapper.MemberWeReadBindingMapper;
 import cn.wayuwa.wao.mapper.VoiceRecordingMapper;
 import cn.wayuwa.wao.service.WeReadGatewayClient.WeReadGatewayException;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -148,7 +149,13 @@ public class WeReadService {
     // ---------------- 1-3: 绑定 / 更新 / 解绑 ----------------
 
     public WeReadBindingDto getBinding(String memberId) {
-        MemberWeReadBindingEntity entity = bindingMapper.selectById(memberId);
+        MemberWeReadBindingEntity entity = bindingMapper.selectOne(
+                new LambdaQueryWrapper<MemberWeReadBindingEntity>()
+                        .select(MemberWeReadBindingEntity::getMemberId,
+                                MemberWeReadBindingEntity::getKeyHint,
+                                MemberWeReadBindingEntity::getShareReadingEnabled,
+                                MemberWeReadBindingEntity::getSummarySyncedAt)
+                        .eq(MemberWeReadBindingEntity::getMemberId, memberId));
         if (entity == null) {
             return new WeReadBindingDto(false, null, true, null);
         }
@@ -233,7 +240,11 @@ public class WeReadService {
         if (binding == null) {
             throw new NotFoundException("尚未绑定微信读书");
         }
+        return getOverviewWithBinding(memberId, binding, refresh);
+    }
 
+    private WeReadOverviewDto getOverviewWithBinding(
+            String memberId, MemberWeReadBindingEntity binding, boolean refresh) {
         Instant now = clock.instant();
         WeReadOverviewDto cached = readCachedOverview(binding.getSummaryCacheJson());
 
@@ -386,7 +397,7 @@ public class WeReadService {
 
         WeReadOverviewDto overview;
         try {
-            overview = getOverview(peerId, false);
+            overview = getOverviewWithBinding(peerId, peerBinding, false);
         } catch (RuntimeException ex) {
             overview = readCachedOverview(peerBinding.getSummaryCacheJson());
         }
@@ -833,7 +844,7 @@ public class WeReadService {
         WeReadBookDto match = findBookInOverview(overview, bookId);
         if (match == null) {
             try {
-                overview = getOverview(memberId, false);
+                overview = getOverviewWithBinding(memberId, binding, false);
                 match = findBookInOverview(overview, bookId);
             } catch (RuntimeException ignored) {
                 // 概览拉取失败时以已有信息为准

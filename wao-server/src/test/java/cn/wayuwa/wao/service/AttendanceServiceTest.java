@@ -11,20 +11,30 @@ import static org.mockito.Mockito.when;
 import cn.wayuwa.wao.common.VaultCryptoService;
 import cn.wayuwa.wao.domain.AttendanceConnectorEntity;
 import cn.wayuwa.wao.domain.AttendanceDayEntity;
+import cn.wayuwa.wao.dto.AttendanceConfigRequest;
 import cn.wayuwa.wao.dto.AttendanceDayRequest;
 import cn.wayuwa.wao.dto.AttendanceDto;
 import cn.wayuwa.wao.mapper.AttendanceConnectorMapper;
 import cn.wayuwa.wao.mapper.AttendanceDayMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class AttendanceServiceTest {
+    @BeforeAll static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, AttendanceConnectorEntity.class);
+    }
     private AttendanceConnectorMapper connectors; private AttendanceDayMapper days; private VaultService vault;
     private VaultCryptoService crypto; private MokaAttendanceClient moka;
     private WorkdayRhythmDashboardService rhythm; private AttendanceService service;
@@ -234,6 +244,56 @@ class AttendanceServiceTest {
         verify(connectors,org.mockito.Mockito.never()).advanceHistoryBackfill(any(),any(),any(),any());
         verify(connectors).releaseHistoryBackfill(org.mockito.ArgumentMatchers.eq("wg"),any());
         assertThat(connector.getStatus()).isEqualTo("ERROR");
+    }
+
+    @Test void saveConfigInsertsWithSingleSelectById() {
+        when(vault.revealSecret("vault-1", "wg")).thenReturn("secret");
+        when(connectors.selectById("wg")).thenReturn(null);
+
+        AttendanceDto.Config config = service.saveConfig("wg", new AttendanceConfigRequest(true, "user@example.com", "vault-1"));
+
+        assertThat(config.enabled()).isTrue();
+        assertThat(config.username()).isEqualTo("user@example.com");
+        assertThat(config.status()).isEqualTo("READY");
+        verify(connectors, times(1)).selectById("wg");
+        verify(connectors, times(1)).insert(any(AttendanceConnectorEntity.class));
+        verify(connectors, org.mockito.Mockito.never()).updateById(any(AttendanceConnectorEntity.class));
+        verify(connectors, org.mockito.Mockito.never()).resetHistoryBackfill(any(), any());
+    }
+
+    @Test void saveConfigUpdatesWithSingleSelectByIdAndResetsHistoryOnCredentialChange() {
+        AttendanceConnectorEntity existing = connector("OK");
+        existing.setHistorySyncedFrom(LocalDate.of(2026, 8, 1));
+        when(vault.revealSecret("vault-2", "wg")).thenReturn("secret-2");
+        when(connectors.selectById("wg")).thenReturn(existing);
+
+        AttendanceDto.Config config = service.saveConfig("wg", new AttendanceConfigRequest(true, "new@example.com", "vault-2"));
+
+        assertThat(config.enabled()).isTrue();
+        assertThat(config.username()).isEqualTo("new@example.com");
+        assertThat(config.vaultItemId()).isEqualTo("vault-2");
+        assertThat(config.historySyncedFrom()).isNull();
+        verify(connectors, times(1)).selectById("wg");
+        verify(connectors, times(1)).updateById(existing);
+        verify(connectors, org.mockito.Mockito.never()).insert(any(AttendanceConnectorEntity.class));
+        verify(connectors, times(1)).resetHistoryBackfill(org.mockito.ArgumentMatchers.eq("wg"), any());
+    }
+
+    @Test @SuppressWarnings("unchecked") void enabledMembersUsesMinimalColumnProjection() {
+        AttendanceConnectorEntity ok = connector("OK");
+        AttendanceConnectorEntity needsLogin = connector("NEEDS_LOGIN");
+        needsLogin.setMemberId("m2");
+        when(connectors.selectList(any())).thenReturn(List.of(ok, needsLogin));
+
+        List<String> result = service.enabledMembers();
+
+        assertThat(result).containsExactly("wg");
+        ArgumentCaptor<LambdaQueryWrapper<AttendanceConnectorEntity>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(connectors).selectList(captor.capture());
+        String sqlSelect = captor.getValue().getSqlSelect();
+        assertThat(sqlSelect)
+                .contains("member_id", "enabled", "status")
+                .doesNotContain("session_ciphertext", "session_nonce", "last_error", "username", "vault_item_id");
     }
 
     private AttendanceDayEntity day(LocalDate date,String in,String out,String type){AttendanceDayEntity value=new AttendanceDayEntity();value.setMemberId("wg");value.setAttendanceDate(date);value.setRemoteClockInAt(in==null?null:LocalDateTime.parse(in));value.setRemoteClockOutAt(out==null?null:LocalDateTime.parse(out));value.setRemoteDayType(type);value.setManualOverride(false);return value;}
