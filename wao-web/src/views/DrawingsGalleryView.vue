@@ -165,6 +165,8 @@ function editorMountKey(id: string): string {
   return key
 }
 const busy = ref(false)
+const createMenuOpen = ref(false)
+const createSplitRef = ref<HTMLElement | null>(null)
 const photoOpen = ref(false)
 const collectingFile = ref<DrawingFileSummary | null>(null)
 const lightboxFile = ref<DrawingFileSummary | null>(null)
@@ -174,6 +176,8 @@ const lightboxDragging = ref(false)
 let dragOrigin = { x: 0, y: 0, panX: 0, panY: 0 }
 let pendingDetachId: string | undefined
 let initialDrawingConsumed = false
+let createMenuListenersBound = false
+let lightboxKeyListenerBound = false
 
 function setEditorRef(id: string, instance: unknown) {
   if (instance && typeof instance === 'object') {
@@ -377,6 +381,69 @@ function fileSourceLabel(file: DrawingFileSummary): string {
 function isDrawioFile(file: DrawingFileSummary): boolean {
   return file.engine === 'drawio' || previewMap[file.id]?.engine === 'drawio'
 }
+
+function searchHitSnippet(file: DrawingFileSummary): string {
+  const q = search.value.trim().toLocaleLowerCase()
+  if (!q) return ''
+  const preview = previewMap[file.id]
+  const pool = preview?.searchableText?.length ? preview.searchableText : (preview?.keywords ?? [])
+  const hits = pool.filter(item => item.toLocaleLowerCase().includes(q))
+  return hits.slice(0, 3).join(' · ')
+}
+
+async function openKnowledgeSource(file: DrawingFileSummary) {
+  if (!file.kbId || !localRouter) return
+  const query: Record<string, string> = { kb: file.kbId }
+  if (file.docId) {
+    query.doc = file.docId
+    query.locate = '1'
+  }
+  await localRouter.push({ path: '/knowledge', query })
+}
+
+function closeCreateMenu() {
+  createMenuOpen.value = false
+}
+
+function toggleCreateMenu() {
+  if (busy.value) return
+  createMenuOpen.value = !createMenuOpen.value
+}
+
+function onCreateMenuPointerDown(event: PointerEvent) {
+  if (!createMenuOpen.value) return
+  const target = event.target as Node | null
+  if (target && createSplitRef.value?.contains(target)) return
+  closeCreateMenu()
+}
+
+function onCreateMenuKeydown(event: KeyboardEvent) {
+  if (!createMenuOpen.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    closeCreateMenu()
+  }
+}
+
+function bindCreateMenuListeners() {
+  if (createMenuListenersBound) return
+  createMenuListenersBound = true
+  document.addEventListener('pointerdown', onCreateMenuPointerDown, true)
+  window.addEventListener('keydown', onCreateMenuKeydown, true)
+}
+
+function unbindCreateMenuListeners() {
+  if (!createMenuListenersBound) return
+  createMenuListenersBound = false
+  document.removeEventListener('pointerdown', onCreateMenuPointerDown, true)
+  window.removeEventListener('keydown', onCreateMenuKeydown, true)
+}
+
+watch(createMenuOpen, open => {
+  if (open) bindCreateMenuListeners()
+  else unbindCreateMenuListeners()
+})
 
 const originScopedFiles = computed(() => files.value.filter(file => {
   if (originFilter.value === 'personal') return !file.kbId
@@ -1393,6 +1460,31 @@ function resetLightboxTransform() {
   lightboxPan.y = 0
 }
 
+const lightboxIndex = computed(() => (
+  lightboxFile.value ? filteredFiles.value.findIndex(item => item.id === lightboxFile.value!.id) : -1
+))
+const lightboxTotal = computed(() => filteredFiles.value.length)
+const hasPrevLightbox = computed(() => lightboxIndex.value > 0)
+const hasNextLightbox = computed(() => lightboxIndex.value >= 0 && lightboxIndex.value < lightboxTotal.value - 1)
+
+function closeLightbox() {
+  lightboxFile.value = null
+}
+
+function stepLightboxFile(delta: -1 | 1) {
+  if (!lightboxFile.value) return
+  const current = lightboxIndex.value
+  if (current < 0) return
+  const nextIndex = current + delta
+  if (nextIndex < 0 || nextIndex >= filteredFiles.value.length) return
+  const target = filteredFiles.value[nextIndex]!
+  resetLightboxTransform()
+  lightboxFile.value = target
+  enqueuePreview(target, true)
+  const prefetch = filteredFiles.value[nextIndex + delta]
+  if (prefetch) enqueuePreview(prefetch)
+}
+
 function stepLightboxZoom(delta: number) {
   const next = Math.min(5, Math.max(0.5, Math.round((lightboxZoom.value + delta) * 100) / 100))
   lightboxZoom.value = next
@@ -1438,17 +1530,27 @@ function onLightboxPointerUp(event: PointerEvent) {
 }
 
 function openLightbox(file: DrawingFileSummary) {
+  closeCreateMenu()
   resetLightboxTransform()
   lightboxFile.value = file
   enqueuePreview(file, true)
 }
 
-function onGlobalKeydown(event: KeyboardEvent) {
+function onLightboxKeydown(event: KeyboardEvent) {
   if (!lightboxFile.value) return
+  if (event.ctrlKey || event.metaKey || event.altKey) return
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
-    lightboxFile.value = null
+    closeLightbox()
+  } else if (event.key === 'ArrowLeft') {
+    event.preventDefault()
+    event.stopPropagation()
+    stepLightboxFile(-1)
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault()
+    event.stopPropagation()
+    stepLightboxFile(1)
   } else if (event.key === '+' || event.key === '=') {
     event.preventDefault()
     stepLightboxZoom(0.25)
@@ -1460,6 +1562,23 @@ function onGlobalKeydown(event: KeyboardEvent) {
     resetLightboxTransform()
   }
 }
+
+function bindLightboxKeyListener() {
+  if (lightboxKeyListenerBound) return
+  lightboxKeyListenerBound = true
+  window.addEventListener('keydown', onLightboxKeydown, true)
+}
+
+function unbindLightboxKeyListener() {
+  if (!lightboxKeyListenerBound) return
+  lightboxKeyListenerBound = false
+  window.removeEventListener('keydown', onLightboxKeydown, true)
+}
+
+watch(lightboxFile, active => {
+  if (active) bindLightboxKeyListener()
+  else unbindLightboxKeyListener()
+})
 
 watch(filteredFiles, list => {
   void nextTick(() => {
@@ -1620,7 +1739,6 @@ onMounted(() => {
   }
   window.addEventListener('wao-id-aliases', onIdAliases)
   window.addEventListener('wao-drawing-revisions', onDrawingRevisions)
-  window.addEventListener('keydown', onGlobalKeydown, true)
   void loadAll()
 })
 
@@ -1633,7 +1751,8 @@ onBeforeUnmount(() => {
   observedCards.clear()
   window.removeEventListener('wao-id-aliases', onIdAliases)
   window.removeEventListener('wao-drawing-revisions', onDrawingRevisions)
-  window.removeEventListener('keydown', onGlobalKeydown, true)
+  unbindCreateMenuListeners()
+  unbindLightboxKeyListener()
 })
 </script>
 
@@ -1769,40 +1888,71 @@ onBeforeUnmount(() => {
               <button type="button" role="tab" :aria-selected="originFilter === 'personal'" :class="{ active: originFilter === 'personal' }" @click="originFilter = 'personal'">个人</button>
               <button type="button" role="tab" :aria-selected="originFilter === 'knowledge'" :class="{ active: originFilter === 'knowledge' }" @click="originFilter = 'knowledge'">知识库</button>
             </div>
-            <button
-              type="button"
-              class="directory-rail-toggle"
-              :class="{ active: directoryOpen }"
-              :aria-pressed="directoryOpen"
-              title="切换左侧分组目录"
-              @click="directoryOpen = !directoryOpen"
-            >
-              <i class="ri-node-tree" aria-hidden="true" />
-              <span>目录</span>
-            </button>
-            <button
-              v-if="!detachedWindow"
-              type="button"
-              class="secondary-act"
-              title="独立悬浮窗口打开草图"
-              :disabled="tabBusy || !!drawingWindow?.moving"
-              @click="detachDrawing(undefined, { floating: true })"
-            >
-              <i class="ri-picture-in-picture-line" aria-hidden="true" />
-              <span>悬浮</span>
-            </button>
-            <button type="button" class="secondary-act" title="拍照转草图" @click="photoOpen = true">
-              <i class="ri-camera-lens-line" aria-hidden="true" />
-              <span>拍照转草图</span>
-            </button>
-            <button type="button" class="drawio-create" :disabled="busy" @click="handleCreateDrawing('drawio')">
-              <i class="ri-flow-chart" aria-hidden="true" />
-              <span>新建 Draw.io</span>
-            </button>
-            <button type="button" class="primary-create" :disabled="busy" @click="handleCreateDrawing()">
-              <i class="ri-add-line" aria-hidden="true" />
-              <span>新建画板</span>
-            </button>
+            <div class="header-icon-actions">
+              <button
+                type="button"
+                class="header-icon-btn directory-rail-toggle"
+                :class="{ active: directoryOpen }"
+                :aria-pressed="directoryOpen"
+                title="切换左侧分组目录"
+                aria-label="切换左侧分组目录"
+                @click="directoryOpen = !directoryOpen"
+              >
+                <i class="ri-node-tree" aria-hidden="true" />
+              </button>
+              <button
+                v-if="!detachedWindow"
+                type="button"
+                class="header-icon-btn"
+                title="独立悬浮窗口打开草图"
+                aria-label="独立悬浮窗口打开草图"
+                :disabled="tabBusy || !!drawingWindow?.moving"
+                @click="detachDrawing(undefined, { floating: true })"
+              >
+                <i class="ri-picture-in-picture-line" aria-hidden="true" />
+              </button>
+            </div>
+            <div ref="createSplitRef" class="create-split-wrap">
+              <div class="create-split-btn">
+                <button type="button" class="primary-create create-split-main" :disabled="busy" @click="closeCreateMenu(); handleCreateDrawing()">
+                  <i class="ri-add-line" aria-hidden="true" />
+                  <span>新建画板</span>
+                </button>
+                <button
+                  type="button"
+                  class="primary-create create-split-toggle"
+                  :disabled="busy"
+                  title="更多新建方式"
+                  aria-label="更多新建方式"
+                  aria-haspopup="menu"
+                  :aria-expanded="createMenuOpen"
+                  @click="toggleCreateMenu"
+                >
+                  <i class="ri-arrow-down-s-line" aria-hidden="true" />
+                </button>
+              </div>
+              <div v-if="createMenuOpen" class="create-split-menu" role="menu" aria-label="更多新建方式">
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="create-menu-item"
+                  :disabled="busy"
+                  @click="closeCreateMenu(); handleCreateDrawing('drawio')"
+                >
+                  <i class="ri-flow-chart" aria-hidden="true" />
+                  <span>新建 Draw.io 流程图</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="create-menu-item"
+                  @click="closeCreateMenu(); photoOpen = true"
+                >
+                  <i class="ri-camera-lens-line" aria-hidden="true" />
+                  <span>拍照转草图</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </header>
@@ -1981,25 +2131,36 @@ onBeforeUnmount(() => {
                   <h2 class="card-title" :title="file.title || '未命名草图'">{{ file.title || '未命名草图' }}</h2>
                   <time class="card-time" :title="absoluteTime(file.updatedAt)">{{ relativeTime(file.updatedAt, now) }}</time>
                 </div>
-                <p v-if="previewMap[file.id]?.keywords.length" class="card-keywords" :title="previewMap[file.id]!.keywords.join(' · ')">
-                  {{ previewMap[file.id]!.keywords.join(' · ') }}
+                <p v-if="searchHitSnippet(file)" class="card-search-hit" :title="searchHitSnippet(file)">
+                  {{ searchHitSnippet(file) }}
                 </p>
                 <div class="card-meta">
-                  <span v-if="isDrawioFile(file)" class="meta-chip engine-chip">
-                    <i class="ri-flow-chart" aria-hidden="true" />
-                    Draw.io
+                  <span class="meta-summary">
+                    <i
+                      v-if="isDrawioFile(file)"
+                      class="ri-flow-chart card-engine-icon"
+                      title="Draw.io 流程图"
+                      aria-hidden="true"
+                    />
+                    <span class="meta-group">{{ fileGroupName(file.id) }}</span>
+                    <template v-if="previewMap[file.id]?.elementCount">
+                      <span class="meta-sep" aria-hidden="true">·</span>
+                      <span class="meta-count">{{ previewMap[file.id]!.elementCount }} 元素</span>
+                    </template>
                   </span>
-                  <span class="meta-chip group-chip">
-                    <i class="ri-folder-3-line" aria-hidden="true" />
-                    {{ fileGroupName(file.id) }}
-                  </span>
-                  <span v-if="file.kbId" class="meta-chip kb-chip">
+                  <button
+                    v-if="file.kbId"
+                    type="button"
+                    class="card-kb-link"
+                    :title="`前往所属知识库：${fileSourceLabel(file)}`"
+                    :aria-label="`前往所属知识库：${fileSourceLabel(file)}`"
+                    @click.stop="openKnowledgeSource(file)"
+                    @keydown.enter.stop
+                  >
                     <i class="ri-book-2-line" aria-hidden="true" />
-                    {{ fileSourceLabel(file) }}
-                  </span>
-                  <span v-if="previewMap[file.id]?.elementCount" class="meta-count">
-                    {{ previewMap[file.id]!.elementCount }} 元素
-                  </span>
+                    <span>{{ fileSourceLabel(file) }}</span>
+                    <i class="ri-arrow-right-up-line card-kb-arrow" aria-hidden="true" />
+                  </button>
                 </div>
               </div>
             </article>
@@ -2010,15 +2171,18 @@ onBeforeUnmount(() => {
     </template>
 
     <!-- 大图快速预览弹层（无需打开完整编辑器即可看清细节） -->
-    <div v-if="lightboxFile" class="lightbox-mask" role="dialog" aria-modal="true" :aria-label="`预览：${lightboxFile.title}`" @click="lightboxFile = null">
+    <div v-if="lightboxFile" class="lightbox-mask" role="dialog" aria-modal="true" :aria-label="`预览：${lightboxFile.title}`" @click="closeLightbox">
       <div class="lightbox-card" @click.stop>
         <header class="lightbox-head">
           <div class="lightbox-title">
             <strong>{{ lightboxFile.title || '未命名草图' }}</strong>
-            <span class="meta-chip group-chip">{{ fileGroupName(lightboxFile.id) }}</span>
+            <span class="lightbox-meta-label">{{ fileGroupName(lightboxFile.id) }}</span>
             <time :title="absoluteTime(lightboxFile.updatedAt)">更新于 {{ relativeTime(lightboxFile.updatedAt, now) }}</time>
           </div>
           <div class="lightbox-actions">
+            <span v-if="lightboxIndex >= 0" class="lightbox-counter" aria-live="polite">
+              {{ lightboxIndex + 1 }} / {{ lightboxTotal }}
+            </span>
             <div class="lightbox-zoom-bar" role="group" aria-label="缩放预览">
               <button type="button" class="icon-act" title="缩小 (-)" aria-label="缩小预览" :disabled="lightboxZoom <= 0.5" @click="stepLightboxZoom(-0.25)">
                 <i class="ri-subtract-line" aria-hidden="true" />
@@ -2029,7 +2193,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <WaoButton variant="primary" @click="openDrawing(lightboxFile)">进入编辑</WaoButton>
-            <button type="button" class="icon-act" aria-label="关闭预览" @click="lightboxFile = null">
+            <button type="button" class="icon-act" title="关闭预览 (Esc)" aria-label="关闭预览" @click="closeLightbox">
               <i class="ri-close-line" aria-hidden="true" />
             </button>
           </div>
@@ -2044,6 +2208,30 @@ onBeforeUnmount(() => {
           @pointerup="onLightboxPointerUp"
           @pointercancel="onLightboxPointerUp"
         >
+          <button
+            v-if="lightboxTotal > 1"
+            type="button"
+            class="lightbox-nav-btn prev"
+            title="上一张画板 (←)"
+            aria-label="上一张画板"
+            :disabled="!hasPrevLightbox"
+            @pointerdown.stop
+            @click.stop="stepLightboxFile(-1)"
+          >
+            <i class="ri-arrow-left-s-line" aria-hidden="true" />
+          </button>
+          <button
+            v-if="lightboxTotal > 1"
+            type="button"
+            class="lightbox-nav-btn next"
+            title="下一张画板 (→)"
+            aria-label="下一张画板"
+            :disabled="!hasNextLightbox"
+            @pointerdown.stop
+            @click.stop="stepLightboxFile(1)"
+          >
+            <i class="ri-arrow-right-s-line" aria-hidden="true" />
+          </button>
           <div v-if="!previewMap[lightboxFile.id]" class="preview-loading">
             <i class="ri-loader-4-line spin" aria-hidden="true" />
             <span>正在加载完整画布…</span>
@@ -2404,51 +2592,126 @@ onBeforeUnmount(() => {
   box-shadow: var(--wao-shadow-card);
 }
 
-.directory-rail-toggle,
-.secondary-act,
-.drawio-create,
-.primary-create {
+.header-icon-actions {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--wao-radius-control);
-  font: inherit;
-  font-size: var(--wao-font-help);
-  cursor: pointer;
-  white-space: nowrap;
+  gap: 4px;
 }
-.directory-rail-toggle,
-.secondary-act {
+.header-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  cursor: pointer;
 }
-.directory-rail-toggle:hover,
-.secondary-act:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
-.directory-rail-toggle.active {
+.header-icon-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.header-icon-btn:disabled {
+  opacity: .45;
+  cursor: default;
+}
+.header-icon-btn.active {
   border-color: var(--wao-primary-line);
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
 }
-.drawio-create {
-  border: 1px solid var(--wao-primary-line);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  font-weight: var(--wao-weight-heading);
+
+.create-split-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
 }
-.drawio-create:hover:not(:disabled) {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-soft-2);
+.create-split-btn {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: var(--wao-radius-control);
+  overflow: hidden;
+  background: var(--wao-primary);
 }
 .primary-create {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
   border: 0;
-  background: var(--wao-note-save);
+  background: var(--wao-primary);
   color: var(--wao-on-primary);
+  font: inherit;
+  font-size: var(--wao-font-help);
   font-weight: var(--wao-weight-heading);
+  cursor: pointer;
+  white-space: nowrap;
 }
-.primary-create:hover:not(:disabled) { background: var(--wao-note-save-hover); }
+.primary-create:hover:not(:disabled) {
+  background: var(--wao-primary-hover);
+}
+.primary-create:disabled {
+  opacity: .55;
+  cursor: default;
+}
+.create-split-main {
+  padding: 0 10px 0 11px;
+}
+.create-split-toggle {
+  width: 28px;
+  padding: 0;
+  border-left: 1px solid var(--wao-primary-hover);
+}
+.create-split-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 192px;
+  max-width: 196px;
+  padding: 4px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-pop);
+}
+.create-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.create-menu-item i {
+  flex: none;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-body);
+}
+.create-menu-item:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+}
+.create-menu-item:disabled {
+  opacity: .5;
+  cursor: default;
+}
 
 /* 横向分组胶囊栏 */
 .group-pills {
@@ -2773,9 +3036,9 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.card-keywords {
+.card-search-hit {
   margin: 0;
-  color: var(--wao-text-3);
+  color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2784,31 +3047,68 @@ onBeforeUnmount(() => {
 .card-meta {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
   margin-top: auto;
+  min-width: 0;
   padding-top: 2px;
 }
-.meta-chip {
+.meta-summary {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: var(--wao-radius-pill);
+  gap: 5px;
+  min-width: 0;
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
-  max-width: 140px;
+}
+.card-engine-icon {
+  flex: none;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-help);
+  line-height: 1;
+}
+.meta-group {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.group-chip { background: var(--wao-bg-sub); color: var(--wao-text-2); }
-.engine-chip { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
-.kb-chip { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.meta-sep {
+  flex: none;
+  color: var(--wao-text-weak);
+}
 .meta-count {
-  margin-left: auto;
-  color: var(--wao-text-faint);
+  flex: none;
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.card-kb-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 1 auto;
+  max-width: 52%;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-primary-text);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.card-kb-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-kb-link:hover {
+  background: var(--wao-primary-soft);
+}
+.card-kb-arrow {
+  flex: none;
+  font-size: var(--wao-font-caption);
 }
 
 /* 骨架屏 */
@@ -2858,8 +3158,24 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.lightbox-meta-label {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+}
 .lightbox-title time { color: var(--wao-text-3); font-size: var(--wao-font-caption); white-space: nowrap; }
 .lightbox-actions { display: inline-flex; align-items: center; gap: var(--wao-space-1); }
+.lightbox-counter {
+  padding: 0 6px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .lightbox-zoom-bar {
   display: inline-flex;
   align-items: center;
@@ -2886,6 +3202,7 @@ onBeforeUnmount(() => {
 }
 .zoom-reset-btn:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
 .lightbox-canvas {
+  position: relative;
   flex: 1;
   min-height: 0;
   padding: 10px;
@@ -2894,6 +3211,35 @@ onBeforeUnmount(() => {
   background-size: 16px 16px;
   overflow: hidden;
   user-select: none;
+}
+.lightbox-nav-btn {
+  position: absolute;
+  top: 50%;
+  z-index: 4;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-section);
+  box-shadow: var(--wao-shadow-card);
+  cursor: pointer;
+}
+.lightbox-nav-btn.prev { left: 16px; }
+.lightbox-nav-btn.next { right: 16px; }
+.lightbox-nav-btn:hover:not(:disabled) {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.lightbox-nav-btn:disabled {
+  opacity: .35;
+  cursor: not-allowed;
 }
 .lightbox-canvas.zoomable { cursor: grab; }
 .lightbox-canvas.dragging { cursor: grabbing; }
@@ -2953,6 +3299,6 @@ onBeforeUnmount(() => {
 }
 @media (hover: none), (pointer: coarse) {
   .card-overlay-actions, .rail-group-more { opacity: 1; }
-  .overlay-btn, .icon-act, .back-btn, .directory-rail-toggle, .secondary-act, .drawio-create, .primary-create, .rail-group-more { min-height: 44px; min-width: 44px; }
+  .overlay-btn, .icon-act, .header-icon-btn, .create-split-main, .create-split-toggle, .lightbox-nav-btn, .rail-group-more { min-height: 44px; min-width: 44px; }
 }
 </style>
