@@ -476,5 +476,134 @@ struct AutoEvolveConsoleTests {
         #expect(stopped.laneStates.count == 3)
         #expect(stopped.laneStates.allSatisfy { $0.status == .stopped })
     }
+
+    // MARK: - 7. Minimal Denoise: Clean Thread Labels, Dynamic Disclosure Summary & Silent Prefill
+
+    @Test func concurrencyOptionsUseCleanThreadLabelsWithoutSlogans() {
+        #expect(AutoEvolveConcurrencyOption.allCases.map(\.label) == [
+            "1 线程",
+            "2 线程",
+            "4 线程",
+            "6 线程"
+        ])
+        for option in AutoEvolveConcurrencyOption.allCases {
+            #expect(!option.label.contains("单线"))
+            #expect(!option.label.contains("双线"))
+            #expect(!option.label.contains("四线"))
+            #expect(!option.label.contains("六线"))
+        }
+    }
+
+    @Test func advancedSummaryReflectsDefaultAndCustomSelectionsDynamically() {
+        #expect(AutoEvolvePresentation.consoleSelectableScopes == [.all, .pc, .ios])
+        #expect(AutoEvolveScope.all.minimalLabel == "全端")
+        #expect(AutoEvolveScope.pc.minimalLabel == "仅 Web")
+        #expect(AutoEvolveScope.ios.minimalLabel == "仅 iOS")
+
+        let defaultSummary = AutoEvolvePresentation.advancedSummaryText(
+            laneMode: .auto,
+            selectedLaneCount: 2,
+            minQuotaPct: 15,
+            maxRounds: 5,
+            scope: .all
+        )
+        #expect(defaultSummary == "高级设置 · 智能分轨 · 留底 15% · 最多 5 轮 · 全端")
+
+        let customWeb = AutoEvolvePresentation.advancedSummaryText(
+            laneMode: .custom,
+            selectedLaneCount: 3,
+            minQuotaPct: 20,
+            maxRounds: 8,
+            scope: .pc
+        )
+        #expect(customWeb == "高级设置 · 自选 3 方向 · 留底 20% · 最多 8 轮 · 仅 Web")
+
+        let customIos = AutoEvolvePresentation.advancedSummaryText(
+            laneMode: .auto,
+            selectedLaneCount: 0,
+            minQuotaPct: 10,
+            maxRounds: 3,
+            scope: .ios
+        )
+        #expect(customIos == "高级设置 · 智能分轨 · 留底 10% · 最多 3 轮 · 仅 iOS")
+    }
+
+    @Test func lastConfigStorePersistsIsolatesMembersAndPrefillsSilently() throws {
+        let suiteName = "wao.test.autoevolve.lastconfig.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(AutoEvolveLastConfigStore.resolvePrefill(memberId: "alice", recentRuns: [], defaults: defaults) == nil)
+
+        // Sanitizes out-of-range values and invalid lane IDs
+        let dirty = AutoEvolveLastConfig(
+            scope: .ios,
+            maxConcurrency: .quad,
+            laneMode: .custom,
+            selectedLanes: ["ios_native", "invalid_lane", "ios_native", "WEB_UX"],
+            durationPreset: .custom,
+            customMinutes: 9999,
+            minQuotaPct: 95,
+            maxRounds: 0,
+            autoDecide: false,
+            focusPrompt: "  精简首屏噪音  "
+        )
+        let saved = AutoEvolveLastConfigStore.save(dirty, memberId: "alice", defaults: defaults)
+        #expect(saved.selectedLanes == ["ios_native", "web_ux"])
+        #expect(saved.customMinutes == 720)
+        #expect(saved.minQuotaPct == 80)
+        #expect(saved.maxRounds == 1)
+        #expect(saved.focusPrompt == "精简首屏噪音")
+
+        // Isolated per member
+        #expect(AutoEvolveLastConfigStore.load(memberId: "bob", defaults: defaults) == nil)
+        let loadedAlice = try #require(AutoEvolveLastConfigStore.load(memberId: "alice", defaults: defaults))
+        #expect(loadedAlice == saved)
+
+        // Fallback to recentRuns.first when no local config exists
+        let recentRun = AutoEvolveRun(
+            id: "r-recent-1",
+            ownerMemberId: "bob",
+            status: .completed,
+            scope: .pc,
+            focusPrompt: "整理 Web 留白",
+            autoDecide: false,
+            stopAt: "2026-12-31T14:00:00",
+            maxRounds: 8,
+            currentRound: 8,
+            minQuotaPct: 20,
+            startedAt: "2026-12-31T10:00:00",
+            endedAt: "2026-12-31T13:20:00",
+            updatedAt: "2026-12-31T13:20:00",
+            maxConcurrency: 4,
+            laneMode: "custom",
+            lanes: ["web_ux", "perf_stability"]
+        )
+        let bobPrefill = try #require(AutoEvolveLastConfigStore.resolvePrefill(
+            memberId: "bob",
+            recentRuns: [recentRun],
+            defaults: defaults
+        ))
+        #expect(bobPrefill.scope == .pc)
+        #expect(bobPrefill.maxConcurrency == .quad)
+        #expect(bobPrefill.durationPreset == .m240)
+        #expect(bobPrefill.maxRounds == 8)
+        #expect(bobPrefill.minQuotaPct == 20)
+        #expect(bobPrefill.laneMode == .custom)
+        #expect(bobPrefill.selectedLanes == ["web_ux", "perf_stability"])
+        #expect(bobPrefill.autoDecide == false)
+        #expect(bobPrefill.focusPrompt == "整理 Web 留白")
+
+        // Local saved config takes precedence over recentRuns
+        let alicePrefill = try #require(AutoEvolveLastConfigStore.resolvePrefill(
+            memberId: "alice",
+            recentRuns: [recentRun],
+            defaults: defaults
+        ))
+        #expect(alicePrefill == saved)
+
+        AutoEvolveLastConfigStore.clear(memberId: "alice", defaults: defaults)
+        #expect(AutoEvolveLastConfigStore.load(memberId: "alice", defaults: defaults) == nil)
+    }
 }
 #endif
