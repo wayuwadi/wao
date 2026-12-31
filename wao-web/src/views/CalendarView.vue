@@ -1635,6 +1635,35 @@ async function submitHolidayReminder() {
 
 // 首页来源深链接只定位真实节假日。
 let openedHomeSource = ''
+const focusedTaskId = ref('')
+let focusedTaskTimer: ReturnType<typeof setTimeout> | undefined
+
+function highlightFocusedTask(taskId: string, timeHhmm?: string) {
+  if (!taskId) return
+  clearTimeout(focusedTaskTimer)
+  focusedTaskId.value = taskId
+  if (timeHhmm) void scrollToAnchorTime(timeHhmm)
+  focusedTaskTimer = setTimeout(() => {
+    if (focusedTaskId.value === taskId) focusedTaskId.value = ''
+  }, 5000)
+}
+
+function focusRouteTask() {
+  const targetTaskId = typeof route.query.focusTask === 'string' ? route.query.focusTask.trim() : ''
+  if (!targetTaskId) return
+  if (viewMode.value !== 'day' && viewMode.value !== 'week') viewMode.value = 'day'
+  const task = data.taskById(targetTaskId)
+  const hhmm = task?.startAt?.length && task.startAt.length >= 16 ? task.startAt.slice(11, 16) : undefined
+  highlightFocusedTask(targetTaskId, hhmm)
+}
+
+function onPlannerScheduled(payload: { taskId: string; startAt: string; endAt: string }) {
+  if (viewMode.value !== 'day' && viewMode.value !== 'week') viewMode.value = 'day'
+  highlightFocusedTask(payload.taskId, payload.startAt.slice(11, 16))
+}
+
+onBeforeUnmount(() => clearTimeout(focusedTaskTimer))
+
 function openHomeSource() {
   const date = typeof route.query.date === 'string' ? route.query.date : ''
   const code = typeof route.query.holidayCode === 'string' ? route.query.holidayCode : ''
@@ -1646,15 +1675,21 @@ function openHomeSource() {
     if (event) openHolidayDetail(event)
   }
 }
-watch(() => [route.query.date, route.query.holidayCode], () => {
+watch(() => [route.query.date, route.query.holidayCode, route.query.focusTask], () => {
   const value = typeof route.query.date === 'string' ? route.query.date : ''
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return
-  const date = new Date(`${value}T00:00:00`)
-  if (!Number.isFinite(date.getTime()) || iso(date) !== value) return
-  if (activeHoliday.value) return
-  calY.value = date.getFullYear(); calM.value = date.getMonth(); calD.value = date.getDate(); viewMode.value = 'day'
-  void nextTick(openHomeSource)
+  const focusTask = typeof route.query.focusTask === 'string' ? route.query.focusTask.trim() : ''
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const date = new Date(`${value}T00:00:00`)
+    if (Number.isFinite(date.getTime()) && iso(date) === value && !activeHoliday.value) {
+      calY.value = date.getFullYear(); calM.value = date.getMonth(); calD.value = date.getDate(); viewMode.value = 'day'
+      void nextTick(openHomeSource)
+    }
+  }
+  if (focusTask) void nextTick(focusRouteTask)
 }, { immediate: true })
+watch(() => data.tasks.length, () => {
+  if (typeof route.query.focusTask === 'string' && route.query.focusTask.trim()) void nextTick(focusRouteTask)
+})
 watch(holidayState, () => { void nextTick(openHomeSource) })
 
 const createPreset = reactive({ day: data.today, startAt: '', endAt: '' })
@@ -2704,6 +2739,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                   'is-editable': isEventEditable(event),
                   'is-stacked': eventLayout(event).stackDepth > 0,
                   'is-selected': isEventSelected(event),
+                  'is-focused-timebox': Boolean(focusedTaskId && event.taskId === focusedTaskId && !event.deadline),
                   'is-drag-origin': pointerDrag?.active && pointerDrag.eventKey === eventKey(event),
                   'is-resizing': resizing?.eventKey === eventKey(event),
                   'task-execution': event.taskId && !event.deadline,
@@ -2975,7 +3011,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
     </div>
 
     <SettingsDialogShell v-if="plannerOpen" title="任务排期" width="440px" height="auto" appearance="compact" @close="plannerOpen = false">
-      <CalendarTaskPlanner ref="planner" :tasks="planningTasks" :projects="data.projects" :identity="plannerIdentity" :date="selectedDate" :loading="data.taskLoadState==='loading'" :load-error="data.taskLoadState==='error'" :save="applyTaskSchedule" @drag="onDragStart" @dragend="onDragEnd" @open="ui.openTask($event)" @retry="data.hydrate()" @close="plannerOpen=false" />
+      <CalendarTaskPlanner ref="planner" :tasks="planningTasks" :projects="data.projects" :identity="plannerIdentity" :date="selectedDate" :today="data.today" :busy-slots="occupied" :loading="data.taskLoadState==='loading'" :load-error="data.taskLoadState==='error'" :save="applyTaskSchedule" @drag="onDragStart" @dragend="onDragEnd" @open="ui.openTask($event)" @retry="data.hydrate()" @scheduled="onPlannerScheduled" @close="plannerOpen=false" />
     </SettingsDialogShell>
     <AgendaEditor v-if="editing && agendaOwner" :key="agendaOwner" :identity="plannerIdentity" :item="editing" :slots="occupied"
       :saving="saving" :save="saveAgenda" :incomplete="sourceWarning"
@@ -3876,6 +3912,12 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   box-shadow: var(--wao-cal-event-hover-shadow);
   outline: 1.5px solid color-mix(in srgb, var(--ev-color, var(--wao-primary)) 65%, transparent);
   outline-offset: -1.5px;
+}
+.timeline-event.is-focused-timebox {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+  box-shadow: var(--wao-shadow-pop);
+  z-index: 22;
 }
 .timeline-event .ev-card-title {
   display: flex;

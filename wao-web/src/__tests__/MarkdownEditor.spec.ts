@@ -36,6 +36,7 @@ vi.mock('@/api/textPolish', () => ({ fetchTextPolishWorkspace: vi.fn().mockResol
 /** Tiptap 需要真实 DOM 与一帧时间来完成挂载。 */
 async function mountEditor(props: {
   modelValue: string
+  wikiCandidates?: Array<{ type: 'doc' | 'note' | 'task'; id: string; title: string; subtitle?: string; kbId?: string }>
   searchTerm?: string
   searchRequest?: string
   readonly?: boolean
@@ -3565,5 +3566,62 @@ describe('失焦防丢字、插图撤销边界与选区浮条治理', () => {
     expect(bubbleWrapper.style.visibility).toBe('hidden')
     expect(bubbleWrapper.isConnected).toBe(false)
     w.unmount()
+  })
+})
+
+describe('站内双向引用（[[ 补全与 wao:// 胶囊）', () => {
+  it('输入 [[ 浮出候选并支持键盘选择插入 wao:// 便携内链胶囊', async () => {
+    const w = await mountEditor({
+      modelValue: '',
+      advanced: true,
+      wikiCandidates: [
+        { type: 'doc', id: 'd-arch', title: 'Wave6B 架构规范', subtitle: '研发知识库' },
+        { type: 'note', id: 'n-idea', title: '双链交互小记', subtitle: '小记' },
+        { type: 'task', id: 't-timebox', title: '联调时间块排程', subtitle: '收件箱' },
+      ],
+    })
+    const e = (w.vm as unknown as { editor: Editor }).editor
+    e.commands.insertContent('关联 [[')
+    await nextTick()
+
+    const popover = document.body.querySelector('.wikilink-popover')
+    expect(popover).not.toBeNull()
+    expect(popover!.textContent).toContain('📄 文档')
+    expect(popover!.textContent).toContain('📝 小记')
+    expect(popover!.textContent).toContain('☑️ 待办')
+
+    // ArrowDown 切到第二项（小记）再按 Enter 插入
+    await w.get('.tiptap').trigger('keydown', { key: 'ArrowDown' })
+    await w.get('.tiptap').trigger('keydown', { key: 'Enter' })
+    await nextTick()
+
+    expect(document.body.querySelector('.wikilink-popover')).toBeNull()
+    const pill = w.find('a.wao-wikilink-pill')
+    expect(pill.exists()).toBe(true)
+    expect(pill.attributes('href')).toBe('wao://note/n-idea')
+    expect(pill.attributes('data-wao-link-type')).toBe('note')
+    expect(pill.attributes('target')).toBeUndefined()
+    expect(e.getMarkdown()).toContain('[双链交互小记](wao://note/n-idea)')
+    w.unmount()
+  })
+
+  it('只读与编辑态点击 wao:// 站内胶囊走站内跳转，绝不调用 window.open', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      const w = await mountEditor({
+        modelValue: '查看 [架构文档](wao://doc/d-arch) 详情',
+        readonly: true,
+        advanced: true,
+      })
+      const pill = w.get('a.wao-wikilink-pill')
+      expect(pill.attributes('href')).toBe('wao://doc/d-arch')
+      await pill.trigger('click')
+      await flushPromises()
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(w.emitted('open-wiki-link')).toEqual([[{ type: 'doc', id: 'd-arch' }]])
+      w.unmount()
+    } finally {
+      openSpy.mockRestore()
+    }
   })
 })

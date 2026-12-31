@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import CalendarTaskPlanner from '@/components/calendar/CalendarTaskPlanner.vue'
+import { findNextFreeTimeboxSlot, formatTimeboxRange } from '@/utils/calendarPlanning'
 import type { Task } from '@/types'
 const task = (patch: Partial<Task> = {}): Task => ({ id: 't1', title: '虚构排期任务', owner: 'me', project: '', pr: 'P2', start: '', due: '2026-11-10', startAt: null, endAt: null, editVersion: 'v1', ...patch } as Task)
 enableAutoUnmount(afterEach)
@@ -78,5 +79,86 @@ describe('日历并列任务安排', () => {
     await wrapper.get('input[type=search]').setValue('虚构任务64')
     expect(wrapper.findAll('.planner-task')).toHaveLength(1)
     expect(wrapper.get('.planner-task').text()).toContain('截止 2026-11-10')
+  })
+
+  it('findNextFreeTimeboxSlot 扫描 09:00–21:00 空闲槽位并避开已过时刻与冲突日程', () => {
+    expect(findNextFreeTimeboxSlot('2026-12-31', [
+      { start: '2026-12-31T09:00', end: '2026-12-31T10:30' },
+      { start: '2026-12-31T11:15', end: '2026-12-31T12:00' },
+    ], { nowIso: '2026-12-31T09:10' })).toEqual({
+      start: '2026-12-31',
+      startAt: '2026-12-31T10:30',
+      endAt: '2026-12-31T11:15',
+      schedulePeriod: null,
+    })
+
+    // 若已过当前时刻 14:05，则从下一个半点 14:30 开始扫描
+    expect(findNextFreeTimeboxSlot('2026-12-31', [], { nowIso: '2026-12-31T14:05' })).toEqual({
+      start: '2026-12-31',
+      startAt: '2026-12-31T14:30',
+      endAt: '2026-12-31T15:30',
+      schedulePeriod: null,
+    })
+
+    // 09:00–21:00 全满时返回 null
+    expect(findNextFreeTimeboxSlot('2026-12-31', [
+      { start: '2026-12-31T09:00', end: '2026-12-31T21:00' },
+    ])).toBeNull()
+
+    expect(formatTimeboxRange({ startAt: '2026-12-31T14:30', endAt: '2026-12-31T15:30' })).toBe('12-31 14:30–15:30')
+  })
+
+  it('今日与逾期默认高亮置顶逾期项，一键排入空闲并支持立即撤销', async () => {
+    const save = vi.fn(async () => true)
+    const tasks = [
+      task({ id: 'today-1', title: '今日评审任务', due: '2026-12-31' }),
+      task({ id: 'overdue-3', title: '逾期三天任务', due: '2026-12-28' }),
+      task({ id: 'future-1', title: '下周排期任务', due: '2027-01-05' }),
+    ]
+    const wrapper = mount(CalendarTaskPlanner, {
+      props: {
+        tasks,
+        projects: [],
+        identity: 'account:me',
+        date: '2026-12-31',
+        today: '2026-12-31',
+        nowTime: '2026-12-31T10:05',
+        busySlots: [{ start: '2026-12-31T10:30', end: '2026-12-31T11:30' }],
+        loading: false,
+        loadError: false,
+        save,
+      },
+    })
+
+    // 默认选中「今日与逾期」，逾期项排在最前并标注逾期天数
+    expect(wrapper.get('[data-planner-scope="todayOverdue"]').classes()).toContain('active')
+    const rows = wrapper.findAll('.planner-task')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.text()).toContain('逾期三天任务')
+    expect(rows[0]!.text()).toContain('逾期 3 天')
+    expect(rows[1]!.text()).toContain('今日评审任务')
+    expect(rows[1]!.text()).toContain('今日到期')
+
+    // 点击「排入空闲」：跳过 10:30–11:30 冲突，落入 11:30–12:30
+    await rows[0]!.get('.quick-slot-btn').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith(
+      'overdue-3',
+      { start: '2026-12-31', startAt: '2026-12-31T11:30', endAt: '2026-12-31T12:30', schedulePeriod: null },
+      'v1',
+      { start: '', startAt: null, endAt: null, schedulePeriod: null },
+    )
+    expect(wrapper.get('.planner-quick-notice').text()).toContain('已排入 11:30–12:30')
+    expect(wrapper.emitted('scheduled')).toEqual([[{
+      taskId: 'overdue-3',
+      startAt: '2026-12-31T11:30',
+      endAt: '2026-12-31T12:30',
+    }]])
+
+    // 点击立即撤销：恢复原排期
+    await wrapper.get('.notice-undo').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.planner-quick-notice').exists()).toBe(false)
   })
 })

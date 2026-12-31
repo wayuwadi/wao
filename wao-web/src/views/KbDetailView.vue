@@ -66,6 +66,7 @@ const chatSource = ref<{ kind: 'document' | 'drawing'; id: string }>()
 import { absoluteTime, relativeTime } from '@/utils/time'
 import { blocksToText, textToBlocks } from '@/utils/doc'
 import { resolvedRichContent, richHeadings } from '@/utils/richDoc'
+import { collectWikiBacklinks, type WikiBacklinkItem } from '@/utils/wikiBacklinks'
 import { useNow } from '@/composables/now'
 import ResourceMenu from '@/components/ui/ResourceMenu.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
@@ -657,14 +658,26 @@ const docLinks = computed(() =>
 function openLinkedTask(id: string) {
   ui.openTask(id)
 }
-const backlinks = computed(() =>
-  (base.value?.backlinks ?? []).map((b) => ({
-    icon: TYPE_ICON[b.type]!,
-    label: linkName(b),
-    snippet: b.snippet,
-    link: b,
-  })),
-)
+const backlinksExpanded = ref(true)
+const noteKbIds = computed(() => new Set(data.kbs.filter((item) => item.notes).map((item) => item.id)))
+const backlinks = computed(() => {
+  if (!docId.value) return []
+  return collectWikiBacklinks('doc', docId.value, Object.values(data.docs), base.value?.backlinks ?? [], {
+    noteKbIds: noteKbIds.value,
+    resolveTitle: (link) => linkName(link),
+  }).map((item) => ({
+    ...item,
+    icon: item.sourceType === 'note' ? 'ri-sticky-note-line' : 'ri-file-text-line',
+  }))
+})
+
+function openBacklink(item: WikiBacklinkItem) {
+  if (item.sourceType === 'note') {
+    void router.push({ path: '/notes', query: { note: item.sourceId } })
+    return
+  }
+  openDoc(item.sourceId)
+}
 
 /** 目录展示一至三级标题；旧文档标题没有层级时按二级处理。 */
 const storedHeadings = computed(() => doc.value ? richHeadings(doc.value.content) : [])
@@ -2404,17 +2417,33 @@ onBeforeUnmount(() => { workspaceGeneration++ })
               @upload-file="onUploadFile"
             />
 
-            <div v-if="backlinks.length" class="backlinks">
-              <div class="bl-title"><i class="ri-arrow-go-back-line"></i>反向链接</div>
-              <div v-for="(bl, i) in backlinks" :key="i" class="bl-row" @click="goLink(bl.link)">
-                <i :class="bl.icon" class="bl-icon"></i>
-                <div class="bl-main">
-                  <div class="bl-label">{{ bl.label }}</div>
-                  <div class="bl-snippet">{{ bl.snippet }}</div>
-                </div>
-                <i class="ri-arrow-right-s-line bl-chev"></i>
+            <section v-if="backlinks.length" class="backlinks" aria-label="反向链接">
+              <button
+                type="button"
+                class="bl-title-toggle"
+                :aria-expanded="backlinksExpanded"
+                @click="backlinksExpanded = !backlinksExpanded"
+              >
+                <span class="bl-title"><i class="ri-arrow-go-back-line" aria-hidden="true"></i>反向链接 · 被 {{ backlinks.length }} 处引用</span>
+                <i :class="backlinksExpanded ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" class="bl-chev" aria-hidden="true"></i>
+              </button>
+              <div v-if="backlinksExpanded" class="bl-list">
+                <button
+                  v-for="bl in backlinks"
+                  :key="bl.sourceId"
+                  type="button"
+                  class="bl-row"
+                  @click="openBacklink(bl)"
+                >
+                  <i :class="bl.icon" class="bl-icon" aria-hidden="true"></i>
+                  <div class="bl-main">
+                    <div class="bl-label">{{ bl.title }}</div>
+                    <div v-if="bl.snippet" class="bl-snippet">{{ bl.snippet }}</div>
+                  </div>
+                  <i class="ri-arrow-right-s-line bl-chev" aria-hidden="true"></i>
+                </button>
               </div>
-            </div>
+            </section>
           </template>
           <div v-else-if="docId" class="doc-empty pad" role="status">
             <template v-if="data.docLoadErrors[docId]">文档正文加载失败：{{ data.docLoadErrors[docId] }} <button @click="loadSelectedDoc">重试</button></template>
@@ -3384,17 +3413,38 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   font-weight: 600;
   color: var(--wao-text-2);
 }
+.bl-title-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.bl-list {
+  margin-top: var(--wao-space-1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .bl-title i {
-  font-size: 14px;
-  color: var(--wao-text-weak);
+  font-size: var(--wao-font-body);
+  color: var(--wao-primary-text);
 }
 .bl-row {
   display: flex;
   align-items: center;
   gap: 9px;
+  width: calc(100% + 16px);
   padding: 8px;
   margin: 0 -8px;
-  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--wao-radius-control);
+  text-align: left;
   cursor: pointer;
 }
 .bl-row:hover {

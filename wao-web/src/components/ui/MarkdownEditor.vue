@@ -79,7 +79,11 @@ import UniqueID from '@tiptap/extension-unique-id'
 import CodeBlockNodeView from './CodeBlockNodeView.vue'
 import { codeLowlight } from './codeHighlight'
 import '@/styles/code-highlight.css'
-import { isCodexThreadUrl, normalizedLinkUrl, sanitizeContentHtml } from '@/utils/contentLinks'
+import { isCodexThreadUrl, normalizedLinkUrl, parseWaoInternalUrl, sanitizeContentHtml } from '@/utils/contentLinks'
+import { searchWikiLinkCandidates, type WikiLinkCandidate } from '@/utils/wikiBacklinks'
+import WikiLinkPopover from './WikiLinkPopover.vue'
+import { useDataStore } from '@/stores/data'
+import { useUiStore } from '@/stores/ui'
 import 'katex/dist/katex.min.css'
 import { polishDocumentText } from '@/api/assistant'
 import { newPolishRequestId } from '@/api/polishJobs'
@@ -294,6 +298,10 @@ const props = withDefaults(
     toolbarTarget?: HTMLElement | null
     /** 已持久化的完整 Tiptap JSON；存在时优先于 Markdown 装载。 */
     document?: RichDocNode | null
+    /** 可选覆盖 [[ 站内引用候选列表（默认自动从已加载文档/小记/待办聚合）。 */
+    wikiCandidates?: WikiLinkCandidate[]
+    /** 当前文档/小记 ID，用于在 [[ 候选中排除自身。 */
+    wikiExcludeId?: string
   }>(),
   {
     placeholder: '写点什么…支持 Markdown 快捷输入',
@@ -344,6 +352,7 @@ const emit = defineEmits<{
   'task-opened': []
   'generated-title': [title: string]
   'ai-applied': [request: string]
+  'open-wiki-link': [target: { type: 'doc' | 'note' | 'task'; id: string }]
 }>()
 
 function noteSourceContent(): NoteSourceContent { return { title: props.noteAiOrigin?.title ?? '', markdown: props.modelValue, document: editor.value?.getJSON() as RichDocNode ?? null, blocks: props.noteAiOrigin?.blocks ?? [], links: props.noteAiOrigin?.links ?? [] } }
@@ -1483,12 +1492,14 @@ const editor = useEditor({
     syncSelectionControls(e)
     scheduleMeasure()
     updateSlashMenu(e)
+    updateWikiLinkMenu(e)
   },
   onSelectionUpdate: ({ editor: e }) => {
     tableMenu.value = null
     selectionDismissed.value = false
     emit('caret-line', caretLine(e))
     syncSelectionControls(e)
+    updateWikiLinkMenu(e)
   },
   onBlur: () => {
     if (flush()) {
@@ -2350,9 +2361,69 @@ function dismissLinkEditor(event: Event) {
   linkDialog.value = null
 }
 
+const editorInstance = getCurrentInstance()
+
+async function openWaoInternalLink(href: string): Promise<boolean> {
+  const target = parseWaoInternalUrl(href)
+  if (!target) return false
+  emit('open-wiki-link', target)
+  const pinia = getActivePinia()
+  const router = editorInstance?.appContext.config.globalProperties.$router as { push: (to: unknown) => Promise<unknown> | void } | undefined
+  if (!pinia) return true
+  const data = useDataStore(pinia)
+  const ui = useUiStore(pinia)
+  if (target.type === 'task') {
+    const task = data.taskById(target.id)
+    if (!task) {
+      toast('目标待办不存在或已被删除', 'ri-information-line')
+      return true
+    }
+    ui.openTask(target.id)
+    return true
+  }
+  if (target.type === 'note') {
+    let note = data.docById(target.id)
+    if (!note && data.apiLive) {
+      await data.ensureDocLoaded(target.id).catch(() => false)
+      note = data.docById(target.id)
+    }
+    if (!note) {
+      toast('目标小记不存在或已被删除', 'ri-information-line')
+      return true
+    }
+    if (router) void router.push({ path: '/notes', query: { note: target.id } })
+    return true
+  }
+  let doc = data.docById(target.id)
+  if (!doc && data.apiLive) {
+    await data.ensureDocLoaded(target.id).catch(() => false)
+    doc = data.docById(target.id)
+  }
+  const kb = (doc?.kbId ? data.kbs.find(item => item.id === doc!.kbId) : undefined)
+    ?? data.kbs.find(item => item.folders.some(folder => folder.docs.includes(target.id)))
+  if (!doc && !kb) {
+    toast('目标文档不存在或已被删除', 'ri-information-line')
+    return true
+  }
+  if (router) {
+    if (doc?.kbId === 'kb-notes' || kb?.notes) {
+      void router.push({ path: '/notes', query: { note: target.id } })
+    } else if (kb) {
+      void router.push({ path: `/kb/${kb.id}`, query: { doc: target.id } })
+    } else {
+      void router.push('/knowledge')
+    }
+  }
+  return true
+}
+
 function openLinkUrl(href: string) {
   const safeHref = normalizedLinkUrl(href)
   if (!safeHref) return
+  if (parseWaoInternalUrl(safeHref)) {
+    void openWaoInternalLink(safeHref)
+    return
+  }
   if (/^https?:\/\//i.test(safeHref) && window.waoOpenExternalLink) {
     void window.waoOpenExternalLink(safeHref)
     return
@@ -2679,6 +2750,12 @@ function onEditorContentClick(event: MouseEvent) {
   if (!link || !e) return
   const href = normalizedLinkUrl(link.getAttribute('href') ?? '')
   if (!href) return
+  if (parseWaoInternalUrl(href)) {
+    event.preventDefault()
+    hideHoveredLinkNow()
+    void openWaoInternalLink(href)
+    return
+  }
   if (props.readonly) {
     if (/^https?:\/\//i.test(href) && window.waoOpenExternalLink) {
       event.preventDefault()
@@ -3750,8 +3827,141 @@ function toggleInsertMenu(event?: MouseEvent) {
   if (slashOpen.value) void nextTick(() => slashSearchInput.value?.focus({ preventScroll: true }))
 }
 
+const wikiLinkOpen = ref(false)
+const wikiLinkQuery = ref('')
+const wikiLinkIndex = ref(0)
+const wikiLinkRange = ref<{ from: number; to: number } | null>(null)
+const wikiLinkPosition = ref({ left: '12px', top: '12px', maxHeight: '300px' })
+
+const wikiLinkCandidates = computed<WikiLinkCandidate[]>(() => {
+  if (!wikiLinkOpen.value) return []
+  if (props.wikiCandidates) {
+    const q = wikiLinkQuery.value.trim().toLocaleLowerCase()
+    return props.wikiCandidates
+      .filter(item => !q || `${item.title} ${item.subtitle ?? ''}`.toLocaleLowerCase().includes(q))
+      .slice(0, 24)
+  }
+  const pinia = getActivePinia()
+  if (!pinia) return []
+  const data = useDataStore(pinia)
+  const noteKbIds = new Set(data.kbs.filter(kb => kb.notes).map(kb => kb.id))
+  const kbNames = new Map(data.kbs.map(kb => [kb.id, kb.name]))
+  const projectNames = new Map(data.projects.map(project => [project.id, project.name]))
+  return searchWikiLinkCandidates(wikiLinkQuery.value, {
+    docs: Object.values(data.docs),
+    tasks: data.tasks,
+    noteKbIds,
+    kbNames,
+    projectNames,
+    excludeId: props.wikiExcludeId ?? props.taskSource?.docId,
+    limit: 24,
+  })
+})
+
+function positionWikiLinkMenu() {
+  const e = editor.value
+  if (!e) return
+  let rect
+  try { rect = e.view.coordsAtPos(e.state.selection.from) }
+  catch { rect = shell.value?.getBoundingClientRect() }
+  if (!rect) return
+  const width = Math.min(380, window.innerWidth - 24)
+  const below = window.innerHeight - rect.bottom - 20
+  const above = rect.top - 20
+  const height = Math.max(120, Math.min(300, Math.max(below, above)))
+  wikiLinkPosition.value = {
+    left: `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`,
+    top: `${Math.max(12, below >= height ? rect.bottom + 8 : rect.top - height - 8)}px`,
+    maxHeight: `${height}px`,
+  }
+}
+
+function closeWikiLinkMenu() {
+  wikiLinkOpen.value = false
+  wikiLinkQuery.value = ''
+  wikiLinkRange.value = null
+  wikiLinkIndex.value = 0
+}
+
+function updateWikiLinkMenu(e: Editor) {
+  if (props.readonly || composing.value || e.isActive('codeBlock')) {
+    if (wikiLinkOpen.value) closeWikiLinkMenu()
+    return
+  }
+  const { $from, empty } = e.state.selection
+  if (!empty) {
+    if (wikiLinkOpen.value) closeWikiLinkMenu()
+    return
+  }
+  const beforeText = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc')
+  const match = /\[\[([^\[\]\n]*)$/.exec(beforeText)
+  if (!match) {
+    if (wikiLinkOpen.value) closeWikiLinkMenu()
+    return
+  }
+  wikiLinkRange.value = { from: $from.pos - match[0].length, to: $from.pos }
+  wikiLinkQuery.value = match[1] ?? ''
+  wikiLinkIndex.value = 0
+  wikiLinkOpen.value = true
+  positionWikiLinkMenu()
+}
+
+function chooseWikiLink(candidate: WikiLinkCandidate) {
+  const e = editor.value
+  const range = wikiLinkRange.value
+  if (!e || e.isDestroyed || props.readonly || !range) {
+    closeWikiLinkMenu()
+    return
+  }
+  const href = `wao://${candidate.type}/${candidate.id}`
+  const label = candidate.title.trim() || candidate.id
+  e.chain()
+    .focus()
+    .deleteRange(range)
+    .insertContent([
+      {
+        type: 'text',
+        text: label,
+        marks: [{ type: 'link', attrs: { href } }],
+      },
+      {
+        type: 'text',
+        text: ' ',
+      },
+    ])
+    .run()
+  closeWikiLinkMenu()
+}
+
+function onWikiLinkKeydown(event: KeyboardEvent): boolean {
+  if (props.readonly || !wikiLinkOpen.value || event.isComposing || composing.value) return false
+  if (event.key === 'Escape') {
+    event.preventDefault(); event.stopPropagation()
+    closeWikiLinkMenu()
+    editor.value?.view.focus()
+    return true
+  }
+  const items = wikiLinkCandidates.value
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault(); event.stopPropagation()
+    if (items.length) {
+      wikiLinkIndex.value = (wikiLinkIndex.value + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+    }
+    return true
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault(); event.stopPropagation()
+    const item = items[wikiLinkIndex.value]
+    if (item) chooseWikiLink(item)
+    else closeWikiLinkMenu()
+    return true
+  }
+  return false
+}
+
 function onEditorKeydown(event: KeyboardEvent) {
   if (event.isComposing || composing.value || event.keyCode === 229) return
+  if (onWikiLinkKeydown(event)) return
   if (onSlashKeydown(event)) return
   const activeEditor = editor.value
   if (!props.readonly && activeEditor) {
@@ -4936,6 +5146,17 @@ onBeforeUnmount(() => {
         <div class="slash-footer" aria-hidden="true"><span>↑↓ 选择</span><span>Enter 插入</span><span>Esc 关闭</span></div>
       </div>
       </Teleport>
+      <WikiLinkPopover
+        :open="wikiLinkOpen && !readonly"
+        :query="wikiLinkQuery"
+        :candidates="wikiLinkCandidates"
+        :active-index="wikiLinkIndex"
+        :position="wikiLinkPosition"
+        :z-index="menuZIndex"
+        @hover="wikiLinkIndex = $event"
+        @select="chooseWikiLink"
+        @close="closeWikiLinkMenu"
+      />
       <div v-if="pendingFileUploads.length" class="upload-queue" aria-live="polite">
         <div v-for="upload in pendingFileUploads" :key="upload.id" :class="upload.state">
           <i :class="upload.state === 'uploading' ? 'ri-loader-4-line spin' : 'ri-error-warning-line'"></i>
@@ -6635,4 +6856,30 @@ onBeforeUnmount(() => {
   .writing .md-body :deep(.tiptap[contenteditable="true"]) { font-size: var(--wao-font-reading); }
 }
 .image-lightbox img { transform-origin: center; }
+.md-body :deep(.ProseMirror a.wao-wikilink-pill),
+.md-body :deep(a.wao-wikilink-pill) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  margin-inline: 1px;
+  border: 1px solid var(--wao-primary-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.45;
+  text-decoration: none;
+  vertical-align: baseline;
+  cursor: pointer;
+}
+.md-body :deep(.ProseMirror a.wao-wikilink-pill:hover),
+.md-body :deep(a.wao-wikilink-pill:hover) {
+  background: var(--wao-primary-soft-2);
+  text-decoration: none;
+}
+.md-body :deep(a.wao-wikilink-pill[data-wao-link-type='doc']::before) { content: '📄'; }
+.md-body :deep(a.wao-wikilink-pill[data-wao-link-type='note']::before) { content: '📝'; }
+.md-body :deep(a.wao-wikilink-pill[data-wao-link-type='task']::before) { content: '☑️'; }
 </style>
