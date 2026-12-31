@@ -146,7 +146,9 @@ describe('MessageConversionBadges', () => {
     const w3 = mount(MessageConversionBadges, { props: { items: [orcaItem] } })
     await w3.get('.im-conv-chip').trigger('click')
     expect(w3.emitted('open')).toBeUndefined()
-    expect(w3.text()).toContain('排队中 · Demo Bot')
+    expect(w3.text()).toContain('排队中')
+    expect(w3.text()).toContain('Demo Bot')
+    expect(w3.text()).not.toContain('已转给 Orca：')
     expect(w3.findAll('.im-conv-chip')).toHaveLength(1)
   })
 
@@ -307,16 +309,17 @@ describe('MessageConversionBadges', () => {
     expect(wSingle.emitted('open')).toBeUndefined()
     expect(document.body.textContent).toContain('PR #360 已合入并验收通过')
     const openBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('打开 Orca'),
+      b.textContent?.includes('打开 Orca ↗'),
     )!
     expect(openBtn).toBeTruthy()
+    expect(openBtn.className).toContain('primary')
     openBtn.click()
     await flushPromises()
     expect(wSingle.emitted('open')).toEqual([[mineOrca1]])
     wSingle.unmount()
     document.body.replaceChildren()
 
-    // 3. Mac 桌面端多条 Orca（×2）：按优先级 delivered > done 取最高关注态，点击打开 Popover 每条均有「打开 Orca」
+    // 3. Mac 桌面端多条 Orca（×2）：按优先级 delivered > done 取最高关注态，点击打开 Popover 每条均有「打开 Orca ↗」主按钮
     const wMulti = mount(MessageConversionBadges, {
       attachTo: document.body,
       props: { roomId: 'r1', items: [mineOrca1, mineOrca2] },
@@ -325,7 +328,7 @@ describe('MessageConversionBadges', () => {
     await wMulti.get('.im-conv-chip').trigger('click')
     expect(wMulti.emitted('open')).toBeUndefined()
     const openBtns = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).filter((b) =>
-      b.textContent?.includes('打开 Orca'),
+      b.textContent?.includes('打开 Orca ↗'),
     )
     expect(openBtns).toHaveLength(2)
     openBtns[1]!.click()
@@ -334,12 +337,14 @@ describe('MessageConversionBadges', () => {
     wMulti.unmount()
     document.body.replaceChildren()
 
-    // 4. Mac 桌面端非本人 Orca（V247 脱敏视角）：绝不展示摘要区、打开 Orca 或标记已完成按钮
+    // 4. Mac 桌面端非本人 Orca（V247 脱敏视角）：绝不展示摘要区、打开 Orca、⋯兜底菜单或标记已完成按钮
     const wPeer = mount(MessageConversionBadges, { attachTo: document.body, props: { roomId: 'r1', items: [peerOrca] } })
     expect(wPeer.get('.im-conv-chip').text()).toBe('已完成')
     await wPeer.get('.im-conv-chip').trigger('click')
     expect(wPeer.emitted('open')).toBeUndefined()
     expect(document.body.querySelector('.im-conv-pop-summary')).toBeNull()
+    expect(document.body.querySelector('.im-conv-more-btn')).toBeNull()
+    expect(document.body.textContent).toContain('由 娃弟 转交')
     expect(document.body.textContent).not.toContain('打开 Orca')
     expect(document.body.textContent).not.toContain('标记已完成')
     expect(document.body.textContent).not.toContain('请在 Mac 客户端点击直达 Orca')
@@ -347,16 +352,16 @@ describe('MessageConversionBadges', () => {
     document.body.replaceChildren()
   })
 
-  it('6 态克制细粒度胶囊、单/多条 ·N条 后缀、多转交优先级与原地跃迁：支持本人一键标记已完成与防连点', async () => {
-    // 1. 6 态全覆盖（单条不加缀）
-    const stateCases: Array<{ status: string; label: string; cls: string; hasDot: boolean }> = [
-      { status: 'queued', label: '排队中', cls: 'is-queued', hasDot: false },
-      { status: 'delivered', label: '已送达', cls: 'is-delivered', hasDot: false },
-      { status: 'succeeded', label: '已送达', cls: 'is-delivered', hasDot: false },
-      { status: 'running', label: '执行中', cls: 'is-running', hasDot: true },
-      { status: 'needs_you', label: '待拍板', cls: 'is-needs-you', hasDot: true },
-      { status: 'done', label: '已完成', cls: 'is-done', hasDot: false },
-      { status: 'failed', label: '失败', cls: 'is-failed', hasDot: false },
+  it('6 态单一前缀胶囊、打开 Orca ↗ 主位与 ⋯ 兜底手动标记已完成（autoNotify=false, source=manual）', async () => {
+    // 1. 6 态全覆盖（单条不加缀，且每态严格单一前缀：仅 needs_you 为圆点，running 为单一 ⚡ 无双前缀）
+    const stateCases: Array<{ status: string; label: string; cls: string; hasDot: boolean; hasIcon: boolean }> = [
+      { status: 'queued', label: '排队中', cls: 'is-queued', hasDot: false, hasIcon: true },
+      { status: 'delivered', label: '已送达', cls: 'is-delivered', hasDot: false, hasIcon: true },
+      { status: 'succeeded', label: '已送达', cls: 'is-delivered', hasDot: false, hasIcon: true },
+      { status: 'running', label: '执行中', cls: 'is-running', hasDot: false, hasIcon: true },
+      { status: 'needs_you', label: '待拍板', cls: 'is-needs-you', hasDot: true, hasIcon: false },
+      { status: 'done', label: '已完成', cls: 'is-done', hasDot: false, hasIcon: true },
+      { status: 'failed', label: '失败', cls: 'is-failed', hasDot: false, hasIcon: true },
     ]
     for (const tc of stateCases) {
       const w = mount(MessageConversionBadges, {
@@ -382,11 +387,13 @@ describe('MessageConversionBadges', () => {
       expect(chip.classes()).toContain('is-orca')
       expect(chip.classes()).toContain(tc.cls)
       expect(chip.find('.im-conv-dot').exists()).toBe(tc.hasDot)
+      expect(chip.find('i').exists()).toBe(tc.hasIcon)
       expect(chip.find('.im-conv-batch').exists()).toBe(false)
       w.unmount()
     }
 
-    // 2. 多条合并转交（batchCount = 3）尾部轻附 ·3条，并在浮层展示「合并转交 3 条消息（#6314–#6316）」与目标主机
+    // 2. 多条合并转交（batchCount = 3）尾部轻附 ·3条，并在浮层展示「合并转交 3 条消息（#6314–#6316）」与目标主机，
+    //    主按钮不再是「标记已完成」，手动标完成收纳于 ⋯ 次级菜单且显式传 autoNotify: false, source: 'manual'
     const batchNeedsItem = makeItem({
       id: 'o-batch-needs',
       seq: 6314,
@@ -429,23 +436,32 @@ describe('MessageConversionBadges', () => {
     expect(document.body.textContent).toContain('目标主机：Home-Win32G')
     expect(document.body.textContent).toContain('合并转交 3 条消息（#6314–#6316）')
     expect(document.body.textContent).toContain('方案 A/B 等老板拍板')
-    const markBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('标记已完成'),
-    )!
+    expect(document.body.textContent).not.toContain('已转给 Orca：')
+    expect(document.body.textContent).not.toContain('自动同步')
+    // 默认展开浮层时，不展示蓝色主按钮「标记已完成」，手动项藏在 ⋯ 菜单内
+    expect(document.body.querySelector('.im-conv-fallback-menu')).toBeNull()
+    const moreBtn = document.body.querySelector<HTMLButtonElement>('.im-conv-more-btn')!
+    expect(moreBtn).toBeTruthy()
+    moreBtn.click()
+    await flushPromises()
+    const markBtn = document.body.querySelector<HTMLButtonElement>('.im-conv-fallback-item')!
     expect(markBtn).toBeTruthy()
+    expect(markBtn.textContent).toContain('手动标记已完成')
 
     // 首次点击失败给出清晰提示
     markBtn.click()
     await flushPromises()
     expect(document.body.textContent).toContain('该派发已取消，无法写入回执')
 
-    // 再次点击提交中防连点（仅触发 1 次 POST）
-    markBtn.click()
-    markBtn.click()
+    // 再次展开 ⋯ 菜单点击提交并防连点（仅触发 1 次 POST，显式传 autoNotify: false, source: 'manual'）
+    moreBtn.click()
+    await flushPromises()
+    const markBtn2 = document.body.querySelector<HTMLButtonElement>('.im-conv-fallback-item')!
+    markBtn2.click()
     expect(postSpy).toHaveBeenCalledTimes(2)
     expect(postSpy).toHaveBeenLastCalledWith(
       '/api/conversations/r1/messages/6314/conversions/o-batch-needs/receipt',
-      { status: 'done' },
+      { status: 'done', autoNotify: false, source: 'manual' },
     )
     const updatedItem = {
       ...batchNeedsItem,

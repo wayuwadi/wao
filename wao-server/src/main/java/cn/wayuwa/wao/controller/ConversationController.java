@@ -892,7 +892,18 @@ public class ConversationController {
     public record RecordConversionRequest(String kind, String targetId, String status, Map<String, Object> meta) {}
     public record BatchConversionRequest(List<Long> seqs, String kind, String targetId, String status, Map<String, Object> meta) {}
     public record UpdateConversionRequest(String status, Map<String, Object> meta) {}
-    public record ConversionReceiptRequest(String status, String summary, String errorCode) {}
+    public record ConversionReceiptRequest(
+            String status,
+            String summary,
+            String errorCode,
+            Boolean autoNotify,
+            String prUrl,
+            Integer botItem,
+            String source) {
+        public ConversionReceiptRequest(String status, String summary, String errorCode) {
+            this(status, summary, errorCode, null, null, null, null);
+        }
+    }
 
     private cn.wayuwa.wao.service.ConversationConversionService requireConversions() {
         if (conversions == null) throw new IllegalStateException("转存标识服务未初始化");
@@ -956,7 +967,11 @@ public class ConversationController {
                 me, id, seq, conversionId,
                 input == null ? null : input.status(),
                 input == null ? null : input.summary(),
-                input == null ? null : input.errorCode()));
+                input == null ? null : input.errorCode(),
+                input == null ? null : input.autoNotify(),
+                input == null ? null : input.prUrl(),
+                input == null ? null : input.botItem(),
+                input == null ? null : input.source()));
     }
 
     @DeleteMapping("/{id}/messages/{seq}/conversions/{conversionId}")

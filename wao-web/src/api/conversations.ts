@@ -606,12 +606,22 @@ export const updateConversion = (
   conversionId: string,
   input: { status?: string; meta?: Record<string, string> },
 ) => data<MessageConversion>(http.patch(path + '/' + id + '/messages/' + seq + '/conversions/' + conversionId, input))
-export type OrcaReceiptStatus = 'needs_you' | 'done' | 'failed'
+export type OrcaReceiptStatus = 'queued' | 'delivered' | 'running' | 'needs_you' | 'done' | 'failed'
+export type OrcaReceiptSource = 'auto' | 'relay' | 'manual'
+export interface SubmitConversionReceiptInput {
+  status: OrcaReceiptStatus
+  summary?: string
+  errorCode?: string
+  autoNotify?: boolean
+  prUrl?: string
+  botItem?: number
+  source?: OrcaReceiptSource
+}
 export const submitConversionReceipt = (
   id: string,
   seq: number,
   conversionId: string,
-  input: { status: OrcaReceiptStatus; summary?: string; errorCode?: string },
+  input: SubmitConversionReceiptInput,
 ) =>
   data<MessageConversion>(
     http.post(

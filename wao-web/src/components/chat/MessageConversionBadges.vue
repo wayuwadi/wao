@@ -64,7 +64,7 @@ function orcaStateLabel(status?: string | null): string {
 }
 
 function orcaStateHasDot(state: OrcaReceiptState | null): boolean {
-  return state === 'running' || state === 'needs_you'
+  return state === 'needs_you'
 }
 
 function orcaStateClass(state: OrcaReceiptState): string {
@@ -132,7 +132,17 @@ const remoteDispatches = ref<OrcaDispatch[]>([])
 const nodeLabels = ref<Record<string, string>>({})
 const cancelBusyId = ref('')
 const receiptBusyId = ref('')
+const openFallbackId = ref('')
 const actionError = ref('')
+
+function closePopover() {
+  openKind.value = null
+  openFallbackId.value = ''
+}
+
+function toggleFallbackMenu(entryId: string) {
+  openFallbackId.value = openFallbackId.value === entryId ? '' : entryId
+}
 
 function setAnchor(kind: SupportedKind, el: unknown) {
   if (el instanceof HTMLElement) anchorMap.set(kind, el)
@@ -252,9 +262,14 @@ function canMarkDone(entry: MessageConversion): boolean {
 async function handleMarkDone(entry: MessageConversion) {
   if (receiptBusyId.value || cancelBusyId.value || !canMarkDone(entry) || !props.roomId) return
   receiptBusyId.value = entry.id
+  openFallbackId.value = ''
   actionError.value = ''
   try {
-    const updated = await submitConversionReceipt(props.roomId, entry.seq, entry.id, { status: 'done' })
+    const updated = await submitConversionReceipt(props.roomId, entry.seq, entry.id, {
+      status: 'done',
+      autoNotify: false,
+      source: 'manual',
+    })
     emit('receipt', updated)
   } catch (error) {
     const failure = error as { response?: { status?: number; data?: { message?: string } }; message?: string }
@@ -311,13 +326,14 @@ function handleClick(group: BadgeGroup) {
   if (group.items.length === 1) {
     const only = group.items[0]!
     if (only.kind !== 'orca' && only.accessible && only.targetRoute) {
-      openKind.value = null
+      closePopover()
       emit('open', only)
       return
     }
   }
   const next = openKind.value === group.kind ? null : group.kind
   openKind.value = next
+  openFallbackId.value = ''
   actionError.value = ''
   if (next) void loadRoomDispatchesIfNeeded(group)
 }
@@ -325,12 +341,12 @@ function handleClick(group: BadgeGroup) {
 function openFromPopover(item: MessageConversion) {
   if (item.kind === 'orca') {
     if (!canJumpOrca(item)) return
-    openKind.value = null
+    closePopover()
     emit('open', item)
     return
   }
   if (!item.accessible || !item.targetRoute) return
-  openKind.value = null
+  closePopover()
   emit('open', item)
 }
 </script>
@@ -373,7 +389,7 @@ function openFromPopover(item: MessageConversion) {
       align-start
       class="im-conv-popover"
       :aria-label="META[activeGroup.kind].full + '转存记录'"
-      @close="openKind = null"
+      @close="closePopover"
     >
       <div class="im-conv-pop-head">
         <strong>{{ META[activeGroup.kind].full }}</strong>
@@ -413,13 +429,18 @@ function openFromPopover(item: MessageConversion) {
               </span>
               <span v-if="entry.meta?.label" class="im-conv-pop-bot">{{ entry.meta.label }}</span>
             </div>
+            <p v-if="!entry.mine && entry.creatorName" class="im-conv-pop-detail">
+              由 {{ entry.creatorName }} 转交
+            </p>
             <p v-if="entryHostLabel(entry)" class="im-conv-pop-detail">
               目标主机：{{ entryHostLabel(entry) }}
             </p>
             <p v-if="entryBatchText(entry)" class="im-conv-pop-detail">
               {{ entryBatchText(entry) }}
             </p>
-            <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
+            <p v-if="entry.status === 'failed' && entry.meta?.errorCode" class="im-conv-pop-detail">
+              错误码：{{ entry.meta.errorCode }}
+            </p>
             <p v-if="entry.mine && entry.meta?.summary" class="im-conv-pop-summary">
               {{ entry.meta.summary }}
             </p>
@@ -444,25 +465,16 @@ function openFromPopover(item: MessageConversion) {
                 {{ entryDisplayTime(entry) }}
               </time>
               <div
-                v-if="canMarkDone(entry) || canJumpOrca(entry) || matchingDispatch(entry)?.status === 'queued'"
+                v-if="canJumpOrca(entry) || canMarkDone(entry) || matchingDispatch(entry)?.status === 'queued'"
                 class="im-conv-pop-actions"
               >
                 <WaoButton
-                  v-if="canMarkDone(entry)"
-                  size="small"
-                  variant="primary"
-                  :loading="receiptBusyId === entry.id"
-                  :disabled="Boolean(receiptBusyId || cancelBusyId)"
-                  @click.stop="handleMarkDone(entry)"
-                >
-                  标记已完成
-                </WaoButton>
-                <WaoButton
                   v-if="canJumpOrca(entry)"
                   size="small"
+                  variant="primary"
                   @click.stop="openFromPopover(entry)"
                 >
-                  打开 Orca
+                  打开 Orca ↗
                 </WaoButton>
                 <WaoButton
                   v-if="matchingDispatch(entry)?.status === 'queued'"
@@ -473,7 +485,34 @@ function openFromPopover(item: MessageConversion) {
                 >
                   取消排队
                 </WaoButton>
+                <button
+                  v-if="canMarkDone(entry)"
+                  type="button"
+                  class="im-conv-more-btn"
+                  title="更多操作"
+                  aria-label="更多操作"
+                  :aria-expanded="openFallbackId === entry.id"
+                  :disabled="Boolean(receiptBusyId || cancelBusyId)"
+                  @click.stop="toggleFallbackMenu(entry.id)"
+                >
+                  ⋯
+                </button>
               </div>
+            </div>
+            <div
+              v-if="canMarkDone(entry) && openFallbackId === entry.id"
+              class="im-conv-fallback-menu"
+              role="menu"
+            >
+              <button
+                type="button"
+                class="im-conv-fallback-item"
+                role="menuitem"
+                :disabled="Boolean(receiptBusyId || cancelBusyId)"
+                @click.stop="handleMarkDone(entry)"
+              >
+                {{ receiptBusyId === entry.id ? '标记中…' : '手动标记已完成' }}
+              </button>
             </div>
           </div>
           <div v-else class="im-conv-pop-item">
@@ -775,5 +814,56 @@ function openFromPopover(item: MessageConversion) {
   flex-wrap: wrap;
   flex-shrink: 0;
   gap: var(--wao-space-1);
+}
+.im-conv-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-family: inherit;
+  font-size: var(--wao-font-help);
+  line-height: 1;
+  cursor: pointer;
+}
+.im-conv-more-btn:hover:not(:disabled),
+.im-conv-more-btn:focus-visible {
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong, var(--wao-line));
+  color: var(--wao-text);
+}
+.im-conv-more-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.im-conv-fallback-menu {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px dashed var(--wao-line);
+}
+.im-conv-fallback-item {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.im-conv-fallback-item:hover:not(:disabled),
+.im-conv-fallback-item:focus-visible {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 </style>

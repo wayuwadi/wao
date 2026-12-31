@@ -695,4 +695,121 @@ class ConversationConversionIntegrationTest {
         assertThat(legacy.status()).isEqualTo("succeeded");
         assertThat(legacy.meta()).containsEntry("label", "LegacyBot").doesNotContainKey("batchCount");
     }
+
+    @Test
+    void orcaAutoReportCoversProgressNoSpamDmVsGroupBatchDedupManualFalseAndRetryIdempotency() throws Exception {
+        // 准备：r1 为私聊（direct_key='dk1'），额外建一个群聊 r_grp（direct_key=NULL）与一个自我对话 r_self
+        jdbc.update("INSERT INTO im_message(room_id,seq,sender_id,nonce,body,created_at,revision,recalled) VALUES ('r1',4,'a','n4','私聊第四条',CURRENT_TIMESTAMP,0,FALSE)");
+        jdbc.update("UPDATE im_room SET last_seq = 4 WHERE id = 'r1'");
+
+        jdbc.update("INSERT INTO im_room(id,room_kind,direct_key,title,owner_id,last_seq,updated_at) VALUES ('r_grp','group',NULL,'研发群','a',2,CURRENT_TIMESTAMP)");
+        jdbc.update("INSERT INTO im_participant(room_id,member_id,joined_seq,read_seq) VALUES ('r_grp','a',0,2),('r_grp','b',0,2)");
+        jdbc.update("INSERT INTO im_message(room_id,seq,sender_id,nonce,body,created_at,revision,recalled) VALUES ('r_grp',1,'a','gn1','群聊第一条需求',CURRENT_TIMESTAMP,0,FALSE),('r_grp',2,'b','gn2','群聊补充说明',CURRENT_TIMESTAMP,0,FALSE)");
+
+        AtomicReference<String> actor = new AtomicReference<>("a");
+        CurrentMember current = mock(CurrentMember.class);
+        when(current.id(any())).thenAnswer(inv -> actor.get());
+        ConversationController controller = new ConversationController(conversationService, current, null, null, null);
+        ReflectionTestUtils.setField(controller, "conversions", conversionService);
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new cn.wayuwa.wao.common.GlobalExceptionHandler())
+                .build();
+
+        // 1. 私聊多条合并转交（seq=2, 4）
+        var dmBatch = conversionService.recordBatch(
+                "a", "r1", List.of(2L, 4L), "orca", "wao_auto_dm_1", "queued", Map.of("label", "研发Bot"));
+        String dmAnchorId = dmBatch.stream().filter(i -> i.seq() == 2L).findFirst().orElseThrow().id();
+        String dmSecondId = dmBatch.stream().filter(i -> i.seq() == 4L).findFirst().orElseThrow().id();
+
+        int dmMsgsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM im_message WHERE room_id = 'r1'", Integer.class);
+
+        // 2. 过程态（queued / delivered / running）即使 autoNotify=true 也绝不发聊天消息
+        for (String progressStatus : List.of("queued", "delivered", "running")) {
+            mvc.perform(post("/api/conversations/r1/messages/2/conversions/" + dmAnchorId + "/receipt")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(Map.of(
+                                    "status", progressStatus,
+                                    "autoNotify", true,
+                                    "source", "auto"))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value(progressStatus));
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_message WHERE room_id = 'r1'", Integer.class))
+                .isEqualTo(dmMsgsBefore);
+
+        // 3. 手动 autoNotify=false 或 source="manual" 在终态也绝不发聊天消息
+        mvc.perform(post("/api/conversations/r1/messages/2/conversions/" + dmAnchorId + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "status", "needs_you",
+                                "summary", "手动更新不发消息",
+                                "autoNotify", false,
+                                "source", "manual"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("needs_you"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_message WHERE room_id = 'r1'", Integer.class))
+                .isEqualTo(dmMsgsBefore);
+
+        // 4. 私聊终态 autoNotify=true：合并多条仅引用首条锚点 primarySeq=2 在主聊发 1 条精简汇报，含 PR 链接与 Item 编号
+        mvc.perform(post("/api/conversations/r1/messages/4/conversions/" + dmSecondId + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "status", "done",
+                                "summary", "已完成自动回聊闭环与单测验收",
+                                "autoNotify", true,
+                                "prUrl", "https://github.com/wayuwadi/wao/pull/489",
+                                "botItem", 193,
+                                "source", "auto"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("done"))
+                .andExpect(jsonPath("$.data.meta.notifiedStates[0]").value("done"));
+
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_message WHERE room_id = 'r1'", Integer.class))
+                .isEqualTo(dmMsgsBefore + 1);
+        Map<String, Object> dmReport = jdbc.queryForMap(
+                "SELECT seq, sender_id, nonce, body, reply_seq, thread_root_seq FROM im_message WHERE room_id = 'r1' ORDER BY seq DESC LIMIT 1");
+        assertThat(dmReport.get("nonce")).isEqualTo("orca_report_" + dmAnchorId + "_done");
+        assertThat(((Number) dmReport.get("reply_seq")).longValue()).isEqualTo(2L);
+        assertThat(dmReport.get("thread_root_seq")).isNull();
+        assertThat(String.valueOf(dmReport.get("body")))
+                .contains("已完成 · 已完成自动回聊闭环与单测验收（Item #193）")
+                .contains("https://github.com/wayuwadi/wao/pull/489");
+
+        // 5. 同状态重试（无论用锚点还是非锚点 conversionId）严格幂等不重复发消息
+        mvc.perform(post("/api/conversations/r1/messages/2/conversions/" + dmAnchorId + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "status", "done",
+                                "summary", "重复上报",
+                                "autoNotify", true,
+                                "source", "auto"))))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_message WHERE room_id = 'r1'", Integer.class))
+                .isEqualTo(dmMsgsBefore + 1);
+
+        // 6. 群聊终态 autoNotify=true：自动落入原消息分支回复（reply_seq = primarySeq, thread_root_seq = primarySeq）
+        var grpBatch = conversionService.recordBatch(
+                "a", "r_grp", List.of(1L, 2L), "orca", "wao_auto_grp_1", "running", Map.of("label", "设计Bot"));
+        String grpAnchorId = grpBatch.stream().filter(i -> i.seq() == 1L).findFirst().orElseThrow().id();
+        int grpMsgsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM im_message WHERE room_id = 'r_grp'", Integer.class);
+
+        mvc.perform(post("/api/conversations/r_grp/messages/1/conversions/" + grpAnchorId + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "status", "needs_you",
+                                "summary", "请确认主按钮文案与布局",
+                                "autoNotify", true,
+                                "source", "auto"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("needs_you"));
+
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_message WHERE room_id = 'r_grp'", Integer.class))
+                .isEqualTo(grpMsgsBefore + 1);
+        Map<String, Object> grpReport = jdbc.queryForMap(
+                "SELECT seq, nonce, body, reply_seq, thread_root_seq FROM im_message WHERE room_id = 'r_grp' ORDER BY seq DESC LIMIT 1");
+        assertThat(grpReport.get("nonce")).isEqualTo("orca_report_" + grpAnchorId + "_needs_you");
+        assertThat(((Number) grpReport.get("reply_seq")).longValue()).isEqualTo(1L);
+        assertThat(((Number) grpReport.get("thread_root_seq")).longValue()).isEqualTo(1L);
+        assertThat(String.valueOf(grpReport.get("body"))).contains("需要你拍板 · 请确认主按钮文案与布局");
+    }
 }
