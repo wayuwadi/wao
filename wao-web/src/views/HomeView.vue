@@ -1,8 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { routeLocationKey } from 'vue-router'
+import { fetchOrcaNodes } from '@/api/orcaRelay'
 import { useTheme } from '@/composables/theme'
 import { useWaoTimeGlobal } from '@/composables/waoTimeGlobal'
 import { clockTime } from '@/utils/time'
+import type { OrcaNeedsYouSnapshot } from '@/utils/desktopHost'
+import {
+  hasAnyDesktopOrcaBridge,
+  resolveRegiaBadgeTone,
+  useRegiaPanoramaSignal,
+  type RegiaBadgeTone,
+  type RegiaSummaryDto,
+} from '@/utils/regiaDeck'
 import WaoLogo from '@/components/WaoLogo.vue'
 import WeatherPanel from '@/components/calendar/WeatherPanel.vue'
 import HomeOverviewCard from '@/components/home/HomeOverviewCard.vue'
@@ -11,14 +21,111 @@ import HomeWaoTimeSettings from '@/components/home/HomeWaoTimeSettings.vue'
 import HomeTwinStage from '@/components/home/HomeTwinStage.vue'
 import { dailyQuoteSeed, pickHomeQuote, randomHomeQuoteIndex } from '@/components/home/homeQuotes'
 import { useDataStore } from '@/stores/data'
+import { useSessionStore } from '@/stores/session'
 import { useWeatherStore } from '@/stores/weather'
 import { usePreferenceStore } from '@/stores/preferences'
 import { livingWeather } from '@/components/home/livingWeather'
 
+const HomeRegiaDeck = defineAsyncComponent(() => import('@/components/home/HomeRegiaDeck.vue'))
+
 const data = useDataStore()
+const session = useSessionStore()
 const weather = useWeatherStore()
 const preferences = usePreferenceStore()
+const route = inject(routeLocationKey, null)
 const { effective } = useTheme()
+
+const regiaOpen = ref(false)
+const regiaBadgeTone = ref<RegiaBadgeTone>('idle')
+const hasDesktopBridge = ref(hasAnyDesktopOrcaBridge())
+const hasRemoteRelay = ref(false)
+const panoramaSignal = useRegiaPanoramaSignal()
+let relayProbeVersion = 0
+
+const regiaAvailable = computed(() => hasDesktopBridge.value || hasRemoteRelay.value)
+const regiaRootLabel = computed(() => session.currentUser?.name?.trim() || '我（决策节点）')
+
+function toggleRegiaDeck() {
+  regiaOpen.value = !regiaOpen.value
+}
+
+function closeRegiaDeck() {
+  regiaOpen.value = false
+}
+
+function onRegiaSummaryChange(nextSummary: RegiaSummaryDto, running: boolean) {
+  regiaBadgeTone.value = resolveRegiaBadgeTone(nextSummary, running)
+}
+
+function onPassiveOrcaUpdate(event: Event) {
+  hasDesktopBridge.value = hasAnyDesktopOrcaBridge()
+  const detail = (event as CustomEvent<Partial<OrcaNeedsYouSnapshot> | undefined>).detail
+  if (!detail || typeof detail !== 'object') return
+  regiaBadgeTone.value = resolveRegiaBadgeTone(
+    {
+      needsYou: detail.needsYouCount ?? 0,
+      workingBots: detail.workingCount ?? 0,
+    },
+    Boolean(detail.running),
+  )
+}
+
+async function probeRemoteRelayOnce() {
+  hasDesktopBridge.value = hasAnyDesktopOrcaBridge()
+  if (hasDesktopBridge.value || !session.readOwner) {
+    hasRemoteRelay.value = false
+    return
+  }
+  const gen = ++relayProbeVersion
+  try {
+    const resp = await fetchOrcaNodes()
+    if (gen !== relayProbeVersion) return
+    hasRemoteRelay.value = Array.isArray(resp?.nodes) && resp.nodes.length > 0
+  } catch {
+    if (gen !== relayProbeVersion) return
+    hasRemoteRelay.value = false
+  }
+}
+
+watch(
+  () => session.readOwner,
+  () => {
+    relayProbeVersion++
+    regiaOpen.value = false
+    regiaBadgeTone.value = 'idle'
+    hasRemoteRelay.value = false
+    void probeRemoteRelayOnce()
+  },
+  { immediate: true },
+)
+
+watch(panoramaSignal, (val) => {
+  if (val > 0) {
+    hasDesktopBridge.value = hasAnyDesktopOrcaBridge()
+    regiaOpen.value = true
+  }
+})
+
+if (route) {
+  watch(
+    () => route.query?.regia,
+    (flag) => {
+      if (flag === '1') {
+        hasDesktopBridge.value = hasAnyDesktopOrcaBridge()
+        regiaOpen.value = true
+      }
+    },
+    { immediate: true },
+  )
+  watch(
+    () => route.path,
+    (nextPath, prevPath) => {
+      if (prevPath && nextPath !== prevPath && regiaOpen.value) {
+        regiaOpen.value = false
+      }
+    },
+  )
+}
 
 const living = computed(() =>
   livingWeather(
@@ -121,28 +228,42 @@ watch([previewControlLabel, () => weather.loaded, () => weather.prefs.location],
   void nextTick(syncAsideFade)
 })
 onMounted(() => {
+  hasDesktopBridge.value = hasAnyDesktopOrcaBridge()
   window.addEventListener('resize', syncAsideFade)
+  window.addEventListener('wao-orca-needs-you-updated', onPassiveOrcaUpdate)
+  window.addEventListener('wao-orca-updated', onPassiveOrcaUpdate)
   if (typeof ResizeObserver !== 'undefined' && dayAside.value) {
     asideResizeObserver = new ResizeObserver(syncAsideFade)
     asideResizeObserver.observe(dayAside.value)
   }
   void nextTick(syncAsideFade)
 })
+onDeactivated(() => {
+  regiaOpen.value = false
+})
 onBeforeUnmount(() => {
+  relayProbeVersion++
+  regiaOpen.value = false
   asideResizeObserver?.disconnect()
   asideResizeObserver = null
   window.removeEventListener('resize', syncAsideFade)
+  window.removeEventListener('wao-orca-needs-you-updated', onPassiveOrcaUpdate)
+  window.removeEventListener('wao-orca-updated', onPassiveOrcaUpdate)
 })
 </script>
 
 <template>
   <main
     class="home wao-page-frame"
+    :class="{ 'is-regia-open': regiaOpen }"
     @click="tap"
     @pointermove="move"
     @pointerleave="leaveStage"
   >
-    <section class="home-rest-welcome" :class="{ 'is-wao-time': waoTimeActive }">
+    <section
+      class="home-rest-welcome"
+      :class="{ 'is-wao-time': waoTimeActive, 'is-regia-open': regiaOpen }"
+    >
       <HomeWaoTimeStage
         ref="waoTimeStage"
         :active="waoTimeActive"
@@ -150,7 +271,12 @@ onBeforeUnmount(() => {
         :sky="living.sky"
       />
       <header class="home-day" data-tauri-drag-region>
-        <HomeOverviewCard />
+        <HomeOverviewCard
+          :regia-available="regiaAvailable"
+          :regia-open="regiaOpen"
+          :regia-tone="regiaBadgeTone"
+          @toggle-regia="toggleRegiaDeck"
+        />
         <div
           ref="dayAside"
           class="home-day-aside"
@@ -183,6 +309,14 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </header>
+
+      <div v-if="regiaOpen" class="home-regia-slot">
+        <HomeRegiaDeck
+          :root-label="regiaRootLabel"
+          @close="closeRegiaDeck"
+          @summary-change="onRegiaSummaryChange"
+        />
+      </div>
 
       <div class="home-rest-copy">
         <p class="home-brand-signature" :class="{ 'wao-time-signature': waoTimeActive }">
@@ -241,6 +375,15 @@ onBeforeUnmount(() => {
   min-width: 0;
   display: flex;
 }
+.home.is-regia-open {
+  height: auto;
+  min-height: 100%;
+}
+:global(.tab-page-window:not(.floating):has(> .window-content > .home.is-regia-open)),
+:global(.window-content:has(> .home.is-regia-open)) {
+  height: auto;
+  min-height: 100%;
+}
 .home-rest-welcome {
   position: relative;
   flex: 1;
@@ -254,6 +397,33 @@ onBeforeUnmount(() => {
   gap: var(--wao-space-3);
   overflow: hidden;
   transition: background-color 0.35s ease;
+}
+.home-rest-welcome.is-regia-open {
+  height: auto;
+  min-height: 100%;
+  grid-template-rows: auto auto minmax(180px, 1fr);
+  gap: var(--wao-space-2);
+  overflow-x: clip;
+  overflow-y: visible;
+  padding-bottom: var(--wao-space-2);
+}
+.home-rest-welcome.is-regia-open .home-rest-copy {
+  align-self: start;
+  padding-top: var(--wao-space-1);
+  padding-bottom: var(--wao-space-2);
+}
+.home-rest-welcome.is-regia-open .home-companion-space {
+  min-height: 180px;
+}
+.home-regia-slot {
+  grid-column: 1 / -1;
+  position: relative;
+  z-index: 3;
+  min-width: 0;
+}
+.home-rest-welcome.is-wao-time .home-regia-slot {
+  --wao-bg-sub: var(--wao-time-surface);
+  --wao-bg-card: var(--wao-time-bg);
 }
 .home-day {
   grid-column: 1 / -1;

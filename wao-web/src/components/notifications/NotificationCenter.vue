@@ -6,12 +6,13 @@ import { useSessionStore } from '@/stores/session'
 import { useConversations } from '@/stores/conversations'
 import { useNotificationCenter } from '@/composables/useNotificationCenter'
 import { resolveNotificationBellState, useOrcaHub } from '@/composables/useOrcaHub'
+import { requestOpenRegiaPanorama } from '@/utils/regiaDeck'
 import { toast } from '@/composables/toast'
 import NotificationFeedPanel from '@/components/notifications/NotificationFeedPanel.vue'
 import OrcaHubBucket from '@/components/notifications/OrcaHubBucket.vue'
 import ReleaseUpdatesTab from '@/components/release/ReleaseUpdatesTab.vue'
 
-type CenterTab = 'notifications' | 'updates'
+type CenterTab = 'decision' | 'notifications' | 'updates'
 
 const props = withDefaults(
   defineProps<{
@@ -39,6 +40,7 @@ const orca = useOrcaHub()
 
 const trigger = ref<HTMLButtonElement>()
 const closeButton = ref<HTMLButtonElement>()
+const orcaBucketRef = ref<InstanceType<typeof OrcaHubBucket>>()
 const open = ref(false)
 const activeTab = ref<CenterTab>('notifications')
 const feedViewMode = ref<'events' | 'usage'>('events')
@@ -84,20 +86,25 @@ const hasFooterLinks = computed(
   () => props.showAiStats || props.showRequestMonitoring || props.showMemberUsage,
 )
 
+const panelTitle = computed(() =>
+  orca.isDesktopBridgeAvailable.value ? '决策中心' : '通知与动态',
+)
+
 watch(notifications.hasUnread, (value) => emit('unread-change', value), { immediate: true })
 
 async function toggle() {
   open.value = !open.value
   if (!open.value) return
-  activeTab.value = 'notifications'
+  activeTab.value = orca.isDesktopBridgeAvailable.value ? 'decision' : 'notifications'
   feedViewMode.value = 'events'
   emit('opened')
   await nextTick()
   if (open.value) closeButton.value?.focus()
-  await notifications.load(Boolean(notifications.snapshot.value))
+  const loadTasks: Promise<unknown>[] = [notifications.load(Boolean(notifications.snapshot.value))]
   if (orca.isDesktopBridgeAvailable.value) {
-    void orca.refresh({ forceRefresh: false, includeWorktrees: true })
+    loadTasks.push(orca.refreshOnPanelOpen({ includeWorktrees: true }))
   }
+  await Promise.allSettled(loadTasks)
 }
 
 function selectTab(tab: CenterTab) {
@@ -107,12 +114,26 @@ function selectTab(tab: CenterTab) {
   }
 }
 
-async function handleRefreshAll() {
+async function focusDecisionArea(section: 'decisions' | 'bots') {
+  activeTab.value = 'decision'
+  await nextTick()
+  orcaBucketRef.value?.focusSection(section)
+}
+
+async function handleLightRefresh() {
   const tasks: Promise<unknown>[] = [notifications.refresh()]
   if (orca.isDesktopBridgeAvailable.value) {
-    tasks.push(orca.refresh({ forceRefresh: true, includeWorktrees: true }))
+    tasks.push(orca.manualRefresh())
   }
   await Promise.allSettled(tasks)
+}
+
+async function handleOpenPanorama() {
+  close(false)
+  requestOpenRegiaPanorama()
+  if (route.path !== '/') {
+    await router.push({ path: '/', query: { regia: '1' } })
+  }
 }
 
 function openUnreadChat() {
@@ -156,7 +177,7 @@ watch(() => session.currentUser.id, () => close(false))
   >
     <i class="ri-notification-3-line" aria-hidden="true"></i>
     <template v-if="row">
-      <span class="row-name">通知与动态</span>
+      <span class="row-name">决策与通知</span>
       <small>{{ bellState.label || (bellState.priority === 'P5' ? '暂无待处理' : bellState.tooltip) }}</small>
       <i class="ri-arrow-right-s-line" aria-hidden="true"></i>
     </template>
@@ -193,7 +214,7 @@ watch(() => session.currentUser.id, () => close(false))
       <button
         class="notification-mask"
         type="button"
-        aria-label="关闭通知中心"
+        aria-label="关闭决策中心"
         @click="close()"
       ></button>
       <aside
@@ -204,16 +225,27 @@ watch(() => session.currentUser.id, () => close(false))
       >
         <header class="notification-head">
           <div class="notification-head-top">
-            <h2 id="notification-title">通知与动态</h2>
+            <div class="head-title-group">
+              <h2 id="notification-title">{{ panelTitle }}</h2>
+              <span
+                v-if="orca.justUpdated.value"
+                class="head-updated-hint"
+                data-testid="nc-just-updated"
+                role="status"
+              >
+                刚刚更新
+              </span>
+            </div>
             <div class="head-actions">
               <button
-                v-if="activeTab === 'notifications'"
+                v-if="!orca.isDesktopBridgeAvailable.value"
                 type="button"
                 class="head-icon-btn"
                 :disabled="isRefreshing"
                 aria-label="刷新通知"
-                title="刷新"
-                @click="handleRefreshAll"
+                title="轻刷新"
+                data-testid="nc-light-refresh"
+                @click="handleLightRefresh"
               >
                 <i class="ri-refresh-line" :class="{ spin: isRefreshing }" aria-hidden="true"></i>
               </button>
@@ -239,95 +271,173 @@ watch(() => session.currentUser.id, () => close(false))
             </div>
           </div>
 
-          <div class="center-tabs" role="tablist" aria-label="通知与动态切换">
-            <button
-              type="button"
-              role="tab"
-              class="center-tab"
-              :class="{ active: activeTab === 'notifications' }"
-              :aria-selected="activeTab === 'notifications'"
-              @click="selectTab('notifications')"
-            >
-              <span>动态与通知</span>
-              <span
-                v-if="bellState.priority === 'P1'"
-                class="tab-count is-amber wao-tabular"
-              >{{ bellState.label }}</span>
-              <span
-                v-else-if="bellState.priority === 'P2'"
-                class="tab-dot is-blue"
-                aria-hidden="true"
-              ></span>
-              <span
-                v-else-if="bellState.priority === 'P3'"
-                class="tab-count wao-tabular"
-              >{{ bellState.label }}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="center-tab"
-              :class="{ active: activeTab === 'updates' }"
-              :aria-selected="activeTab === 'updates'"
-              @click="selectTab('updates')"
-            >
-              <span>更新</span>
-              <span v-if="hasUnreadUpdate" class="tab-dot is-muted" aria-hidden="true"></span>
-            </button>
+          <!-- 桌面端顶栏 1 行极简摘要：左侧待决定/工作中/Worker，右侧仅放轻刷新与全景监控 ↗ -->
+          <div
+            v-if="orca.isDesktopBridgeAvailable.value"
+            class="decision-summary-bar"
+            data-testid="nc-summary-bar"
+          >
+            <div class="summary-metrics wao-tabular">
+              <button
+                type="button"
+                class="summary-metric"
+                :class="{ 'is-amber': orca.needsYouCount.value > 0 }"
+                data-testid="nc-summary-needs"
+                @click="focusDecisionArea('decisions')"
+              >
+                待决定 <strong>{{ orca.needsYouCount.value }}</strong>
+              </button>
+              <span class="summary-sep" aria-hidden="true">·</span>
+              <button
+                type="button"
+                class="summary-metric"
+                :class="{ 'is-working': orca.workingCount.value > 0 }"
+                data-testid="nc-summary-working"
+                @click="focusDecisionArea('bots')"
+              >
+                工作中 <strong>{{ orca.workingCount.value }}</strong>
+              </button>
+              <span class="summary-sep" aria-hidden="true">·</span>
+              <button
+                type="button"
+                class="summary-metric"
+                data-testid="nc-summary-workers"
+                @click="focusDecisionArea('bots')"
+              >
+                Worker <strong>{{ orca.activeWorkerCount.value }}</strong>
+              </button>
+            </div>
+            <div class="summary-actions">
+              <button
+                type="button"
+                class="summary-icon-btn"
+                :disabled="isRefreshing"
+                aria-label="轻刷新"
+                title="轻刷新"
+                data-testid="nc-light-refresh"
+                @click="handleLightRefresh"
+              >
+                <i class="ri-refresh-line" :class="{ spin: isRefreshing }" aria-hidden="true"></i>
+              </button>
+              <button
+                type="button"
+                class="summary-panorama-btn"
+                data-testid="nc-open-panorama"
+                @click="handleOpenPanorama"
+              >
+                <span>全景监控 ↗</span>
+              </button>
+            </div>
           </div>
         </header>
 
-        <NotificationFeedPanel
-          v-if="activeTab === 'notifications'"
-          :snapshot="notifications.snapshot.value"
-          :loading="notifications.loading.value"
-          :refreshing="notifications.refreshing.value"
-          :marking-read="notifications.markingRead.value"
-          :load-error="notifications.loadError.value"
-          :read-error="notifications.readError.value"
-          :unread-count="notifications.unreadCount.value"
-          :unread-label="notifications.unreadLabel.value"
-          :has-unread="notifications.hasUnread.value"
-          :is-event-unread="notifications.isEventUnread"
-          :chat-unread-count="chats.unread"
-          :initial-view-mode="feedViewMode"
-          :show-ai-stats="showAiStats"
-          :show-request-monitoring="showRequestMonitoring"
-          :show-member-usage="showMemberUsage"
-          @mark-all-read="handleMarkAllRead"
-          @open-event="notifications.openEvent"
-          @open-chat="openUnreadChat"
-          @navigate="notifications.navigate"
-          @retry="notifications.load()"
-          @refresh="notifications.refresh"
-        >
-          <template #priority>
-            <OrcaHubBucket />
-          </template>
-        </NotificationFeedPanel>
+        <div class="notification-body">
+          <OrcaHubBucket
+            v-if="activeTab === 'decision' && orca.isDesktopBridgeAvailable.value"
+            ref="orcaBucketRef"
+            @open-panorama="handleOpenPanorama"
+          />
 
-        <template v-else>
-          <ReleaseUpdatesTab @navigate-history="close(false)" />
-          <footer v-if="hasFooterLinks" class="feed-footer" aria-label="统计与记录入口">
-            <button v-if="showAiStats" type="button" class="footer-link" @click="notifications.navigate('/dashboard')">
-              <i class="ri-bar-chart-box-line" aria-hidden="true"></i>
-              <span>AI 统计</span>
-            </button>
-            <button
-              v-if="showRequestMonitoring"
-              type="button"
-              class="footer-link"
-              @click="notifications.navigate('/request-monitoring')"
-            >
-              <i class="ri-pulse-line" aria-hidden="true"></i>
-              <span>请求监控</span>
-            </button>
-            <button v-if="showMemberUsage" type="button" class="footer-link" @click="openMemberUsageFromUpdates">
-              <i class="ri-team-line" aria-hidden="true"></i>
-              <span>成员使用</span>
-            </button>
-          </footer>
-        </template>
+          <NotificationFeedPanel
+            v-else-if="activeTab === 'notifications'"
+            :snapshot="notifications.snapshot.value"
+            :loading="notifications.loading.value"
+            :refreshing="notifications.refreshing.value"
+            :marking-read="notifications.markingRead.value"
+            :load-error="notifications.loadError.value"
+            :read-error="notifications.readError.value"
+            :unread-count="notifications.unreadCount.value"
+            :unread-label="notifications.unreadLabel.value"
+            :has-unread="notifications.hasUnread.value"
+            :is-event-unread="notifications.isEventUnread"
+            :chat-unread-count="chats.unread"
+            :initial-view-mode="feedViewMode"
+            :show-ai-stats="showAiStats"
+            :show-request-monitoring="showRequestMonitoring"
+            :show-member-usage="showMemberUsage"
+            @mark-all-read="handleMarkAllRead"
+            @open-event="notifications.openEvent"
+            @open-chat="openUnreadChat"
+            @navigate="notifications.navigate"
+            @retry="notifications.load()"
+            @refresh="notifications.refresh"
+          />
+
+          <template v-else>
+            <ReleaseUpdatesTab @navigate-history="close(false)" />
+            <footer v-if="hasFooterLinks" class="feed-footer" aria-label="统计与记录入口">
+              <button v-if="showAiStats" type="button" class="footer-link" @click="notifications.navigate('/dashboard')">
+                <i class="ri-bar-chart-box-line" aria-hidden="true"></i>
+                <span>AI 统计</span>
+              </button>
+              <button
+                v-if="showRequestMonitoring"
+                type="button"
+                class="footer-link"
+                @click="notifications.navigate('/request-monitoring')"
+              >
+                <i class="ri-pulse-line" aria-hidden="true"></i>
+                <span>请求监控</span>
+              </button>
+              <button v-if="showMemberUsage" type="button" class="footer-link" @click="openMemberUsageFromUpdates">
+                <i class="ri-team-line" aria-hidden="true"></i>
+                <span>成员使用</span>
+              </button>
+            </footer>
+          </template>
+        </div>
+
+        <!-- 底部分段标签：决策与 Bot | 消息动态 | 版本更新 -->
+        <nav class="center-bottom-tabs" role="tablist" aria-label="决策中心视图切换" data-testid="nc-bottom-tabs">
+          <button
+            v-if="orca.isDesktopBridgeAvailable.value"
+            type="button"
+            role="tab"
+            class="center-tab"
+            :class="{ active: activeTab === 'decision' }"
+            :aria-selected="activeTab === 'decision'"
+            data-testid="nc-tab-decision"
+            @click="selectTab('decision')"
+          >
+            <span>决策与 Bot</span>
+            <span
+              v-if="orca.needsYouCount.value > 0"
+              class="tab-count is-amber wao-tabular"
+            >{{ orca.needsYouCount.value > 99 ? '99+' : orca.needsYouCount.value }}</span>
+            <span
+              v-else-if="orca.workingCount.value > 0"
+              class="tab-dot is-blue"
+              aria-hidden="true"
+            ></span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="center-tab"
+            :class="{ active: activeTab === 'notifications' }"
+            :aria-selected="activeTab === 'notifications'"
+            data-testid="nc-tab-notifications"
+            @click="selectTab('notifications')"
+          >
+            <span>消息动态</span>
+            <span
+              v-if="combinedUnreadCount > 0"
+              class="tab-count wao-tabular"
+            >{{ combinedUnreadCount > 99 ? '99+' : combinedUnreadCount }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="center-tab"
+            :class="{ active: activeTab === 'updates' }"
+            :aria-selected="activeTab === 'updates'"
+            data-testid="nc-tab-updates"
+            @click="selectTab('updates')"
+          >
+            <span>版本更新</span>
+            <span v-if="hasUnreadUpdate" class="tab-dot is-muted" aria-hidden="true"></span>
+          </button>
+        </nav>
       </aside>
     </div>
   </Teleport>
@@ -471,7 +581,7 @@ watch(() => session.currentUser.id, () => close(false))
   top: 8px;
   right: 8px;
   bottom: 8px;
-  width: min(420px, calc(100vw - 16px));
+  width: min(360px, calc(100vw - 16px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -495,11 +605,22 @@ watch(() => session.currentUser.id, () => close(false))
   justify-content: space-between;
   gap: var(--wao-space-1);
 }
+.head-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 .notification-head h2 {
   margin: 0;
   font-size: var(--wao-font-section);
   font-weight: var(--wao-weight-heading);
   line-height: var(--wao-line-heading);
+}
+.head-updated-hint {
+  color: var(--wao-success-strong);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
 }
 .head-actions {
   display: inline-flex;
@@ -507,8 +628,8 @@ watch(() => session.currentUser.id, () => close(false))
   gap: 2px;
 }
 .head-icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
@@ -525,27 +646,122 @@ watch(() => session.currentUser.id, () => close(false))
   opacity: 0.55;
   cursor: default;
 }
-.center-tabs {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px;
-  padding: 3px;
+.decision-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.summary-metrics {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.summary-metric {
+  border: 0;
+  padding: 2px 4px;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.summary-metric strong {
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
+}
+.summary-metric.is-amber,
+.summary-metric.is-amber strong {
+  color: var(--wao-orca-amber-fg);
+}
+.summary-metric.is-working,
+.summary-metric.is-working strong {
+  color: var(--wao-orca-working-fg);
+}
+.summary-metric:hover {
+  background: var(--wao-bg-hover);
+}
+.summary-sep {
+  color: var(--wao-text-weak);
+}
+.summary-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.summary-icon-btn {
+  width: 26px;
+  height: 26px;
+  border: 0;
   border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+}
+.summary-icon-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover-2);
+  color: var(--wao-text);
+}
+.summary-icon-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.summary-panorama-btn {
+  min-height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.summary-panorama-btn:hover {
+  background: var(--wao-primary-soft-2);
+}
+.notification-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.center-bottom-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--wao-line);
   background: var(--wao-hub-tab-track);
+  flex: none;
 }
 .center-tab {
+  flex: 1;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 0 10px;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 6px;
   border: 1px solid transparent;
   border-radius: var(--wao-radius-control-inner);
   background: transparent;
   color: var(--wao-text-3);
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 .center-tab:hover {
@@ -559,9 +775,9 @@ watch(() => session.currentUser.id, () => close(false))
   box-shadow: var(--wao-shadow-card-hover);
 }
 .tab-count {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
@@ -659,8 +875,8 @@ watch(() => session.currentUser.id, () => close(false))
   .notification-trigger {
     transition: none;
   }
-  .bell-badge.is-amber,
-  .bell-dot.is-blue,
+  .bell-badge.is-amber::after,
+  .bell-dot.is-blue::after,
   .spin {
     animation: none;
   }

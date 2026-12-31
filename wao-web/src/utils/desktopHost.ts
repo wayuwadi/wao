@@ -129,6 +129,14 @@ export interface OrcaOpenBotRequest {
   botItem?: number
 }
 
+export interface OrcaOpenWorkerRequest {
+  dispatchId?: string
+  chatId?: string
+  worktree?: string
+  botId?: string
+  environment?: string
+}
+
 export interface OrcaDecisionOption {
   label: string
   detail?: string
@@ -146,6 +154,8 @@ export interface OrcaNeedsYouItem {
   number: number
   botId: string
   botName: string
+  environment?: string
+  hostName?: string
   title: string
   status: string
   lastEventId: string
@@ -171,6 +181,10 @@ export interface OrcaBotRuntime {
   unread: boolean
   lastSummary: string
   lastActivityAt: number
+  environment?: string
+  hostName?: string
+  model?: string
+  workerCount?: number
 }
 
 export interface OrcaNeedsYouSnapshot {
@@ -183,6 +197,13 @@ export interface OrcaNeedsYouSnapshot {
   items: OrcaNeedsYouItem[]
   bots: OrcaBotRuntime[]
   error?: string
+}
+
+export interface OrcaNeedsYouSnapshotOptions {
+  forceRefresh?: boolean
+  forceRemote?: boolean
+  includeWorktrees?: boolean
+  targetEnv?: string
 }
 
 export interface OrcaMonitorPrefs {
@@ -222,17 +243,95 @@ export interface ChatCopyMediaResult {
   hasText: boolean
 }
 
+export interface RegiaSummaryDto {
+  needsYou: number
+  workingBots: number
+  activeWorkers: number
+  openPrs: number
+}
+
+export type RegiaBotState = 'working' | 'needs_you' | 'idle' | 'paused' | 'offline'
+
+export interface RegiaBotDto {
+  id: string
+  name: string
+  state: RegiaBotState
+  currentTask?: string
+  needsYouCount: number
+  workerCount: number
+  environment?: string
+  hostName?: string
+  model?: string
+  updatedAt?: number
+}
+
+export interface RegiaWorkerDto {
+  id: string
+  botId: string
+  label: string
+  state: 'running' | 'idle'
+  branch?: string
+  prNumber?: number
+  prUrl?: string
+  environment?: string
+  dispatchId?: string
+  chatId?: string
+  worktree?: string
+  startedAt?: number
+  elapsedSec?: number
+  recentSummary?: string
+}
+
+export interface RegiaOpenPrDto {
+  number: number
+  title: string
+  url: string
+  repo?: string
+  branch?: string
+  botId?: string
+  workerId?: string
+  state: string
+}
+
+export type RegiaItemStatus = 'needs_you' | 'in_progress' | 'waiting' | 'planned'
+
+export interface RegiaItemDto {
+  uid: string
+  number: number
+  botId: string
+  botName: string
+  title: string
+  status: RegiaItemStatus
+  updatedAt?: string
+  environment?: string
+  hostName?: string
+}
+
+export interface RegiaSnapshotDto {
+  fetchedAt: number
+  installed?: boolean
+  running: boolean
+  error?: string
+  summary: RegiaSummaryDto
+  bots: RegiaBotDto[]
+  workers: RegiaWorkerDto[]
+  items: RegiaItemDto[]
+  openPrs?: RegiaOpenPrDto[]
+}
+
 export interface WaoOrcaBridge {
   listBots(): Promise<OrcaStatusAndBots>
   send(request: OrcaSendRequest): Promise<OrcaSendResult>
   openBot(request: OrcaOpenBotRequest): Promise<boolean>
+  openWorker?(request: OrcaOpenWorkerRequest): Promise<boolean>
   warmAttachments?(paths: string[]): Promise<{ ok: boolean; generation?: number }>
   cancelWarmAttachments?(generation?: number): Promise<{ ok: boolean }>
-  getNeedsYouSnapshot?(options?: { forceRefresh?: boolean; includeWorktrees?: boolean }): Promise<OrcaNeedsYouSnapshot>
+  getNeedsYouSnapshot?(options?: OrcaNeedsYouSnapshotOptions): Promise<OrcaNeedsYouSnapshot>
   triggerNeedsYou?(): Promise<{ action: 'noop' | 'tip' | 'opened' | 'picker'; tipKind?: OrcaPickerTipKind; count: number; botId?: string; botItem?: number }>
   getItemDetail?(itemUid: string): Promise<Record<string, unknown>>
   getMonitorPrefs?(): Promise<OrcaMonitorPrefs>
   setMonitorPrefs?(prefs: Partial<OrcaMonitorPrefs>): Promise<OrcaMonitorPrefs>
+  getRegiaSnapshot?(options?: { force?: boolean; targetEnv?: string }): Promise<RegiaSnapshotDto>
 }
 
 export interface ChatConversionsBridgeRequest {

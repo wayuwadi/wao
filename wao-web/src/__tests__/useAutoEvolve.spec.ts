@@ -107,6 +107,12 @@ describe('useAutoEvolve', () => {
     expect(ae.isActive.value).toBe(true)
     expect(ae.compactCapsuleLabel.value).toMatch(/^自进化 · 剩 .+ · 1 PR$/)
 
+    // 0 PR 运行中胶囊语义修正：不再展示误导性的「0 PR」，改为「进行中」
+    ae.activeRun.value = { ...runningRun, deliveredPrs: [] }
+    expect(ae.deliveredPrCount.value).toBe(0)
+    expect(ae.compactCapsuleLabel.value).toMatch(/^自进化 · 剩 .+ · 进行中$/)
+    expect(ae.compactCapsuleLabel.value).not.toContain('0 PR')
+
     const stopped = await ae.stop()
     expect(stopped?.status).toBe('STOPPED')
     expect(ae.isActive.value).toBe(false)
