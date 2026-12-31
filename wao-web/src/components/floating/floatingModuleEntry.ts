@@ -51,19 +51,32 @@ export async function mountFloatingModuleWindow(
       })
     }
   }
+  let closed = false
+  let mountedApp: ReturnType<typeof createApp> | null = null
+  const cleanup = () => {
+    if (closed) return
+    closed = true
+    window.removeEventListener('wao-appearance-sync', onAppearanceSync)
+    window.removeEventListener('storage', onThemeStorage)
+    window.removeEventListener('pagehide', cleanup)
+    try {
+      mountedApp?.unmount()
+    } catch {
+      // ignore unmount errors during pagehide
+    }
+    mountedApp = null
+    try {
+      bridge.close()
+    } catch {
+      // ignore bridge close errors during pagehide
+    }
+  }
   window.addEventListener('wao-appearance-sync', onAppearanceSync)
   window.addEventListener('storage', onThemeStorage)
-  window.addEventListener(
-    'pagehide',
-    () => {
-      window.removeEventListener('wao-appearance-sync', onAppearanceSync)
-      window.removeEventListener('storage', onThemeStorage)
-      bridge.close()
-    },
-    { once: true },
-  )
+  window.addEventListener('pagehide', cleanup, { once: true })
 
   const context = await bridge.context()
+  if (closed) return
   http.defaults.adapter = bridge.adapter
   applyPersonalActionIcons(document.documentElement.style)
   applyFloatingAppearance({ theme: context.theme, waoTimeCyber: context.waoTimeCyber })
@@ -121,6 +134,7 @@ export async function mountFloatingModuleWindow(
   refreshData()
 
   await router.replace(routePath)
+  if (closed) return
   document.title =
     module === 'todo'
       ? 'WAO · 待办'
@@ -130,6 +144,7 @@ export async function mountFloatingModuleWindow(
   const root = document.getElementById('app')
   if (root) root.style.height = '100dvh'
   app.mount('#app')
+  mountedApp = app
   protect(async () => true)
   bridge.signal({ type: 'ready' })
 }
