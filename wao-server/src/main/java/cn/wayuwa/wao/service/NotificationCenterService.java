@@ -7,6 +7,8 @@ import cn.wayuwa.wao.dto.NotificationCenterDto;
 import cn.wayuwa.wao.dto.NotificationEventDto;
 import cn.wayuwa.wao.mapper.MemberPreferenceMapper;
 import cn.wayuwa.wao.mapper.NotificationCenterMapper;
+import java.net.URI;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -96,8 +98,58 @@ public class NotificationCenterService {
     }
 
     private NotificationEventDto eventDto(NotificationEventRow row) {
-        return new NotificationEventDto(row.getEventId(), row.getEventType(), row.getTitle(), row.getDetail(),
-                row.getActorName(), offset(row.getOccurredAt()), row.getTargetPath(), row.getSeverity());
+        return new NotificationEventDto(
+                row.getEventId(),
+                row.getEventType(),
+                row.getTitle(),
+                row.getDetail(),
+                row.getActorName(),
+                offset(row.getOccurredAt()),
+                row.getTargetPath(),
+                row.getSeverity(),
+                parseThreadMentionDeepLink(row.getTargetPath()));
+    }
+
+    static NotificationEventDto.ThreadMentionDeepLink parseThreadMentionDeepLink(String targetPath) {
+        if (targetPath == null || !targetPath.startsWith("/communication?")) return null;
+        try {
+            URI uri = URI.create(targetPath);
+            String rawQuery = uri.getRawQuery();
+            if (rawQuery == null || rawQuery.isBlank()) return null;
+            String roomId = null;
+            Long threadRootSeq = null;
+            Long rootSeq = null;
+            Long messageSeq = null;
+            for (String pair : rawQuery.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                String key = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
+                String val = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                switch (key) {
+                    case "room" -> {
+                        if (!val.isBlank()) roomId = val;
+                    }
+                    case "threadRootSeq" -> threadRootSeq = parsePositiveLong(val);
+                    case "rootSeq" -> rootSeq = parsePositiveLong(val);
+                    case "messageSeq" -> messageSeq = parsePositiveLong(val);
+                    default -> {}
+                }
+            }
+            Long effectiveRoot = threadRootSeq != null ? threadRootSeq : rootSeq;
+            if (roomId == null || effectiveRoot == null) return null;
+            return new NotificationEventDto.ThreadMentionDeepLink(roomId, effectiveRoot, effectiveRoot, messageSeq);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private static Long parsePositiveLong(String value) {
+        if (value == null || !value.matches("[1-9]\\d*")) return null;
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private static boolean visible(NotificationEventRow row,

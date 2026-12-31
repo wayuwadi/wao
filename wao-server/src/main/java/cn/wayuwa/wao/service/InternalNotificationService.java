@@ -30,6 +30,18 @@ public class InternalNotificationService {
         return true;
     }
 
+    /** 写入分支回复 @ 真实成员的站内深链通知，复用 internal_notification 表（0 DB 迁移）。 */
+    public boolean publishThreadMention(String id, String memberId, String title, String body, String targetPath) {
+        if (memberId == null || memberId.isBlank()) return false;
+        String safeId = (id == null || id.isBlank()) ? "mention-thread:" + UUID.randomUUID() : id;
+        if (safeId.length() > 64) safeId = safeId.substring(0, 64);
+        String safeTitle = (title == null || title.isBlank()) ? "分支回复中有人 @ 你" : title;
+        if (safeTitle.length() > 255) safeTitle = safeTitle.substring(0, 255);
+        String safeBody = body == null ? "" : body;
+        notifications.insert(safeId, memberId, safeTitle, safeBody, localTarget(targetPath));
+        return true;
+    }
+
     private static String localTarget(String value) {
         if (value == null || value.isBlank()) return null;
         try {

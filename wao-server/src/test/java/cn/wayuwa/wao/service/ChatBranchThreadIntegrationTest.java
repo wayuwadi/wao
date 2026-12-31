@@ -135,6 +135,16 @@ class ChatBranchThreadIntegrationTest {
         jdbc.execute("CREATE TABLE im_member_client (member_id VARCHAR(32) PRIMARY KEY, client_version VARCHAR(64), client_platform VARCHAR(16), updated_at TIMESTAMP)");
         jdbc.execute("CREATE TABLE im_call_peer (room_id VARCHAR(32) NOT NULL, member_id VARCHAR(32) NOT NULL, endpoint VARCHAR(64) NOT NULL, video BOOLEAN NOT NULL DEFAULT FALSE, expires_at TIMESTAMP NOT NULL)");
         jdbc.execute("""
+                CREATE TABLE internal_notification (
+                    id VARCHAR(64) NOT NULL PRIMARY KEY,
+                    member_id VARCHAR(64) NULL,
+                    title VARCHAR(255) NOT NULL,
+                    body TEXT NOT NULL,
+                    target_path VARCHAR(2048) NULL,
+                    created_at TIMESTAMP NOT NULL
+                )
+                """);
+        jdbc.execute("""
                 CREATE TABLE member_orca_agent_node (
                     member_id VARCHAR(32) NOT NULL, device_id VARCHAR(64) NOT NULL,
                     device_label VARCHAR(80) NOT NULL, platform VARCHAR(24) NOT NULL DEFAULT 'macos',
@@ -457,5 +467,54 @@ class ChatBranchThreadIntegrationTest {
         assertThat(syncedMain.replySeq()).isEqualTo(rootSeq);
         assertThat(syncedMain.body()).isEqualTo("同步结论：确认今日合入 main");
         assertThat(syncedMain.quote()).contains("分支根消息：讨论 Wave 2A 方案");
+    }
+
+    @Test
+    void branchMentionNotifiesRealMemberWithDeepLinkAndDoesNotFalselyNotifyOwnerWhenMentioningTwin() {
+        long rootSeq = conversationService.send("wage", roomId,
+                new Send("nonce-bm-root", "分支根消息：评审 Slot 4 方案", null),
+                (ConversationService.Upload) null);
+
+        // 1. 仅 @娃哥（分身） 不应误触发真实成员 娃哥 的通知
+        conversationService.send("wadi", roomId,
+                new Send("nonce-bm-twin-only", "@娃哥（分身） 帮忙总结一下", null, null, null,
+                        rootSeq, "none", null, false, false),
+                (ConversationService.Upload) null);
+        Integer wageCountAfterTwinOnly = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM internal_notification WHERE member_id = 'wage'", Integer.class);
+        assertThat(wageCountAfterTwinOnly).isZero();
+
+        // 2. 分支内 @娃弟 写入标准站内 @ 提及通知，携带 roomId + rootSeq + threadRootSeq + messageSeq 深链
+        long mentionSeq = conversationService.send("wage", roomId,
+                new Send("nonce-bm-real", "@娃弟 请确认分支回复深链效果，顺便抄送 @娃哥", null, null, null,
+                        rootSeq, "none", null, false, false),
+                (ConversationService.Upload) null);
+
+        // 不通知发送人自己（wage），仅通知被 @ 的真实成员（wadi）
+        Integer wageSelfCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM internal_notification WHERE member_id = 'wage'", Integer.class);
+        assertThat(wageSelfCount).isZero();
+
+        var rows = jdbc.queryForList(
+                "SELECT id, member_id, title, body, target_path FROM internal_notification WHERE member_id = 'wadi'");
+        assertThat(rows).hasSize(1);
+        var row = rows.get(0);
+        assertThat(String.valueOf(row.get("ID"))).startsWith("mention-thread:");
+        assertThat(String.valueOf(row.get("TITLE"))).contains("娃哥").contains("分支回复");
+        assertThat(String.valueOf(row.get("BODY"))).contains("@娃弟");
+        String targetPath = String.valueOf(row.get("TARGET_PATH"));
+        assertThat(targetPath).isEqualTo(
+                "/communication?room=" + roomId
+                        + "&message=" + rootSeq
+                        + "&threadRootSeq=" + rootSeq
+                        + "&rootSeq=" + rootSeq
+                        + "&messageSeq=" + mentionSeq);
+
+        var deepLink = NotificationCenterService.parseThreadMentionDeepLink(targetPath);
+        assertThat(deepLink).isNotNull();
+        assertThat(deepLink.roomId()).isEqualTo(roomId);
+        assertThat(deepLink.rootSeq()).isEqualTo(rootSeq);
+        assertThat(deepLink.threadRootSeq()).isEqualTo(rootSeq);
+        assertThat(deepLink.messageSeq()).isEqualTo(mentionSeq);
     }
 }

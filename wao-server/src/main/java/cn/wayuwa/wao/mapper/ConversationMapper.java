@@ -1534,6 +1534,16 @@ public interface ConversationMapper {
         """)
     List<String> roomActiveParticipants(@Param("room") String room);
 
+    record MentionMember(String memberId, String name) {}
+
+    @Select("""
+        SELECT p.member_id AS memberId, m.name AS name
+        FROM im_participant p
+        JOIN member m ON m.id = p.member_id
+        WHERE p.room_id = #{room}
+        """)
+    List<MentionMember> roomMentionMembers(@Param("room") String room);
+
     @Select("""
         SELECT p.member_id
         FROM im_participant p

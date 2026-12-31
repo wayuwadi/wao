@@ -3180,6 +3180,13 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
 }
 
 /* 聊天「分支回复」（chat-branch-v1）：企微风主聊摘要胶囊 + 右侧独立分支抽屉（100% 语义 Token · 三主题高对比） */
+.im-message:has(.im-branch-pill) {
+  padding-bottom: 6px;
+}
+.im-message:has(.im-branch-pill) + .im-message,
+.im-message:has(.im-branch-pill) + .im-message.continued {
+  margin-top: 30px;
+}
 .im button.im-branch-pill {
   display: inline-flex;
   align-items: center;
@@ -3590,6 +3597,7 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
 }
 
 .im-branch-composer {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -3597,6 +3605,37 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
   padding: 10px 12px 14px;
   border-top: 1px solid var(--wao-line);
   background: var(--wao-branch-drawer-bg);
+}
+.im-branch-mention-picker {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 6px);
+  max-height: 220px;
+  overflow-y: auto;
+  z-index: 12;
+}
+.im-branch-mention {
+  display: inline;
+  padding: 1px 5px;
+  border-radius: var(--wao-radius-control-inner);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: 500;
+}
+.im-branch-mention.is-self {
+  background: var(--wao-primary-soft-2);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+.im-branch-msg.is-own .im-branch-mention {
+  background: var(--wao-bg-card);
+  color: var(--wao-primary-text);
+}
+.im-branch-msg.is-located .im-branch-bubble {
+  background: var(--wao-primary-soft);
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
 }
 .im-branch-auto-bar {
   display: flex;

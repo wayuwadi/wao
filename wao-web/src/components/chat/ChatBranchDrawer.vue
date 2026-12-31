@@ -1,16 +1,46 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import * as im from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
+import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import ChatAvatarImage from './ChatAvatarImage.vue'
 import OrcaTwinMessageView from './OrcaTwinMessageView.vue'
 import ChatAiAnswerView from './ChatAiAnswerView.vue'
+
+export interface BranchMentionTwin {
+  id: string
+  name: string
+  online?: boolean
+  onlineState?: string | null
+  paused?: boolean
+  ownerName?: string | null
+  ownerMemberId?: string | null
+  avatarColor?: string
+}
+
+interface BranchMentionOption {
+  key: string
+  name: string
+  isTwin: boolean
+  online?: boolean
+  paused?: boolean
+  ownerName?: string | null
+}
+
+interface BranchTextPart {
+  text: string
+  isMention: boolean
+  isSelf?: boolean
+  isTwin?: boolean
+}
 
 const props = defineProps<{
   roomId: string
   rootSeq: number
   me: string
   people: im.Participant[]
+  twins?: BranchMentionTwin[]
+  focusSeq?: number | null
   initialRootMessage?: im.Message | null
   initialSummary?: im.ThreadSummary | null
   canOperateTwin?: (meta: im.MessageMeta) => boolean
@@ -58,6 +88,179 @@ const alsoSendToMain = ref(false)
 
 const streamRef = ref<HTMLElement>()
 const inputRef = ref<HTMLTextAreaElement>()
+const composerRef = ref<HTMLElement>()
+const locatedSeq = ref<number | null>(null)
+let locateTimer: ReturnType<typeof setTimeout> | undefined
+
+const mention = ref<ChatMention>()
+const mentionIndex = ref(0)
+const mentionMenuId = useId()
+
+const recipients = computed(() => props.people.filter((person) => person.memberId !== props.me))
+const selfMemberName = computed(
+  () => props.people.find((person) => person.memberId === props.me)?.name?.trim() || '',
+)
+
+const mentionCandidates = computed<BranchMentionOption[]>(() => {
+  const query = mention.value?.query
+  if (query === undefined) return []
+  const q = query.trim().toLowerCase()
+  const twinItems: BranchMentionOption[] = (props.twins ?? [])
+    .filter((bot) => bot.name.toLowerCase().includes(q))
+    .map((bot) => ({
+      key: `twin:${bot.id}`,
+      name: bot.name,
+      isTwin: true,
+      online: Boolean(bot.online),
+      paused: Boolean(bot.paused),
+      ownerName: bot.ownerName || bot.ownerMemberId || null,
+    }))
+  const memberItems: BranchMentionOption[] = recipients.value
+    .filter((person) => person.name.toLowerCase().includes(q))
+    .map((person) => ({
+      key: `member:${person.memberId}`,
+      name: person.name,
+      isTwin: false,
+    }))
+  return [...twinItems, ...memberItems]
+})
+
+const mentionOptionId = computed(
+  () => (mentionCandidates.value[mentionIndex.value] ? `${mentionMenuId}-${mentionIndex.value}` : undefined),
+)
+const hasMentionTwins = computed(() => mentionCandidates.value.some((item) => item.isTwin))
+
+const knownMentionTargets = computed(() => {
+  const map = new Map<string, { name: string; isTwin: boolean; isSelf: boolean }>()
+  for (const bot of props.twins ?? []) {
+    const clean = bot.name?.trim()
+    if (clean) map.set(clean, { name: clean, isTwin: true, isSelf: false })
+  }
+  for (const person of props.people) {
+    const clean = person.name?.trim()
+    if (clean && !map.has(clean)) {
+      map.set(clean, { name: clean, isTwin: false, isSelf: person.memberId === props.me })
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => b.name.length - a.name.length)
+})
+
+function isMentionPrefixBoundary(ch: string): boolean {
+  return !/[a-z0-9._%+@＠-]/i.test(ch)
+}
+
+function isMentionSuffixBoundary(ch: string): boolean {
+  return /[\s\p{P}\p{S}]/u.test(ch)
+}
+
+function splitBranchMentions(body: string | null | undefined): BranchTextPart[] {
+  const text = body || ''
+  const targets = knownMentionTargets.value
+  if (!text || !targets.length || (!text.includes('@') && !text.includes('＠'))) {
+    return [{ text, isMention: false }]
+  }
+  const parts: BranchTextPart[] = []
+  let cursor = 0
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]
+    if ((ch === '@' || ch === '＠') && (i === 0 || isMentionPrefixBoundary(text[i - 1]!))) {
+      let matched: { name: string; isTwin: boolean; isSelf: boolean } | undefined
+      for (const target of targets) {
+        const end = i + 1 + target.name.length
+        if (
+          text.startsWith(target.name, i + 1) &&
+          (end >= text.length || isMentionSuffixBoundary(text[end]!))
+        ) {
+          matched = target
+          break
+        }
+      }
+      if (matched) {
+        if (i > cursor) parts.push({ text: text.slice(cursor, i), isMention: false })
+        const end = i + 1 + matched.name.length
+        parts.push({
+          text: text.slice(i, end),
+          isMention: true,
+          isSelf: matched.isSelf || (Boolean(selfMemberName.value) && matched.name === selfMemberName.value),
+          isTwin: matched.isTwin,
+        })
+        cursor = end
+        i = end
+        continue
+      }
+    }
+    i++
+  }
+  if (cursor < text.length) {
+    parts.push({ text: text.slice(cursor), isMention: false })
+  }
+  return parts.length ? parts : [{ text, isMention: false }]
+}
+
+function syncMentions() {
+  const el = inputRef.value
+  if (!el || composing.value) {
+    mention.value = undefined
+    return
+  }
+  const caret = el.selectionStart ?? draftText.value.length
+  const next = chatMentionAt(draftText.value.slice(0, caret), caret)
+  if (next?.from !== mention.value?.from || next?.to !== mention.value?.to || next?.query !== mention.value?.query) {
+    mention.value = next
+    mentionIndex.value = 0
+  }
+}
+
+function selectMentionOption(item: BranchMentionOption) {
+  const range = mention.value
+  const el = inputRef.value
+  if (!range || !el) return
+  const replacement = `@${item.name} `
+  draftText.value = `${draftText.value.slice(0, range.from)}${replacement}${draftText.value.slice(range.to)}`
+  const caret = range.from + replacement.length
+  mention.value = undefined
+  mentionIndex.value = 0
+  void nextTick(() => {
+    el.focus()
+    el.setSelectionRange(caret, caret)
+    syncInputHeight()
+  })
+}
+
+function leaveMention(event: FocusEvent) {
+  const next = event.relatedTarget as Node | null
+  if (next && composerRef.value?.contains(next)) return
+  mention.value = undefined
+}
+
+function onInputChange() {
+  syncInputHeight()
+  syncMentions()
+}
+
+function onCompositionEnd() {
+  composing.value = false
+  syncMentions()
+}
+
+function scrollToFocusedSeq(seq: number | null | undefined) {
+  if (!seq || seq <= 0) return
+  void nextTick(() => {
+    const stream = streamRef.value
+    if (!stream) return
+    const target = stream.querySelector<HTMLElement>(`[data-branch-seq="${seq}"]`)
+    if (!target) return
+    locatedSeq.value = seq
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+    if (locateTimer) clearTimeout(locateTimer)
+    locateTimer = setTimeout(() => {
+      if (locatedSeq.value === seq) locatedSeq.value = null
+    }, 2600)
+  })
+}
 
 function isAiMessage(m: im.Message | null | undefined): boolean {
   return Boolean(m && m.senderId === 'bot:wao-ai')
@@ -144,9 +347,9 @@ const inputPlaceholder = computed(() => {
     return `追问 ${autoTargetName.value}，回车发送…`
   }
   if (hasAutoTarget.value) {
-    return '仅人工讨论，@ 可唤起分身…'
+    return '仅人工讨论，@ 可提及成员或分身…'
   }
-  return '在当前分支回复，回车发送…'
+  return '分支回复，@ 提及成员或分身…'
 })
 
 function syncInputHeight() {
@@ -195,7 +398,11 @@ async function loadThread(resetAutoDefault = false) {
     emit('summaryUpdated', props.rootSeq, summary.value)
     const latestSeq = branchMessages.value.reduce((max, item) => Math.max(max, item.seq), props.rootSeq)
     emit('seen', props.rootSeq, latestSeq)
-    scrollToBottom()
+    if (props.focusSeq && branchMessages.value.some((m) => m.seq === props.focusSeq)) {
+      scrollToFocusedSeq(props.focusSeq)
+    } else {
+      scrollToBottom()
+    }
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '分支消息加载失败，请重试'
   } finally {
@@ -257,6 +464,7 @@ async function sendReply() {
       ...(syncToMain ? { alsoSendToMain: true } : {}),
     })
     draftText.value = ''
+    mention.value = undefined
     alsoSendToMain.value = false
     if (syncToMain) {
       emit('syncedMain')
@@ -307,6 +515,31 @@ async function sendReply() {
 }
 
 function onInputKeydown(event: KeyboardEvent) {
+  if (mention.value) {
+    const items = mentionCandidates.value
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      mention.value = undefined
+      return
+    }
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && items.length) {
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      mentionIndex.value = (mentionIndex.value + step + items.length) % items.length
+      void nextTick(() => {
+        if (mentionOptionId.value) {
+          document.getElementById(mentionOptionId.value)?.scrollIntoView?.({ block: 'nearest' })
+        }
+      })
+      return
+    }
+    if ((event.key === 'Enter' || event.key === 'Tab') && items.length && !composing.value && !event.isComposing) {
+      event.preventDefault()
+      selectMentionOption(items[mentionIndex.value] ?? items[0]!)
+      return
+    }
+  }
   if (event.key === 'Enter' && !event.shiftKey && !composing.value && !event.isComposing) {
     event.preventDefault()
     void sendReply()
@@ -315,6 +548,11 @@ function onInputKeydown(event: KeyboardEvent) {
 
 function onWindowKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (mention.value) {
+      event.stopPropagation()
+      mention.value = undefined
+      return
+    }
     event.stopPropagation()
     emit('close')
   }
@@ -356,6 +594,15 @@ watch(draftText, () => {
   void nextTick(syncInputHeight)
 })
 
+watch(
+  () => props.focusSeq,
+  (seq) => {
+    if (seq && branchMessages.value.some((m) => m.seq === seq)) {
+      scrollToFocusedSeq(seq)
+    }
+  },
+)
+
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
   void nextTick(() => {
@@ -365,6 +612,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (locateTimer) clearTimeout(locateTimer)
   window.removeEventListener('keydown', onWindowKeydown)
 })
 </script>
@@ -477,6 +725,7 @@ onBeforeUnmount(() => {
           'is-own': msg.senderId === me,
           'is-card': isTwinMessage(msg) || isAiMessage(msg),
           'is-notice': isTwinNotice(msg),
+          'is-located': locatedSeq === msg.seq,
         }"
         :data-branch-seq="msg.seq"
       >
@@ -536,7 +785,14 @@ onBeforeUnmount(() => {
             />
           </div>
           <div v-else class="im-branch-bubble">
-            {{ msg.body }}
+            <template v-for="(part, idx) in splitBranchMentions(msg.body)" :key="idx">
+              <span
+                v-if="part.isMention"
+                class="im-branch-mention"
+                :class="{ 'is-self': part.isSelf, 'is-twin': part.isTwin }"
+              >{{ part.text }}</span>
+              <template v-else>{{ part.text }}</template>
+            </template>
           </div>
           <div class="im-branch-msg-actions" role="group" aria-label="分支消息操作">
             <button
@@ -576,7 +832,49 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <footer class="im-branch-composer">
+    <footer ref="composerRef" class="im-branch-composer" @focusout="leaveMention">
+      <div
+        v-if="mention"
+        class="im-mention-picker im-branch-mention-picker"
+        data-testid="branch-mention-picker"
+      >
+        <div :id="mentionMenuId" role="listbox" aria-label="分支回复提及成员与数字分身">
+          <button
+            v-for="(item, index) in mentionCandidates"
+            :id="`${mentionMenuId}-${index}`"
+            :key="item.key"
+            type="button"
+            role="option"
+            class="im-mention-option"
+            :class="{ 'is-twin': item.isTwin, 'is-paused': item.paused }"
+            :tabindex="-1"
+            :aria-selected="index === mentionIndex"
+            @mousedown.prevent
+            @click="selectMentionOption(item)"
+          >
+            <span class="im-mention-name">
+              <span
+                v-if="hasMentionTwins"
+                class="im-mention-dot"
+                :class="
+                  item.isTwin
+                    ? { 'is-online': !item.paused && item.online, 'is-paused': item.paused }
+                    : 'is-placeholder'
+                "
+                aria-hidden="true"
+              />
+              <span class="im-clip">{{ item.name }}</span>
+              <span v-if="item.isTwin" class="im-mention-twin-badge">分身</span>
+            </span>
+            <span v-if="item.isTwin" class="im-mention-sub">
+              {{ item.paused ? '已暂停' : item.online ? '在线' : '暂离线' }}
+              <template v-if="item.ownerName"> · {{ item.ownerName }}</template>
+            </span>
+          </button>
+        </div>
+        <p v-if="!mentionCandidates.length" class="im-caption">没有匹配的会话成员或数字分身</p>
+      </div>
+
       <div
         v-if="hasAutoTarget"
         class="im-branch-auto-bar"
@@ -607,7 +905,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div v-else class="im-branch-plain-hint">
-        <span>独立分支讨论 · 不刷屏主聊（手敲 @ 可唤醒分身）</span>
+        <span>独立分支讨论 · 不刷屏主聊（输入 @ 可提及成员或唤醒分身）</span>
       </div>
 
       <p v-if="sendError" class="im-branch-send-error" role="alert">
@@ -623,10 +921,17 @@ onBeforeUnmount(() => {
           rows="1"
           :placeholder="inputPlaceholder"
           aria-label="输入分支回复内容"
+          :aria-controls="mention ? mentionMenuId : undefined"
+          :aria-activedescendant="mention ? mentionOptionId : undefined"
+          :aria-autocomplete="mention ? 'list' : undefined"
           :disabled="sending"
-          @input="syncInputHeight"
+          @input="onInputChange"
+          @click="syncMentions"
+          @select="syncMentions"
+          @keyup.left="syncMentions"
+          @keyup.right="syncMentions"
           @compositionstart="composing = true"
-          @compositionend="composing = false"
+          @compositionend="onCompositionEnd"
           @keydown="onInputKeydown"
         />
         <button
