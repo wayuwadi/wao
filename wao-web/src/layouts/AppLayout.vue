@@ -966,12 +966,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
 }
 .spin {
-  animation: data-spin 0.9s linear infinite;
-}
-@keyframes data-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  opacity: 0.6;
 }
 /* Cached tabs stay mounted. Only the visible tab may lock outer scrolling. */
 .content:has(.tab-visible :is(.cal, .drawings-page, .vault, .bounded-workspace, .detail-quadrant)) {

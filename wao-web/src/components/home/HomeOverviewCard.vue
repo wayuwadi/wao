@@ -1211,9 +1211,7 @@ onBeforeUnmount(() => {
 .orca-details .orca-icon-btn:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
 .orca-details .orca-icon-btn:hover:not(:disabled) { border-color: var(--wao-line-control); background: var(--wao-bg-hover); color: var(--wao-primary-text); }
 .orca-details .orca-icon-btn:active:not(:disabled) { background: var(--wao-bg-hover-2); }
-.orca-icon-btn .is-spinning { animation: orcaSpin 0.9s linear infinite; }
-@keyframes orcaSpin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .orca-icon-btn .is-spinning { animation: none; opacity: 0.6; } }
+.orca-icon-btn .is-spinning { opacity: 0.6; }
 .orca-body {
   flex: 1 1 auto;
   min-height: 0;

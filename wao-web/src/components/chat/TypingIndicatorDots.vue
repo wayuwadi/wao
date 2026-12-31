@@ -35,8 +35,7 @@ withDefaults(
   height: 4px;
   border-radius: 50%;
   background: var(--wao-typing-dot);
-  opacity: 0.42;
-  animation: wao-typing-bounce 1.2s ease-in-out infinite;
+  opacity: 0.45;
 }
 
 .wao-typing-dots.is-xs .wao-typing-dot {
@@ -44,40 +43,15 @@ withDefaults(
   height: 3.5px;
 }
 
+.wao-typing-dot:nth-child(1) {
+  opacity: 0.45;
+}
+
 .wao-typing-dot:nth-child(2) {
-  animation-delay: 0.16s;
+  opacity: 0.72;
 }
 
 .wao-typing-dot:nth-child(3) {
-  animation-delay: 0.32s;
-}
-
-@keyframes wao-typing-bounce {
-  0%,
-  80%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.42;
-  }
-  40% {
-    transform: translateY(-2.5px);
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wao-typing-dot {
-    animation: none;
-    transform: none;
-  }
-  .wao-typing-dot:nth-child(1) {
-    opacity: 0.55;
-  }
-  .wao-typing-dot:nth-child(2) {
-    opacity: 0.78;
-  }
-  .wao-typing-dot:nth-child(3) {
-    opacity: 1;
-  }
+  opacity: 1;
 }
 </style>
