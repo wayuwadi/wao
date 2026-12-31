@@ -52,6 +52,7 @@ public class ProjectMemoryService {
     public static final int MAX_RECALL_COUNT = 5;
     public static final int MAX_RECALL_CHARS = 10_000;
     public static final int MAX_CANDIDATES = 5;
+    static final int CHUNK_SIZE = 500;
     public static final Set<String> CATEGORIES = Set.of(
             "decision", "convention", "pitfall", "verification", "operation", "context");
     private static final Pattern WORD = Pattern.compile("[\\p{IsHan}]{2,}|[A-Za-z0-9_./-]{2,}");
@@ -99,6 +100,12 @@ public class ProjectMemoryService {
         String normalizedCategory = normalizeOptionalCategory(category);
         String needle = trim(query).toLowerCase(Locale.ROOT);
         return memories.selectList(new LambdaQueryWrapper<ProjectMemoryEntity>()
+                        .select(ProjectMemoryEntity::getId, ProjectMemoryEntity::getProjectId,
+                                ProjectMemoryEntity::getCategory, ProjectMemoryEntity::getTitle,
+                                ProjectMemoryEntity::getContent, ProjectMemoryEntity::getSourceTaskId,
+                                ProjectMemoryEntity::getSourceRunId, ProjectMemoryEntity::getEvidenceLinksJson,
+                                ProjectMemoryEntity::getCreatedBy, ProjectMemoryEntity::getCreatedAt,
+                                ProjectMemoryEntity::getUpdatedAt)
                         .eq(ProjectMemoryEntity::getProjectId, projectId)
                         .eq(StringUtils.hasText(normalizedCategory), ProjectMemoryEntity::getCategory,
                                 normalizedCategory)
@@ -168,12 +175,16 @@ public class ProjectMemoryService {
     public List<ProjectMemoryContextDto> recall(AiTaskRunEntity run, TaskEntity task) {
         List<AiRunMemoryReadEntity> existingReads = reads.selectList(
                 new LambdaQueryWrapper<AiRunMemoryReadEntity>()
+                        .select(AiRunMemoryReadEntity::getMemoryId)
                         .eq(AiRunMemoryReadEntity::getRunId, run.getId())
                         .orderByAsc(AiRunMemoryReadEntity::getRankOrder));
         if (existingReads != null && !existingReads.isEmpty()) {
-            Map<String, ProjectMemoryEntity> existingMemories = memories.selectBatchIds(existingReads.stream()
-                            .map(AiRunMemoryReadEntity::getMemoryId).toList()).stream()
-                    .collect(Collectors.toMap(ProjectMemoryEntity::getId, item -> item));
+            List<String> memoryIds = existingReads.stream()
+                    .map(AiRunMemoryReadEntity::getMemoryId)
+                    .filter(StringUtils::hasText)
+                    .distinct()
+                    .toList();
+            Map<String, ProjectMemoryEntity> existingMemories = loadMemoriesForContext(memoryIds);
             return boundedContext(existingReads.stream().map(item -> existingMemories.get(item.getMemoryId()))
                     .filter(java.util.Objects::nonNull).toList());
         }
@@ -181,6 +192,10 @@ public class ProjectMemoryService {
         Set<String> terms = terms(corpus);
         if (terms.isEmpty()) return List.of();
         List<ScoredMemory> ranked = memories.selectList(new LambdaQueryWrapper<ProjectMemoryEntity>()
+                        .select(ProjectMemoryEntity::getId, ProjectMemoryEntity::getCategory,
+                                ProjectMemoryEntity::getTitle, ProjectMemoryEntity::getContent,
+                                ProjectMemoryEntity::getSourceTaskId, ProjectMemoryEntity::getSourceRunId,
+                                ProjectMemoryEntity::getEvidenceLinksJson, ProjectMemoryEntity::getUpdatedAt)
                         .eq(ProjectMemoryEntity::getProjectId, run.getProjectId())
                         .orderByDesc(ProjectMemoryEntity::getUpdatedAt))
                 .stream().map(memory -> new ScoredMemory(memory, score(memory, terms)))
@@ -300,30 +315,104 @@ public class ProjectMemoryService {
 
     private Map<String, List<ProjectMemoryReferenceDto>> references(List<String> runIds, boolean reading) {
         if (runIds == null || runIds.isEmpty()) return Map.of();
-        List<RunReference> refs;
-        if (reading) {
-            refs = reads.selectList(new LambdaQueryWrapper<AiRunMemoryReadEntity>()
-                            .in(AiRunMemoryReadEntity::getRunId, runIds)
-                            .orderByAsc(AiRunMemoryReadEntity::getRankOrder))
-                    .stream().map(item -> new RunReference(item.getRunId(), item.getMemoryId(), item.getRankOrder()))
-                    .toList();
-        } else {
-            refs = writes.selectList(new LambdaQueryWrapper<AiRunMemoryWriteEntity>()
-                            .in(AiRunMemoryWriteEntity::getRunId, runIds)
-                            .orderByAsc(AiRunMemoryWriteEntity::getRankOrder))
-                    .stream().map(item -> new RunReference(item.getRunId(), item.getMemoryId(), item.getRankOrder()))
-                    .toList();
-        }
+        List<String> normalizedRunIds = runIds.stream()
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        if (normalizedRunIds.isEmpty()) return Map.of();
+        List<RunReference> refs = loadRunReferences(normalizedRunIds, reading);
         if (refs.isEmpty()) return Map.of();
-        Map<String, ProjectMemoryEntity> byId = memories.selectBatchIds(refs.stream()
-                        .map(RunReference::memoryId).distinct().toList()).stream()
-                .collect(Collectors.toMap(ProjectMemoryEntity::getId, item -> item));
+        List<String> memoryIds = refs.stream()
+                .map(RunReference::memoryId)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        if (memoryIds.isEmpty()) return Map.of();
+        Map<String, ProjectMemoryEntity> byId = loadMemoriesForReferences(memoryIds);
         Map<String, List<ProjectMemoryReferenceDto>> result = new LinkedHashMap<>();
         for (RunReference ref : refs) {
             ProjectMemoryEntity memory = byId.get(ref.memoryId());
             if (memory != null) result.computeIfAbsent(ref.runId(), ignored -> new ArrayList<>()).add(toReference(memory));
         }
         return result;
+    }
+
+    private List<RunReference> loadRunReferences(List<String> runIds, boolean reading) {
+        if (runIds == null || runIds.isEmpty()) return List.of();
+        List<RunReference> refs = new ArrayList<>();
+        for (int from = 0; from < runIds.size(); from += CHUNK_SIZE) {
+            List<String> chunk = runIds.subList(from, Math.min(from + CHUNK_SIZE, runIds.size()));
+            if (reading) {
+                List<AiRunMemoryReadEntity> batch = reads.selectList(new LambdaQueryWrapper<AiRunMemoryReadEntity>()
+                        .select(AiRunMemoryReadEntity::getRunId, AiRunMemoryReadEntity::getMemoryId,
+                                AiRunMemoryReadEntity::getRankOrder)
+                        .in(AiRunMemoryReadEntity::getRunId, chunk)
+                        .orderByAsc(AiRunMemoryReadEntity::getRankOrder));
+                if (batch != null) {
+                    for (AiRunMemoryReadEntity item : batch) {
+                        refs.add(new RunReference(item.getRunId(), item.getMemoryId(),
+                                item.getRankOrder() == null ? 0 : item.getRankOrder()));
+                    }
+                }
+            } else {
+                List<AiRunMemoryWriteEntity> batch = writes.selectList(new LambdaQueryWrapper<AiRunMemoryWriteEntity>()
+                        .select(AiRunMemoryWriteEntity::getRunId, AiRunMemoryWriteEntity::getMemoryId,
+                                AiRunMemoryWriteEntity::getRankOrder)
+                        .in(AiRunMemoryWriteEntity::getRunId, chunk)
+                        .orderByAsc(AiRunMemoryWriteEntity::getRankOrder));
+                if (batch != null) {
+                    for (AiRunMemoryWriteEntity item : batch) {
+                        refs.add(new RunReference(item.getRunId(), item.getMemoryId(),
+                                item.getRankOrder() == null ? 0 : item.getRankOrder()));
+                    }
+                }
+            }
+        }
+        return refs;
+    }
+
+    private Map<String, ProjectMemoryEntity> loadMemoriesForContext(List<String> memoryIds) {
+        if (memoryIds == null || memoryIds.isEmpty()) return Map.of();
+        Map<String, ProjectMemoryEntity> byId = new LinkedHashMap<>();
+        for (int from = 0; from < memoryIds.size(); from += CHUNK_SIZE) {
+            List<String> chunk = memoryIds.subList(from, Math.min(from + CHUNK_SIZE, memoryIds.size()));
+            List<ProjectMemoryEntity> batch = memories.selectList(new LambdaQueryWrapper<ProjectMemoryEntity>()
+                    .select(ProjectMemoryEntity::getId, ProjectMemoryEntity::getCategory,
+                            ProjectMemoryEntity::getTitle, ProjectMemoryEntity::getContent,
+                            ProjectMemoryEntity::getSourceTaskId, ProjectMemoryEntity::getSourceRunId,
+                            ProjectMemoryEntity::getEvidenceLinksJson)
+                    .in(ProjectMemoryEntity::getId, chunk));
+            if (batch != null) {
+                for (ProjectMemoryEntity item : batch) {
+                    if (item != null && item.getId() != null) {
+                        byId.putIfAbsent(item.getId(), item);
+                    }
+                }
+            }
+        }
+        return byId;
+    }
+
+    private Map<String, ProjectMemoryEntity> loadMemoriesForReferences(List<String> memoryIds) {
+        if (memoryIds == null || memoryIds.isEmpty()) return Map.of();
+        Map<String, ProjectMemoryEntity> byId = new LinkedHashMap<>();
+        for (int from = 0; from < memoryIds.size(); from += CHUNK_SIZE) {
+            List<String> chunk = memoryIds.subList(from, Math.min(from + CHUNK_SIZE, memoryIds.size()));
+            List<ProjectMemoryEntity> batch = memories.selectList(new LambdaQueryWrapper<ProjectMemoryEntity>()
+                    .select(ProjectMemoryEntity::getId, ProjectMemoryEntity::getProjectId,
+                            ProjectMemoryEntity::getCategory, ProjectMemoryEntity::getTitle,
+                            ProjectMemoryEntity::getContent, ProjectMemoryEntity::getSourceTaskId,
+                            ProjectMemoryEntity::getSourceRunId, ProjectMemoryEntity::getEvidenceLinksJson)
+                    .in(ProjectMemoryEntity::getId, chunk));
+            if (batch != null) {
+                for (ProjectMemoryEntity item : batch) {
+                    if (item != null && item.getId() != null) {
+                        byId.putIfAbsent(item.getId(), item);
+                    }
+                }
+            }
+        }
+        return byId;
     }
 
     private ProjectMemoryEntity build(String projectId, String category, String title, String content,

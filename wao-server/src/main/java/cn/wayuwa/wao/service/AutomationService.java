@@ -39,6 +39,7 @@ import org.springframework.stereotype.Service;
 public class AutomationService {
 
     private static final Logger log = LoggerFactory.getLogger(AutomationService.class);
+    static final int CHUNK_SIZE = 500;
     private static final TypeReference<List<String>> STEPS_TYPE = new TypeReference<>() { };
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter STORED_TIME_LABEL = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
@@ -65,13 +66,58 @@ public class AutomationService {
     /** 列出全部自动化任务（含近期运行记录，最近一次在前）。 */
     public List<AutomationJobDto> listJobs() {
         List<AutomationJobEntity> jobs = jobMapper.selectList(
-                new LambdaQueryWrapper<AutomationJobEntity>().orderByAsc(AutomationJobEntity::getOrd));
-        List<AutomationRunEntity> runs = runMapper.selectList(
-                new LambdaQueryWrapper<AutomationRunEntity>().orderByAsc(AutomationRunEntity::getOrd));
+                new LambdaQueryWrapper<AutomationJobEntity>()
+                        .select(AutomationJobEntity::getId, AutomationJobEntity::getName,
+                                AutomationJobEntity::getIcon, AutomationJobEntity::getScheduleLabel,
+                                AutomationJobEntity::getStatus, AutomationJobEntity::getLastRunLabel,
+                                AutomationJobEntity::getDescription, AutomationJobEntity::getSource,
+                                AutomationJobEntity::getTarget, AutomationJobEntity::getStepsJson,
+                                AutomationJobEntity::getCronExpr, AutomationJobEntity::getNextFireAt,
+                                AutomationJobEntity::getHandler)
+                        .orderByAsc(AutomationJobEntity::getOrd));
+        if (jobs == null || jobs.isEmpty()) {
+            return List.of();
+        }
+        List<AutomationJobEntity> visibleJobs = jobs.stream()
+                .filter(j -> !archive(j.getId()))
+                .toList();
+        if (visibleJobs.isEmpty()) {
+            return List.of();
+        }
+        List<String> visibleJobIds = visibleJobs.stream()
+                .map(AutomationJobEntity::getId)
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        List<AutomationRunEntity> runs = loadRunsByJobIds(visibleJobIds);
         Map<String, List<AutomationRunEntity>> runsByJob = runs.stream()
                 .collect(Collectors.groupingBy(AutomationRunEntity::getJobId));
         Map<String, String> memberNames = memberNames(runs);
-        return jobs.stream().filter(j -> !archive(j.getId())).map(j -> toDto(j, runsByJob.getOrDefault(j.getId(), List.of()), memberNames)).toList();
+        return visibleJobs.stream()
+                .map(j -> toDto(j, runsByJob.getOrDefault(j.getId(), List.of()), memberNames))
+                .toList();
+    }
+
+    private List<AutomationRunEntity> loadRunsByJobIds(List<String> jobIds) {
+        if (jobIds == null || jobIds.isEmpty()) {
+            return List.of();
+        }
+        List<AutomationRunEntity> runs = new ArrayList<>();
+        for (int from = 0; from < jobIds.size(); from += CHUNK_SIZE) {
+            List<String> chunk = jobIds.subList(from, Math.min(from + CHUNK_SIZE, jobIds.size()));
+            List<AutomationRunEntity> batch = runMapper.selectList(
+                    new LambdaQueryWrapper<AutomationRunEntity>()
+                            .select(AutomationRunEntity::getId, AutomationRunEntity::getJobId,
+                                    AutomationRunEntity::getRunTimeLabel, AutomationRunEntity::getRunAt,
+                                    AutomationRunEntity::getResult, AutomationRunEntity::getAiRunId,
+                                    AutomationRunEntity::getExecutorId, AutomationRunEntity::getDurationMs)
+                            .in(AutomationRunEntity::getJobId, chunk)
+                            .orderByAsc(AutomationRunEntity::getOrd));
+            if (batch != null && !batch.isEmpty()) {
+                runs.addAll(batch);
+            }
+        }
+        return runs;
     }
 
     private static boolean archive(String value) {
@@ -97,6 +143,10 @@ public class AutomationService {
         AutomationJobEntity e = requireJob(id);
         requireOrdinaryJob(e);
         List<AutomationRunEntity> runs = runMapper.selectList(new LambdaQueryWrapper<AutomationRunEntity>()
+                .select(AutomationRunEntity::getId, AutomationRunEntity::getRunTimeLabel,
+                        AutomationRunEntity::getRunAt, AutomationRunEntity::getResult,
+                        AutomationRunEntity::getAiRunId, AutomationRunEntity::getExecutorId,
+                        AutomationRunEntity::getDurationMs)
                 .eq(AutomationRunEntity::getJobId, id).orderByAsc(AutomationRunEntity::getOrd));
         return toDto(e, runs, memberNames(runs));
     }
@@ -280,6 +330,9 @@ public class AutomationService {
     /** 查询已到期且需要自动执行的任务（cronExpr 非空、未暂停、到期）。供调度器轮询使用。 */
     public List<AutomationJobEntity> dueJobs(LocalDateTime now) {
         return jobMapper.selectList(new LambdaQueryWrapper<AutomationJobEntity>()
+                .select(AutomationJobEntity::getId, AutomationJobEntity::getName,
+                        AutomationJobEntity::getDescription, AutomationJobEntity::getCronExpr,
+                        AutomationJobEntity::getNextFireAt, AutomationJobEntity::getHandler)
                 .isNotNull(AutomationJobEntity::getCronExpr)
                 .ne(AutomationJobEntity::getStatus, "已暂停")
                 .le(AutomationJobEntity::getNextFireAt, now));
@@ -300,10 +353,11 @@ public class AutomationService {
         runMapper.insert(run);
         // 让新记录排在最前（最近一次在前），其余顺延。
         runMapper.selectList(new LambdaQueryWrapper<AutomationRunEntity>()
+                        .select(AutomationRunEntity::getId, AutomationRunEntity::getOrd)
                         .eq(AutomationRunEntity::getJobId, e.getId()).ne(AutomationRunEntity::getId, run.getId())
                         .orderByAsc(AutomationRunEntity::getOrd))
                 .forEach(r -> {
-                    r.setOrd(r.getOrd() + 1);
+                    r.setOrd((r.getOrd() == null ? 0 : r.getOrd()) + 1);
                     runMapper.updateById(r);
                 });
         e.setLastRunLabel(run.getRunTimeLabel() + " · " + result);
