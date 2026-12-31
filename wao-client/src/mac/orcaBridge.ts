@@ -57,6 +57,93 @@ export interface GetRegiaSnapshotOptions {
   force?: boolean;
 }
 
+export interface OrcaBotDto {
+  id: string;
+  name: string;
+  agent: string;
+  paused: boolean;
+  specialty: string;
+  hasHomeChat: boolean;
+  chatCount: number;
+  environment?: string;
+  hostName?: string;
+  isLocal?: boolean;
+  serverId?: string;
+  reachable?: boolean;
+  cachedAt?: string;
+  stale?: boolean;
+}
+
+export interface OrcaBotGroupDto {
+  environment: string;
+  hostName: string;
+  isLocal: boolean;
+  serverId?: string;
+  reachable: boolean;
+  cachedAt?: string;
+  stale?: boolean;
+  bots: OrcaBotDto[];
+}
+
+export interface OrcaStatusAndBotsDto {
+  installed: boolean;
+  running: boolean;
+  executable?: string;
+  cachedAt?: string;
+  stale?: boolean;
+  bots: OrcaBotDto[];
+  groups?: OrcaBotGroupDto[];
+  error?: string;
+}
+
+export type OrcaHandoffReason = "offline" | "network_retry" | "attachment_pending";
+
+export interface OrcaSendResultDto {
+  ok: boolean;
+  status?: "sent" | "queued";
+  queueId?: string;
+  queuedAt?: string;
+  targetEnvironment?: string;
+  reason?: OrcaHandoffReason;
+  channel?: "agent_send" | "orchestration_send";
+  mode?: "home" | "new_chat";
+  botId?: string;
+  botName?: string;
+  chatId?: string | null;
+  requestId?: string | null;
+  messageId?: string | null;
+  delivery?: string | null;
+  handoffId?: string;
+  stagedFiles?: Array<{ marker: string; fileName: string; localPath: string }>;
+  retryable?: boolean;
+  retryRequestId?: string | null;
+  error?: string;
+}
+
+export interface QueuedHandoff {
+  queueId: string;
+  roomId: string;
+  messageIds: string[];
+  targetBot: string;
+  targetEnvironment?: string;
+  hostName?: string;
+  queuedAt: string;
+  attempts: number;
+  nextRetryAt?: string;
+  status: "queued" | "sending" | "failed";
+}
+
+export interface RetryQueuedHandoffResult {
+  ok: boolean;
+  status: "sent" | "queued";
+  queueId: string;
+}
+
+export interface CancelQueuedHandoffResult {
+  ok: boolean;
+  queueId: string;
+}
+
 const DEFAULT_ERROR_MESSAGE = "Orca 本机桥接调用失败";
 const DEFAULT_REGIA_FALLBACK_ERROR = "暂时无法读取 Orca 实时状态";
 
@@ -152,5 +239,58 @@ export async function getRegiaSnapshot(
   } catch (err) {
     const normalized = normalizeOrcaBridgeError(err, DEFAULT_REGIA_FALLBACK_ERROR);
     return createRegiaFallbackSnapshot(normalized.message);
+  }
+}
+
+export async function listQueuedHandoffs(
+  options: OrcaBridgeCallOptions = {},
+): Promise<QueuedHandoff[]> {
+  const { isBridgeChat = false, invokeImpl = invoke } = options;
+  if (isBridgeChat) {
+    return orcaBridgeCall<QueuedHandoff[]>("orca_handoff_queue_list", {}, options);
+  }
+  try {
+    const result = await invokeImpl<QueuedHandoff[]>("orca_list_queued_handoffs", {});
+    return Array.isArray(result) ? result : [];
+  } catch (err) {
+    throw normalizeOrcaBridgeError(err);
+  }
+}
+
+export async function retryQueuedHandoff(
+  queueId: string,
+  options: OrcaBridgeCallOptions = {},
+): Promise<RetryQueuedHandoffResult> {
+  const { isBridgeChat = false, invokeImpl = invoke } = options;
+  if (isBridgeChat) {
+    return orcaBridgeCall<RetryQueuedHandoffResult>(
+      "orca_handoff_queue_retry",
+      { queueId },
+      options,
+    );
+  }
+  try {
+    return await invokeImpl<RetryQueuedHandoffResult>("orca_retry_queued_handoff", { queueId });
+  } catch (err) {
+    throw normalizeOrcaBridgeError(err);
+  }
+}
+
+export async function cancelQueuedHandoff(
+  queueId: string,
+  options: OrcaBridgeCallOptions = {},
+): Promise<CancelQueuedHandoffResult> {
+  const { isBridgeChat = false, invokeImpl = invoke } = options;
+  if (isBridgeChat) {
+    return orcaBridgeCall<CancelQueuedHandoffResult>(
+      "orca_handoff_queue_cancel",
+      { queueId },
+      options,
+    );
+  }
+  try {
+    return await invokeImpl<CancelQueuedHandoffResult>("orca_cancel_queued_handoff", { queueId });
+  } catch (err) {
+    throw normalizeOrcaBridgeError(err);
   }
 }

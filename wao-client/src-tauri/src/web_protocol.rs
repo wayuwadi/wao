@@ -711,10 +711,18 @@ static INFLIGHT_MEDIA_WRITES: std::sync::LazyLock<Arc<MediaWriteTracker>> =
 static MEDIA_CACHE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static WARM_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChatFileFetchErrorKind {
+    Permanent,
+    Offline,
+    Network,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct ChatFileFetchError {
     pub(super) message: String,
     pub(super) retryable: bool,
+    pub(super) kind: ChatFileFetchErrorKind,
 }
 
 impl ChatFileFetchError {
@@ -722,6 +730,15 @@ impl ChatFileFetchError {
         Self {
             message: message.into(),
             retryable: false,
+            kind: ChatFileFetchErrorKind::Permanent,
+        }
+    }
+
+    pub(super) fn offline(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: false,
+            kind: ChatFileFetchErrorKind::Offline,
         }
     }
 
@@ -729,6 +746,7 @@ impl ChatFileFetchError {
         Self {
             message: message.into(),
             retryable: true,
+            kind: ChatFileFetchErrorKind::Network,
         }
     }
 }
@@ -918,7 +936,7 @@ impl ChatFileBatchSession {
         let client = self
             .client
             .as_ref()
-            .ok_or_else(|| ChatFileFetchError::permanent("离线工作中，此功能需要联网登录"))?;
+            .ok_or_else(|| ChatFileFetchError::offline("当前处于离线状态，附件待联网后自动同步"))?;
         let dest = tauri::Url::parse(&format!("https://wao.wayuwa.cn{path}"))
             .map_err(|_| ChatFileFetchError::permanent("附件地址无效"))?;
         let mut recorded_write: Option<BatchPendingCacheWrite> = None;
@@ -3297,5 +3315,41 @@ mod chat_file_tests {
             )
             .unwrap();
         assert_eq!(ref_count, 1);
+    }
+
+    #[test]
+    fn chat_file_batch_prefers_local_media_cache_when_offline_and_marks_miss_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let cached_path = "/api/conversations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/files/10";
+        let miss_path = "/api/conversations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/files/11";
+        let payload = b"local-cached-image-bytes".to_vec();
+        let sha = super::hash(&payload);
+        let blob_path = dir.path().join(&sha);
+        std::fs::write(&blob_path, &payload).unwrap();
+
+        let mut cached_entries = std::collections::HashMap::new();
+        cached_entries.insert(cached_path.to_owned(), (blob_path, sha));
+
+        let session = super::ChatFileBatchSession {
+            state: super::State::default(),
+            root: dir.path().to_path_buf(),
+            profile: "offline-test".to_owned(),
+            cookies: std::sync::Arc::default(),
+            client: None,
+            client_version: "test".to_owned(),
+            media_epoch: super::MEDIA_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire),
+            cached_entries,
+            pending_writes: std::sync::Mutex::new(Vec::new()),
+            stale_keys: std::sync::Mutex::new(Vec::new()),
+        };
+
+        let bytes = session.fetch_bytes(cached_path).expect("cached media must succeed offline");
+        assert_eq!(bytes, payload);
+
+        let err = session
+            .fetch_bytes(miss_path)
+            .expect_err("uncached media offline must return Offline error kind");
+        assert_eq!(err.kind, super::ChatFileFetchErrorKind::Offline);
+        assert!(!err.retryable);
     }
 }

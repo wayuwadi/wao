@@ -1,8 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  cancelQueuedHandoff,
   getRegiaSnapshot,
+  listQueuedHandoffs,
   normalizeOrcaBridgeError,
   orcaBridgeCall,
+  retryQueuedHandoff,
+  type OrcaSendResultDto,
+  type OrcaStatusAndBotsDto,
+  type QueuedHandoff,
   type RegiaSnapshotDto,
 } from "./orcaBridge";
 
@@ -231,5 +237,174 @@ describe("getRegiaSnapshot", () => {
     expect(fallbackFromInvalid.installed).toBe(false);
     expect(fallbackFromInvalid.running).toBe(false);
     expect(fallbackFromInvalid.error).toBe("Orca 实时快照响应无效");
+  });
+});
+
+describe("multihost discovery and offline handoff queue bridge", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("透传多机分组机器人列表与乐观排队态字段", async () => {
+    const grouped: OrcaStatusAndBotsDto = {
+      installed: true,
+      running: true,
+      cachedAt: "2026-12-31T08:00:00Z",
+      stale: false,
+      bots: [
+        {
+          id: "mac-1",
+          name: "Mac 研发",
+          agent: "antigravity",
+          paused: false,
+          specialty: "macOS",
+          hasHomeChat: true,
+          chatCount: 2,
+          environment: "local",
+          hostName: "MyMac",
+          isLocal: true,
+          reachable: true,
+          cachedAt: "2026-12-31T08:00:00Z",
+          stale: false,
+        },
+        {
+          id: "win-1",
+          name: "WAO-24h",
+          agent: "antigravity",
+          paused: false,
+          specialty: "24h",
+          hasHomeChat: true,
+          chatCount: 1,
+          environment: "env-home-win",
+          hostName: "Home-Win32G",
+          isLocal: false,
+          serverId: "env-home-win",
+          reachable: true,
+          cachedAt: "2026-12-31T08:00:00Z",
+          stale: false,
+        },
+      ],
+      groups: [
+        {
+          environment: "local",
+          hostName: "MyMac",
+          isLocal: true,
+          reachable: true,
+          cachedAt: "2026-12-31T08:00:00Z",
+          stale: false,
+          bots: [],
+        },
+        {
+          environment: "env-home-win",
+          hostName: "Home-Win32G",
+          isLocal: false,
+          serverId: "env-home-win",
+          reachable: true,
+          cachedAt: "2026-12-31T08:00:00Z",
+          stale: false,
+          bots: [],
+        },
+      ],
+    };
+    const queuedReply: OrcaSendResultDto = {
+      ok: true,
+      status: "queued",
+      queueId: "hq_demo1",
+      queuedAt: "2026-12-31T08:01:00Z",
+      targetEnvironment: "env-home-win",
+      reason: "offline",
+    };
+    invokeMock.mockResolvedValueOnce(grouped).mockResolvedValueOnce(queuedReply);
+
+    const botsRes = await orcaBridgeCall<OrcaStatusAndBotsDto>("orca_bots", { refresh: false });
+    expect(botsRes.groups).toHaveLength(2);
+    expect(botsRes.bots[1]?.hostName).toBe("Home-Win32G");
+    expect(botsRes.cachedAt).toBe("2026-12-31T08:00:00Z");
+
+    const sendRes = await orcaBridgeCall<OrcaSendResultDto>("orca_send", { botId: "win-1" });
+    expect(sendRes.status).toBe("queued");
+    expect(sendRes.queueId).toBe("hq_demo1");
+    expect(sendRes.reason).toBe("offline");
+  });
+
+  it("在 Tauri invoke 模式下支持 list/retry/cancel 离线队列并标准化错误", async () => {
+    const sampleQueue: QueuedHandoff[] = [
+      {
+        queueId: "hq_1",
+        roomId: "room-1",
+        messageIds: ["101", "102"],
+        targetBot: "WAO-24h",
+        targetEnvironment: "env-home-win",
+        hostName: "Home-Win32G",
+        queuedAt: "2026-12-31T08:00:00Z",
+        attempts: 1,
+        nextRetryAt: "2026-12-31T08:00:15Z",
+        status: "queued",
+      },
+    ];
+    invokeMock
+      .mockResolvedValueOnce(sampleQueue)
+      .mockResolvedValueOnce({ ok: true, status: "sent", queueId: "hq_1" })
+      .mockResolvedValueOnce({ ok: true, queueId: "hq_1" })
+      .mockRejectedValueOnce("队列繁忙");
+
+    expect(await listQueuedHandoffs()).toEqual(sampleQueue);
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "orca_list_queued_handoffs", {});
+
+    expect(await retryQueuedHandoff("hq_1")).toEqual({ ok: true, status: "sent", queueId: "hq_1" });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "orca_retry_queued_handoff", {
+      queueId: "hq_1",
+    });
+
+    expect(await cancelQueuedHandoff("hq_1")).toEqual({ ok: true, queueId: "hq_1" });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "orca_cancel_queued_handoff", {
+      queueId: "hq_1",
+    });
+
+    await expect(listQueuedHandoffs()).rejects.toThrow("队列繁忙");
+  });
+
+  it("在独立消息窗口模式下通过 /_wao_bridge/ 调用离线队列接口", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: 0, data: [] }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ code: 0, data: { ok: true, status: "queued", queueId: "hq_2" } }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: 0, data: { ok: true, queueId: "hq_2" } }), {
+          status: 200,
+        }),
+      );
+
+    expect(await listQueuedHandoffs({ isBridgeChat: true, fetchImpl: fetchMock })).toEqual([]);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/_wao_bridge/orca_handoff_queue_list", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+
+    expect(
+      await retryQueuedHandoff("hq_2", { isBridgeChat: true, fetchImpl: fetchMock }),
+    ).toEqual({ ok: true, status: "queued", queueId: "hq_2" });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/_wao_bridge/orca_handoff_queue_retry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ queueId: "hq_2" }),
+    });
+
+    expect(
+      await cancelQueuedHandoff("hq_2", { isBridgeChat: true, fetchImpl: fetchMock }),
+    ).toEqual({ ok: true, queueId: "hq_2" });
+    expect(fetchMock).toHaveBeenNthCalledWith(3, "/_wao_bridge/orca_handoff_queue_cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ queueId: "hq_2" }),
+    });
   });
 });

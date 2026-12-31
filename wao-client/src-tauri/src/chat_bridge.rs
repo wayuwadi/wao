@@ -444,10 +444,39 @@ fn handle_bridge_action(
         };
     }
     if path == "/_wao_bridge/orca_bots" {
-        return match super::orca_bridge::list_bots(app) {
+        let args = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+        return match super::orca_bridge::list_bots(app, &args) {
             Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
             Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
         };
+    }
+    if path == "/_wao_bridge/orca_handoff_queue_list" {
+        return match super::orca_handoff_queue::list_queued_handoffs_value(app) {
+            Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
+    if path == "/_wao_bridge/orca_handoff_queue_retry" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "参数无效" }));
+        };
+        return match super::orca_handoff_queue::retry_queued_handoff_value(app, &args) {
+            Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
+    if path == "/_wao_bridge/orca_handoff_queue_cancel" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "参数无效" }));
+        };
+        return match super::orca_handoff_queue::cancel_queued_handoff_value(app, &args) {
+            Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
+    if path == "/_wao_bridge/orca_handoff_queue_kick" {
+        super::orca_handoff_queue::notify_online(app);
+        return json_reply(200, json!({ "code": 0, "data": true }));
     }
     if path == "/_wao_bridge/orca_send" {
         let Ok(args) = serde_json::from_slice::<Value>(body) else {
