@@ -380,24 +380,13 @@ const bannerStyle = computed(() => {
 }
 
 .dc-banner-dot {
-  position: relative;
   display: inline-block;
   flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--wao-dm-live-camera);
-  color: var(--wao-dm-live-camera);
-}
-
-.dc-banner-dot::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-  opacity: 0;
-  animation: dcBannerPulse 1.8s ease-out infinite;
+  outline: 2px solid var(--wao-dm-call-live-bg);
 }
 
 .dc-banner-icon {
@@ -458,8 +447,8 @@ const bannerStyle = computed(() => {
 .dc-banner-dismiss {
   flex: none;
   min-height: 28px;
-  padding: 0 8px;
-  border: 0;
+  padding: 0 10px;
+  border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-pill);
   background: transparent;
   color: var(--wao-dm-call-banner-sub);
@@ -470,12 +459,14 @@ const bannerStyle = computed(() => {
   cursor: pointer;
   transition:
     background-color 0.16s ease,
+    border-color 0.16s ease,
     color 0.16s ease;
 }
 
 .dc-banner-dismiss:hover {
-  background: var(--wao-bg-hover);
-  color: var(--wao-dm-call-banner-text);
+  background: var(--wao-danger-bg);
+  border-color: var(--wao-danger-line);
+  color: var(--wao-danger-strong);
 }
 
 .dc-banner-dismiss:focus-visible {
@@ -495,21 +486,7 @@ const bannerStyle = computed(() => {
   opacity: 0;
 }
 
-@keyframes dcBannerPulse {
-  0% {
-    opacity: 0.72;
-    transform: scale(0.7);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.65);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .dc-banner-dot::after {
-    animation: none;
-  }
   .dc-banner-slide-enter-active,
   .dc-banner-slide-leave-active {
     transition: none;

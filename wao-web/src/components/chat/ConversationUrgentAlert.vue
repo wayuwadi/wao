@@ -109,9 +109,6 @@ watch([notice, inFront], ([item, foreground]) => {
     <Teleport to="body">
       <div :key="'fx:' + notice.roomId + ':' + notice.seq" class="urgent-screen-fx" aria-hidden="true">
         <div class="urgent-edge-base" />
-        <div class="urgent-edge-breath" />
-        <div class="urgent-corner-sheen" />
-        <div class="urgent-entry-ripple" />
       </div>
     </Teleport>
     <SettingsDialogShell :key="notice.roomId + ':' + notice.seq"
@@ -148,31 +145,7 @@ watch([notice, inFront], ([item, foreground]) => {
   position: absolute;
   inset: 0;
   box-shadow: var(--wao-urgent-aura-shadow);
-}
-.urgent-edge-breath {
-  position: absolute;
-  inset: 0;
-  box-shadow: var(--wao-urgent-aura-shadow-peak);
-  animation: urgentEdgeBreath 3.4s ease-in-out infinite;
-}
-.urgent-corner-sheen {
-  position: absolute;
-  inset: -8%;
-  background: var(--wao-urgent-sheen-bg);
-  animation: urgentSheenDrift 6.8s ease-in-out infinite;
-}
-.urgent-entry-ripple {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: min(62vw, 440px);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  border: 2px solid var(--wao-urgent-ripple-border);
-  box-shadow: var(--wao-urgent-ripple-shadow);
-  transform: translate(-50%, -50%) scale(0.5);
-  opacity: 0;
-  animation: urgentRippleOut 1.5s cubic-bezier(0.16, 1, 0.3, 1) 1 forwards;
+  animation: urgentEdgeFadeIn 0.22s ease-out 1 forwards;
 }
 .urgent-body {
   padding: var(--wao-space-3);
@@ -194,16 +167,18 @@ watch([notice, inFront], ([item, foreground]) => {
   font-weight: 600;
 }
 .urgent-pulse-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: var(--wao-danger);
-  animation: urgentDotPulse 2.4s ease-in-out infinite;
+  flex: none;
+  background: var(--wao-danger-strong);
+  outline: 2px solid var(--wao-danger-line);
 }
 .urgent-preview {
   margin: 0;
   padding: var(--wao-space-2);
-  border: 1px solid var(--wao-line);
+  border: 1px solid var(--wao-danger-line);
+  border-inline-start: 3px solid var(--wao-danger);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
   color: var(--wao-text);
@@ -216,7 +191,7 @@ watch([notice, inFront], ([item, foreground]) => {
 }
 .urgent-other {
   margin: 0;
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-help);
 }
 .urgent-error {
@@ -235,31 +210,13 @@ watch([notice, inFront], ([item, foreground]) => {
   flex-wrap: wrap;
   gap: var(--wao-space-1);
 }
-@keyframes urgentEdgeBreath {
-  0%, 100% { opacity: 0.25; }
-  50% { opacity: 0.95; }
-}
-@keyframes urgentSheenDrift {
-  0%, 100% { opacity: 0.55; transform: scale(1) translate3d(0, 0, 0); }
-  50% { opacity: 0.9; transform: scale(1.03) translate3d(1%, -1%, 0); }
-}
-@keyframes urgentRippleOut {
-  0% { opacity: 0.72; transform: translate(-50%, -50%) scale(0.5); }
-  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.9); }
-}
-@keyframes urgentDotPulse {
-  0%, 100% { opacity: 0.5; transform: scale(0.92); }
-  50% { opacity: 1; transform: scale(1.12); }
+@keyframes urgentEdgeFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .urgent-edge-breath,
-  .urgent-corner-sheen,
-  .urgent-entry-ripple,
-  .urgent-pulse-dot {
+  .urgent-edge-base {
     animation: none;
-  }
-  .urgent-entry-ripple {
-    display: none;
   }
 }
 @media (max-width: 650px) {
