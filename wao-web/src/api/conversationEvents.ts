@@ -2,7 +2,10 @@ import type { MemberPresence, PresenceChangedEvent } from './presence'
 import type {
   AiAsk,
   Message,
+  MessageAttachment,
   ThreadMessageEvent,
+  ThreadOrganizedEvent,
+  ThreadReadEvent,
   ThreadSummary,
   ThreadSummaryEvent,
   TypingEvent,
@@ -24,6 +27,8 @@ export interface ConversationEventHandlers {
   onMessagesDeleted?: (event: ConversationConversionBatchEvent) => void
   onThreadMessage?: (event: ThreadMessageEvent) => void
   onThreadSummary?: (event: ThreadSummaryEvent) => void
+  onThreadRead?: (event: ThreadReadEvent) => void
+  onThreadOrganized?: (event: ThreadOrganizedEvent) => void
   onOrcaDispatchQueued?: (payload: Record<string, unknown>) => void
   onAutoEvolveUpdated?: (payload: Record<string, unknown>) => void
   onPresenceChanged?: (event: PresenceChangedEvent) => void
@@ -142,10 +147,17 @@ function parseThreadMessageEvent(event?: Event): ThreadMessageEvent | null {
     payload.aiAsk && typeof payload.aiAsk === 'object' && !Array.isArray(payload.aiAsk)
       ? (payload.aiAsk as AiAsk)
       : null
+  const attachments = Array.isArray(payload.attachments)
+    ? (payload.attachments.filter(
+        (item): item is MessageAttachment =>
+          Boolean(item && typeof item === 'object' && !Array.isArray(item)),
+      ) as MessageAttachment[])
+    : undefined
   return {
     roomId: payload.roomId.trim(),
     rootSeq: payload.rootSeq,
     message: payload.message as Message,
+    ...(attachments?.length ? { attachments } : {}),
     aiAsk,
     action: typeof payload.action === 'string' ? payload.action : undefined,
     version: typeof payload.version === 'number' && Number.isFinite(payload.version) ? payload.version : undefined,
@@ -168,10 +180,77 @@ function parseThreadSummaryEvent(event?: Event): ThreadSummaryEvent | null {
     payload.threadSummary && typeof payload.threadSummary === 'object' && !Array.isArray(payload.threadSummary)
       ? (payload.threadSummary as ThreadSummary)
       : null
+  const hasTitle = Object.prototype.hasOwnProperty.call(payload, 'title')
+  const title =
+    typeof payload.title === 'string'
+      ? payload.title
+      : payload.title === null
+        ? null
+        : undefined
   return {
     roomId: payload.roomId.trim(),
     rootSeq: payload.rootSeq,
     threadSummary: summary,
+    ...(hasTitle ? { title } : {}),
+    version: typeof payload.version === 'number' && Number.isFinite(payload.version) ? payload.version : undefined,
+  }
+}
+
+function parseThreadReadEvent(event?: Event): ThreadReadEvent | null {
+  const payload = parseGenericJsonEvent(event)
+  if (
+    !payload ||
+    typeof payload.roomId !== 'string' ||
+    !payload.roomId.trim() ||
+    typeof payload.rootSeq !== 'number' ||
+    !Number.isSafeInteger(payload.rootSeq) ||
+    payload.rootSeq <= 0 ||
+    typeof payload.memberId !== 'string' ||
+    !payload.memberId.trim() ||
+    typeof payload.readSeq !== 'number' ||
+    !Number.isSafeInteger(payload.readSeq) ||
+    payload.readSeq < 0
+  ) {
+    return null
+  }
+  return {
+    roomId: payload.roomId.trim(),
+    rootSeq: payload.rootSeq,
+    memberId: payload.memberId.trim(),
+    readSeq: payload.readSeq,
+    version: typeof payload.version === 'number' && Number.isFinite(payload.version) ? payload.version : undefined,
+  }
+}
+
+function parseThreadOrganizedEvent(event?: Event): ThreadOrganizedEvent | null {
+  const payload = parseGenericJsonEvent(event)
+  if (
+    !payload ||
+    typeof payload.roomId !== 'string' ||
+    !payload.roomId.trim() ||
+    typeof payload.rootSeq !== 'number' ||
+    !Number.isSafeInteger(payload.rootSeq) ||
+    payload.rootSeq <= 0 ||
+    typeof payload.memberId !== 'string' ||
+    !payload.memberId.trim()
+  ) {
+    return null
+  }
+  const readSeq =
+    typeof payload.readSeq === 'number' && Number.isSafeInteger(payload.readSeq) && payload.readSeq >= 0
+      ? payload.readSeq
+      : 0
+  return {
+    roomId: payload.roomId.trim(),
+    rootSeq: payload.rootSeq,
+    memberId: payload.memberId.trim(),
+    completed: Boolean(payload.completed),
+    archived: Boolean(payload.archived),
+    pinned: Boolean(payload.pinned),
+    muted: Boolean(payload.muted),
+    flagged: Boolean(payload.flagged),
+    manualUnread: Boolean(payload.manualUnread),
+    readSeq,
     version: typeof payload.version === 'number' && Number.isFinite(payload.version) ? payload.version : undefined,
   }
 }
@@ -345,11 +424,25 @@ export function connectConversationEvents(
     if (payload) handlers.onThreadSummary(payload)
   }
 
+  const onThreadRead = (event?: Event) => {
+    if (!handlers.onThreadRead) return
+    const payload = parseThreadReadEvent(event)
+    if (payload) handlers.onThreadRead(payload)
+  }
+
+  const onThreadOrganized = (event?: Event) => {
+    if (!handlers.onThreadOrganized) return
+    const payload = parseThreadOrganizedEvent(event)
+    if (payload) handlers.onThreadOrganized(payload)
+  }
+
   stream.addEventListener('ready', onReady)
   stream.addEventListener('conversion_changed', onChanged)
   stream.addEventListener('message_updated', onMsgUpdated)
   stream.addEventListener('thread_message', onThreadMessage)
   stream.addEventListener('thread_summary', onThreadSummary)
+  stream.addEventListener('thread_read', onThreadRead)
+  stream.addEventListener('thread_organized', onThreadOrganized)
   stream.addEventListener('orca_dispatch_queued', onOrcaDispatchQueued)
   stream.addEventListener('auto_evolve_updated', onAutoEvolveUpdated)
   stream.addEventListener('presence_changed', onPresenceChanged)
@@ -361,6 +454,8 @@ export function connectConversationEvents(
     stream.removeEventListener?.('message_updated', onMsgUpdated)
     stream.removeEventListener?.('thread_message', onThreadMessage)
     stream.removeEventListener?.('thread_summary', onThreadSummary)
+    stream.removeEventListener?.('thread_read', onThreadRead)
+    stream.removeEventListener?.('thread_organized', onThreadOrganized)
     stream.removeEventListener?.('orca_dispatch_queued', onOrcaDispatchQueued)
     stream.removeEventListener?.('auto_evolve_updated', onAutoEvolveUpdated)
     stream.removeEventListener?.('presence_changed', onPresenceChanged)

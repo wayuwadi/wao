@@ -75,6 +75,7 @@ export interface Inbox {
   presenceByMember?: Record<string, import('./presence').MemberPresence>
   typingByRoom?: Record<string, TypingMember[]>
   rooms: Room[]
+  threads?: ThreadInboxItem[]
   people: Participant[]
   calls: Ring[]
   latestClientVersion?: string | null
@@ -143,6 +144,49 @@ export interface MessageMeta {
 
 export type AutoContinueTarget = 'twin' | 'ai' | 'none'
 
+export interface ThreadInboxItem {
+  roomId: string
+  roomTitle: string
+  roomDirect: boolean
+  rootSeq: number
+  rootAuthor: string
+  rootPreview: string | null
+  title?: string | null
+  lastSeq: number
+  replyCount: number
+  latestPreview: string | null
+  latestSenderName: string | null
+  updatedAt: string
+  readSeq: number
+  unread: number
+  manualUnread: boolean
+  pinned: boolean
+  muted: boolean
+  flagged: boolean
+  completed: boolean
+  archived: boolean
+  relatedToMe: boolean
+  boundTwinName?: string | null
+  boundAi: boolean
+  generating: boolean
+}
+
+export interface ThreadParticipantRead {
+  memberId: string
+  name: string
+  joinedSeq: number
+  readSeq: number
+}
+
+export interface ThreadOrganizationPatch {
+  completed?: boolean
+  archived?: boolean
+  pinned?: boolean
+  muted?: boolean
+  flagged?: boolean
+  unread?: boolean
+}
+
 export interface ThreadSummary {
   rootSeq: number
   replyCount: number
@@ -152,6 +196,10 @@ export interface ThreadSummary {
   boundTwinName?: string | null
   boundAi: boolean
   generating: boolean
+  latestSeq?: number
+  unread?: number
+  completed?: boolean
+  archived?: boolean
 }
 
 export interface ThreadPage {
@@ -160,6 +208,13 @@ export interface ThreadPage {
   messages: Message[]
   hasMore: boolean
   threadSummary?: ThreadSummary | null
+  title?: string | null
+  participants?: ThreadParticipantRead[]
+  completed?: boolean
+  archived?: boolean
+  pinned?: boolean
+  muted?: boolean
+  flagged?: boolean
   reactions?: Reaction[]
   attachments?: MessageAttachment[]
   conversions?: MessageConversion[]
@@ -170,6 +225,7 @@ export interface ThreadMessageEvent {
   roomId: string
   rootSeq: number
   message: Message
+  attachments?: MessageAttachment[]
   aiAsk?: AiAsk | null
   action?: string
   version?: number
@@ -179,6 +235,29 @@ export interface ThreadSummaryEvent {
   roomId: string
   rootSeq: number
   threadSummary: ThreadSummary | null
+  title?: string | null
+  version?: number
+}
+
+export interface ThreadReadEvent {
+  roomId: string
+  rootSeq: number
+  memberId: string
+  readSeq: number
+  version?: number
+}
+
+export interface ThreadOrganizedEvent {
+  roomId: string
+  rootSeq: number
+  memberId: string
+  completed: boolean
+  archived: boolean
+  pinned: boolean
+  muted: boolean
+  flagged: boolean
+  manualUnread: boolean
+  readSeq: number
   version?: number
 }
 
@@ -646,6 +725,32 @@ export const threadMessages = (id: string, rootSeq: number, before?: number, lim
     http.get(path + '/' + encodeURIComponent(id) + '/threads/' + rootSeq + '/messages', {
       params: { before, limit },
     }),
+  )
+
+export const markThreadRead = (roomId: string, rootSeq: number, seq: number) =>
+  data<void>(
+    http.put(path + '/' + encodeURIComponent(roomId) + '/threads/' + rootSeq + '/read/' + seq),
+  )
+
+export const organizeThread = (
+  roomId: string,
+  rootSeq: number,
+  patch: ThreadOrganizationPatch,
+) =>
+  data<void>(
+    http.patch(
+      path + '/' + encodeURIComponent(roomId) + '/threads/' + rootSeq + '/organization',
+      patch,
+    ),
+  )
+
+export const updateThreadMeta = (
+  roomId: string,
+  rootSeq: number,
+  input: { title: string | null },
+) =>
+  data<void>(
+    http.patch(path + '/' + encodeURIComponent(roomId) + '/threads/' + rootSeq + '/meta', input),
   )
 
 export const askAi = (

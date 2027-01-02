@@ -3,7 +3,15 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import type { Participant } from '@/api/conversations'
 
-const props = defineProps<{ people: Participant[]; sender: string; seq: number; roomId?: string }>()
+const props = defineProps<{
+  people: Participant[]
+  sender: string
+  seq: number
+  roomId?: string
+  showLabel?: boolean
+  direct?: boolean
+  compact?: boolean
+}>()
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const open = ref(false)
 
@@ -11,14 +19,29 @@ const recipients = computed(() =>
   props.people.filter((p) => p.memberId !== props.sender && p.joinedSeq < props.seq),
 )
 
-const status = computed(() => {
+const readCount = computed(() => {
   const list = recipients.value
   let read = 0
   for (let i = 0; i < list.length; i++) {
     if (list[i]!.readSeq >= props.seq) read++
   }
-  if (!read) return '未读'
-  return read === list.length ? '全部已读' : '部分已读'
+  return read
+})
+
+const status = computed(() => {
+  const list = recipients.value
+  if (!readCount.value) return '未读'
+  return readCount.value === list.length ? '全部已读' : '部分已读'
+})
+
+const labelText = computed(() => {
+  const list = recipients.value
+  if (!list.length) return ''
+  if (props.direct || list.length === 1) {
+    return readCount.value > 0 ? '已读' : '未读'
+  }
+  if (!readCount.value) return '未读'
+  return readCount.value === list.length ? '全部已读' : `${readCount.value} 人已读`
 })
 
 const groups = computed(() => {
@@ -68,9 +91,10 @@ onBeforeUnmount(() => {
     ref="triggerRef"
     type="button"
     class="im-receipt"
+    :class="{ 'has-label': showLabel }"
     :data-status="status"
-    :aria-label="status + '，查看读回执'"
-    :title="status + '，查看读回执'"
+    :aria-label="(showLabel ? labelText : status) + '，查看读回执'"
+    :title="(showLabel ? labelText : status) + '，查看读回执'"
     :aria-expanded="open ? 'true' : 'false'"
     aria-haspopup="dialog"
     @click.stop="toggle"
@@ -85,6 +109,7 @@ onBeforeUnmount(() => {
       "
       aria-hidden="true"
     />
+    <span v-if="showLabel" class="im-receipt-label">{{ labelText }}</span>
   </button>
   <WaoPopover
     v-if="open && triggerRef && recipients.length"
@@ -93,7 +118,7 @@ onBeforeUnmount(() => {
     above
     @close="close"
   >
-    <div class="im-receipt-members" aria-label="消息读回执">
+    <div class="im-receipt-members" :class="{ 'is-compact': compact }" aria-label="消息读回执">
       <section v-for="group in groups" :key="group.label">
         <strong>{{ group.people.length }} {{ group.label }}</strong>
         <div v-for="person in group.people" :key="person.memberId">{{ person.name }}</div>

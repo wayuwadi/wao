@@ -7957,6 +7957,8 @@ onBeforeUnmount(() => {
   <ChatBranchDrawer
     v-if="activeBranchRootSeq !== null"
     :room-id="id"
+    :room-title="title"
+    :room-direct="room.direct"
     :root-seq="activeBranchRootSeq"
     :me="me"
     :people="people"

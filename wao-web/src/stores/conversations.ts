@@ -16,12 +16,15 @@ import {
   fileUrl,
   hasMessageEtag,
   inbox,
+  markThreadRead as apiMarkThreadRead,
   NOT_MODIFIED,
   organizeRoom,
+  organizeThread as apiOrganizeThread,
   read,
   recordConversionsBatch,
   messages as fetchMessages,
   profileAvatar,
+  updateThreadMeta as apiUpdateThreadMeta,
   withConversationEtag,
   type DeleteMessagesResult,
   type Inbox,
@@ -30,7 +33,11 @@ import {
   type NotModified,
   type Page,
   type Room,
+  type ThreadInboxItem,
   type ThreadMessageEvent,
+  type ThreadOrganizationPatch,
+  type ThreadOrganizedEvent,
+  type ThreadReadEvent,
   type ThreadSummary,
   type ThreadSummaryEvent,
   type TypingEvent,
@@ -207,12 +214,14 @@ function normalizeInbox(value: Inbox): { inbox: Inbox; strippedTopics: boolean }
   const rooms = value.rooms.filter((room) => !isLegacyTopicRoom(room))
   const validRoomIds = new Set(rooms.map((room) => room.id))
   const people = value.people.filter((person) => validRoomIds.has(person.roomId))
+  const threads = value.threads?.filter((thread) => validRoomIds.has(thread.roomId))
   const urgent = value.urgent?.filter((item) => validRoomIds.has(item.roomId))
   return {
     inbox: {
       ...value,
       rooms,
       people,
+      ...(threads ? { threads } : {}),
       ...(value.urgent ? { urgent } : {}),
     },
     strippedTopics: true,
@@ -267,8 +276,18 @@ function recordSignature(rec: Record<string, unknown> | undefined | null): strin
   return out
 }
 
+function threadsSignature(threads: Inbox['threads']): string {
+  if (!threads?.length) return ''
+  let out = ''
+  for (let i = 0; i < threads.length; i++) {
+    const t = threads[i]!
+    out += `${t.roomId}\x01${t.rootSeq}\x01${t.lastSeq}\x01${t.replyCount}\x01${t.readSeq}\x01${t.unread}\x01${t.manualUnread ? 1 : 0}\x01${t.pinned ? 1 : 0}\x01${t.muted ? 1 : 0}\x01${t.flagged ? 1 : 0}\x01${t.completed ? 1 : 0}\x01${t.archived ? 1 : 0}\x01${t.relatedToMe ? 1 : 0}\x01${t.generating ? 1 : 0}\x01${t.title ?? ''}\x01${t.latestPreview ?? ''}\x01${t.updatedAt ?? ''}\x02`
+  }
+  return out
+}
+
 function inboxSignature(value: Inbox): string {
-  return `${roomsSignature(value.rooms)}|${peopleSignature(value.people)}|${value.latestClientVersion ?? ''}`
+  return `${roomsSignature(value.rooms)}|${threadsSignature(value.threads)}|${peopleSignature(value.people)}|${value.latestClientVersion ?? ''}`
 }
 
 function inboxFullSignature(value: Inbox): string {
@@ -295,7 +314,7 @@ function canFetchAssets(): boolean {
 
 export const useConversations = defineStore('conversations', () => {
   const session = useSessionStore()
-  const state = shallowRef<Inbox>({ rooms: [], people: [], calls: [] })
+  const state = shallowRef<Inbox>({ rooms: [], threads: [], people: [], calls: [] })
   const ready = ref(false),
     error = ref('')
   // 按房间保留最近一页消息，供切换房间或跨组件挂载时秒开复用。
@@ -321,6 +340,8 @@ export const useConversations = defineStore('conversations', () => {
   const messageDeleteSignal = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
   const threadMessageHint = ref<(ThreadMessageEvent & { tick: number }) | null>(null)
   const threadSummaryHint = ref<(ThreadSummaryEvent & { tick: number }) | null>(null)
+  const threadReadHint = ref<(ThreadReadEvent & { tick: number }) | null>(null)
+  const threadOrganizedHint = ref<(ThreadOrganizedEvent & { tick: number }) | null>(null)
   const typingByRoom = ref<Record<string, TypingMember[]>>({})
   const typingTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const typingReceivedAt = new Map<string, number>()
@@ -330,6 +351,8 @@ export const useConversations = defineStore('conversations', () => {
   let messageDeleteTick = 0
   let threadMessageTick = 0
   let threadSummaryTick = 0
+  let threadReadTick = 0
+  let threadOrganizedTick = 0
   let optimisticVersion = 0
   let optimisticBridgeQueue: Promise<void> = Promise.resolve()
   let closeConversionEvents: (() => void) | undefined
@@ -1635,6 +1658,8 @@ export const useConversations = defineStore('conversations', () => {
     messageDeleteSignal.value = null
     threadMessageHint.value = null
     threadSummaryHint.value = null
+    threadReadHint.value = null
+    threadOrganizedHint.value = null
     ++optimisticVersion
     recent.clear()
     viewportStates.clear()
@@ -1644,7 +1669,7 @@ export const useConversations = defineStore('conversations', () => {
     lastSavedPageSignatures.clear()
     pendingReads.clear()
     readRequests.clear()
-    state.value = { rooms: [], people: [], calls: [], urgent: [] }
+    state.value = { rooms: [], threads: [], people: [], calls: [], urgent: [] }
     ready.value = false
     lastAppliedInboxSignature = ''
   }
@@ -1931,9 +1956,23 @@ export const useConversations = defineStore('conversations', () => {
               },
               onThreadSummary: (event) => {
                 if (scope !== currentScope()) return
+                clearInboxEtag(scope)
                 clearRoomMessageEtags(scope, event.roomId)
                 applyThreadSummaryToCache(event.roomId, event.rootSeq, event.threadSummary)
+                applyThreadSummaryToInbox(event)
                 threadSummaryHint.value = { ...event, tick: ++threadSummaryTick }
+              },
+              onThreadRead: (event) => {
+                if (scope !== currentScope()) return
+                clearInboxEtag(scope)
+                applyThreadReadToInbox(event)
+                threadReadHint.value = { ...event, tick: ++threadReadTick }
+              },
+              onThreadOrganized: (event) => {
+                if (scope !== currentScope()) return
+                clearInboxEtag(scope)
+                applyThreadOrganizedToInbox(event)
+                threadOrganizedHint.value = { ...event, tick: ++threadOrganizedTick }
               },
               onPresenceChanged: (event) => {
                 if (scope !== currentScope()) return
@@ -2169,6 +2208,135 @@ export const useConversations = defineStore('conversations', () => {
     receiptConfirmed()
   }
 
+  const threads = computed<ThreadInboxItem[]>(() => state.value.threads ?? [])
+
+  function patchThreadInboxItem(
+    roomId: string,
+    rootSeq: number,
+    updater: (item: ThreadInboxItem) => ThreadInboxItem,
+  ) {
+    const list = state.value.threads
+    if (!list?.length) return
+    let changed = false
+    const nextThreads = list.map((item) => {
+      if (item.roomId !== roomId || item.rootSeq !== rootSeq) return item
+      const updated = updater(item)
+      if (updated !== item) changed = true
+      return updated
+    })
+    if (!changed) return
+    state.value = { ...state.value, threads: nextThreads }
+    lastAppliedInboxSignature = inboxFullSignature(state.value)
+  }
+
+  function applyThreadSummaryToInbox(event: ThreadSummaryEvent) {
+    const summary = event.threadSummary
+    const hasTitle = Object.prototype.hasOwnProperty.call(event, 'title')
+    patchThreadInboxItem(event.roomId, event.rootSeq, (item) => ({
+      ...item,
+      ...(hasTitle ? { title: event.title ?? null } : {}),
+      ...(summary
+        ? {
+            replyCount: summary.replyCount,
+            generating: Boolean(summary.generating),
+            ...(typeof summary.latestSeq === 'number' && summary.latestSeq > 0
+              ? { lastSeq: Math.max(item.lastSeq, summary.latestSeq) }
+              : {}),
+            ...(typeof summary.unread === 'number' ? { unread: Math.max(0, summary.unread) } : {}),
+            ...(typeof summary.completed === 'boolean' ? { completed: summary.completed } : {}),
+            ...(typeof summary.archived === 'boolean' ? { archived: summary.archived } : {}),
+          }
+        : {}),
+    }))
+  }
+
+  function applyThreadReadToInbox(event: ThreadReadEvent) {
+    if (event.memberId !== session.userId) return
+    patchThreadInboxItem(event.roomId, event.rootSeq, (item) => {
+      const readSeq = Math.max(item.readSeq, event.readSeq)
+      const covered = readSeq >= item.lastSeq
+      return {
+        ...item,
+        readSeq,
+        manualUnread: false,
+        unread: covered ? 0 : item.unread,
+      }
+    })
+  }
+
+  function applyThreadOrganizedToInbox(event: ThreadOrganizedEvent) {
+    if (event.memberId !== session.userId) return
+    patchThreadInboxItem(event.roomId, event.rootSeq, (item) => {
+      const readSeq = Math.max(item.readSeq, event.readSeq)
+      return {
+        ...item,
+        completed: event.completed,
+        archived: event.archived,
+        pinned: event.pinned,
+        muted: event.muted,
+        flagged: event.flagged,
+        manualUnread: event.manualUnread,
+        readSeq,
+        unread: readSeq >= item.lastSeq ? 0 : item.unread,
+      }
+    })
+  }
+
+  async function markThreadRead(roomId: string, rootSeq: number, seq: number) {
+    if (!roomId || !(rootSeq > 0) || !(seq > 0)) return
+    const scope = currentScope()
+    await apiMarkThreadRead(roomId, rootSeq, seq)
+    if (scope !== currentScope()) return
+    clearInboxEtag(scope)
+    patchThreadInboxItem(roomId, rootSeq, (item) => {
+      const readSeq = Math.max(item.readSeq, seq)
+      return {
+        ...item,
+        readSeq,
+        manualUnread: false,
+        unread: readSeq >= item.lastSeq ? 0 : item.unread,
+      }
+    })
+  }
+
+  async function organizeThread(roomId: string, rootSeq: number, patch: ThreadOrganizationPatch) {
+    if (!roomId || !(rootSeq > 0)) return
+    const scope = currentScope()
+    await apiOrganizeThread(roomId, rootSeq, patch)
+    if (scope !== currentScope()) return
+    clearInboxEtag(scope)
+    patchThreadInboxItem(roomId, rootSeq, (item) => {
+      const completingOrArchiving = Boolean(patch.completed || patch.archived)
+      const readSeq = completingOrArchiving ? Math.max(item.readSeq, item.lastSeq) : item.readSeq
+      return {
+        ...item,
+        ...(patch.completed !== undefined ? { completed: patch.completed } : {}),
+        ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+        ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+        ...(patch.muted !== undefined ? { muted: patch.muted } : {}),
+        ...(patch.flagged !== undefined ? { flagged: patch.flagged } : {}),
+        ...(patch.unread !== undefined
+          ? { manualUnread: patch.unread, unread: patch.unread ? item.unread : 0 }
+          : {}),
+        ...(completingOrArchiving ? { readSeq, manualUnread: false, unread: 0 } : {}),
+      }
+    })
+  }
+
+  async function updateThreadMeta(roomId: string, rootSeq: number, title: string | null) {
+    if (!roomId || !(rootSeq > 0)) return
+    const scope = currentScope()
+    const trimmed = title === null ? null : title.trim()
+    const normalized = trimmed ? trimmed : null
+    await apiUpdateThreadMeta(roomId, rootSeq, { title: normalized })
+    if (scope !== currentScope()) return
+    clearInboxEtag(scope)
+    patchThreadInboxItem(roomId, rootSeq, (item) => ({
+      ...item,
+      title: normalized,
+    }))
+  }
+
   function applyThreadSummaryToCache(roomId: string, rootSeq: number, summary: ThreadSummary | null) {
     const entry = recent.get(roomId)
     if (!entry) return
@@ -2211,6 +2379,12 @@ export const useConversations = defineStore('conversations', () => {
     messageDeleteSignal,
     threadMessageHint,
     threadSummaryHint,
+    threadReadHint,
+    threadOrganizedHint,
+    threads,
+    markThreadRead,
+    organizeThread,
+    updateThreadMeta,
     applyThreadSummaryToCache,
     optimisticConversions,
     syncOptimisticConversionsFromBridge,
