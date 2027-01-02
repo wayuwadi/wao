@@ -162,7 +162,7 @@ const props = defineProps<{
   otherUnreadCount?: number
   otherMutedUnread?: boolean
 }>()
-const emit = defineEmits(['back', 'group', 'contacts', 'expand-sidebar', 'located-message', 'located-branch'])
+const emit = defineEmits(['back', 'group', 'contacts', 'expand-sidebar', 'located-message', 'located-branch', 'branch-change'])
 const otherUnreadBadge = computed(() => {
   const count = props.otherUnreadCount ?? 0
   if (count > 0) return count > 99 ? '99+' : String(count)
@@ -2175,7 +2175,12 @@ watch(showIncludeRecentContextPill, (visible) => {
   if (!visible && includeRecentContext.value) includeRecentContext.value = false
 })
 function isBranchUnread(rootSeq: number): boolean {
-  return activeBranchRootSeq.value !== rootSeq && hasBranchUnread(id, rootSeq)
+  if (activeBranchRootSeq.value === rootSeq) return false
+  const serverItem = store.threads.find((t) => t.roomId === id && t.rootSeq === rootSeq)
+  if (serverItem) {
+    return !serverItem.completed && !serverItem.archived && (serverItem.unread > 0 || serverItem.manualUnread)
+  }
+  return hasBranchUnread(id, rootSeq)
 }
 function onBranchSeen(rootSeq: number, latestSeq: number) {
   markBranchSeen(id, rootSeq, latestSeq)
@@ -2191,6 +2196,7 @@ function openBranchDrawer(m: im.Message, pending?: Outgoing) {
   drawer.value = ''
   activeBranchRootSeq.value = seq
   activeBranchFocusSeq.value = null
+  emit('branch-change', seq)
   markBranchSeen(id, seq, Math.max(seq, m.threadSummary?.replyCount ?? 0))
 }
 function openBranchByRootSeq(rootSeq: number, messageSeq?: number) {
@@ -2198,12 +2204,15 @@ function openBranchByRootSeq(rootSeq: number, messageSeq?: number) {
   drawer.value = ''
   activeBranchRootSeq.value = rootSeq
   activeBranchFocusSeq.value = messageSeq && messageSeq > 0 ? messageSeq : null
+  emit('branch-change', rootSeq)
   markBranchSeen(id, rootSeq, Math.max(rootSeq, messageSeq ?? 0))
   emit('located-branch', rootSeq)
 }
 function closeBranchDrawer() {
+  if (activeBranchRootSeq.value === null) return
   activeBranchRootSeq.value = null
   activeBranchFocusSeq.value = null
+  emit('branch-change', null)
 }
 function branchDrawerCoversStream() {
   if (activeBranchRootSeq.value === null) return false
@@ -6948,7 +6957,7 @@ function jumpToLatest() {
     void nextTick(triggerLatestSync)
   }
 }
-defineExpose({ openLatest, jumpToLatest, focusComposer, reopenMessage, reopenBranch: openBranchByRootSeq })
+defineExpose({ openLatest, jumpToLatest, focusComposer, reopenMessage, reopenBranch: openBranchByRootSeq, closeBranch: closeBranchDrawer })
 let blurredAtSeq = props.room.lastSeq
 function leaveWindow() {
   blurredAtSeq = props.room.lastSeq
