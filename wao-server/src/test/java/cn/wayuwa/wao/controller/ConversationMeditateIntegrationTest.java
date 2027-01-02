@@ -55,7 +55,7 @@ class ConversationMeditateIntegrationTest {
               room_id VARCHAR, seq BIGINT, sender_id VARCHAR, bot_id VARCHAR, bot_name VARCHAR,
               nonce VARCHAR, body VARCHAR, reply_seq BIGINT, file_name VARCHAR, media_type VARCHAR,
               created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, revision INT DEFAULT 0,
-              recalled BOOLEAN DEFAULT FALSE, deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL,
+              recalled BOOLEAN DEFAULT FALSE, meta_json TEXT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL,
               thread_root_seq BIGINT NULL, PRIMARY KEY(room_id, seq)
             )
             """);
@@ -65,6 +65,8 @@ class ConversationMeditateIntegrationTest {
         sql.execute("CREATE TABLE member(id VARCHAR, name VARCHAR)");
         sql.execute("CREATE TABLE im_avatar(member_id VARCHAR, version BIGINT)");
         sql.execute("CREATE TABLE im_member_client(member_id VARCHAR, client_version VARCHAR, client_platform VARCHAR, updated_at TIMESTAMP)");
+        sql.execute("CREATE TABLE im_thread_state(room_id VARCHAR NOT NULL, root_seq BIGINT NOT NULL, title VARCHAR(80) NULL, last_seq BIGINT NOT NULL DEFAULT 0, reply_count INT NOT NULL DEFAULT 0, last_sender_id VARCHAR(64) NULL, last_preview VARCHAR(160) NOT NULL DEFAULT '', updated_at TIMESTAMP NOT NULL, PRIMARY KEY(room_id, root_seq))");
+        sql.execute("CREATE TABLE im_thread_participant(room_id VARCHAR NOT NULL, root_seq BIGINT NOT NULL, member_id VARCHAR NOT NULL, read_seq BIGINT NOT NULL DEFAULT 0, completed_seq BIGINT NULL, archived BOOLEAN NOT NULL DEFAULT FALSE, pinned BOOLEAN NOT NULL DEFAULT FALSE, muted BOOLEAN NOT NULL DEFAULT FALSE, flagged BOOLEAN NOT NULL DEFAULT FALSE, manual_unread BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMP NOT NULL, PRIMARY KEY(room_id, root_seq, member_id))");
         sql.execute("INSERT INTO member VALUES ('a','甲'),('b','乙'),('c','丙')");
         sql.execute("INSERT INTO im_room(id,last_seq,owner_id,direct_key) VALUES ('r',0,'a','ab'),('g',0,'a',NULL),('s',0,'a','ac')");
         sql.execute("INSERT INTO im_room(id,last_seq,owner_id,direct_key,dissolved) VALUES ('d',0,'a','ad',TRUE)");

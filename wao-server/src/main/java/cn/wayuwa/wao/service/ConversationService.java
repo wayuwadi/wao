@@ -162,12 +162,37 @@ public class ConversationService {
         }
     }
 
+    @org.springframework.context.event.EventListener
+    void syncThreadStateOnEvent(ConversationThreadChangedEvent event) {
+        if (event != null && event.roomId() != null && event.rootSeq() > 0
+                && !"meta_updated".equals(event.action())) {
+            syncThreadState(event.roomId(), event.rootSeq());
+        }
+    }
+
     @org.springframework.transaction.event.TransactionalEventListener(
             phase = org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT,
             fallbackExecution = true)
     void onThreadChanged(ConversationThreadChangedEvent event) {
         if (event != null && event.roomId() != null) {
             touchRoom(event.roomId());
+        }
+    }
+
+    void syncThreadState(String room, long rootSeq) {
+        if (room == null || rootSeq <= 0) return;
+        ThreadStateAgg agg = db.computeThreadStateAgg(room, rootSeq);
+        if (agg == null || agg.replyCount() <= 0 || agg.lastSeq() <= 0) {
+            db.resetThreadStateEmpty(room, rootSeq);
+        } else {
+            db.upsertThreadState(
+                    room,
+                    rootSeq,
+                    agg.lastSeq(),
+                    agg.replyCount(),
+                    agg.lastSenderId(),
+                    agg.lastPreview() == null ? "" : agg.lastPreview(),
+                    agg.updatedAt() == null ? java.time.LocalDateTime.now() : agg.updatedAt());
         }
     }
 
@@ -261,17 +286,28 @@ public class ConversationService {
                         List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember,
                         Map<String, ConversationPresence.Activity> activityByMember,
                         Map<String, ConversationPresence.MemberPresence> presenceByMember,
-                        Map<String, List<ConversationTypingService.TyperDto>> typingByRoom) {
+                        Map<String, List<ConversationTypingService.TyperDto>> typingByRoom,
+                        List<cn.wayuwa.wao.dto.ChatBranchDtos.ThreadInboxItem> threads) {
+        public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion,
+                     List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember,
+                     Map<String, ConversationPresence.Activity> activityByMember,
+                     Map<String, ConversationPresence.MemberPresence> presenceByMember,
+                     Map<String, List<ConversationTypingService.TyperDto>> typingByRoom) {
+            this(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember,
+                    presenceByMember, typingByRoom, List.of());
+        }
         public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion,
                      List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember,
                      Map<String, ConversationPresence.Activity> activityByMember,
                      Map<String, ConversationPresence.MemberPresence> presenceByMember) {
-            this(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember, presenceByMember, Map.of());
+            this(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember,
+                    presenceByMember, Map.of(), List.of());
         }
         public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion,
                      List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember,
                      Map<String, ConversationPresence.Activity> activityByMember) {
-            this(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember, Map.of(), Map.of());
+            this(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember,
+                    Map.of(), Map.of(), List.of());
         }
         public Inbox withPresence(Map<String, ConversationPresence.Activity> activity) {
             return withPresence(activity, Map.of());
@@ -285,14 +321,18 @@ public class ConversationService {
             Map<String, ConversationPresence.Activity> safeActivity = activity == null ? Map.of() : activity;
             Map<String, ConversationPresence.MemberPresence> safePresence = presenceByMember == null ? Map.of() : presenceByMember;
             Map<String, List<ConversationTypingService.TyperDto>> safeTyping = typingByRoom == null ? Map.of() : typingByRoom;
-            return new Inbox(rooms, people, calls, latestClientVersion, urgent, online, safeActivity, safePresence, safeTyping);
+            List<cn.wayuwa.wao.dto.ChatBranchDtos.ThreadInboxItem> safeThreads = threads == null ? List.of() : threads;
+            return new Inbox(rooms, people, calls, latestClientVersion, urgent, online, safeActivity,
+                    safePresence, safeTyping, safeThreads);
         }
         public Inbox withTyping(Map<String, List<ConversationTypingService.TyperDto>> typingByRoom) {
             Map<String, List<ConversationTypingService.TyperDto>> safeTyping = typingByRoom == null ? Map.of() : typingByRoom;
-            return new Inbox(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember, presenceByMember, safeTyping);
+            List<cn.wayuwa.wao.dto.ChatBranchDtos.ThreadInboxItem> safeThreads = threads == null ? List.of() : threads;
+            return new Inbox(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember,
+                    presenceByMember, safeTyping, safeThreads);
         }
         public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls) {
-            this(rooms, people, calls, null, List.of(), Map.of(), Map.of(), Map.of(), Map.of());
+            this(rooms, people, calls, null, List.of(), Map.of(), Map.of(), Map.of(), Map.of(), List.of());
         }
     }
     public record Page(List<Message> messages, List<Reaction> reactions, List<AttachmentMeta> attachments,
@@ -383,12 +423,13 @@ public class ConversationService {
         if (roomStamp == null) return null;
         InboxPeerStamp peerStamp = db.inboxPeerStamp(me);
         UrgentStamp urgentStamp = db.pendingUrgentStamp(me);
+        InboxThreadStamp threadStamp = db.inboxThreadStamp(me);
         List<String> directPeers = db.directPeers(me);
         List<CallMapper.Ring> rings = calls == null ? List.of() : calls.rings(me);
         String globalLatest = releaseVersions == null ? "" : Objects.toString(releaseVersions.latestVersion(), "");
         String today = shanghaiDayKey(System.currentTimeMillis());
         String token = inboxMutationSeq.get() + "|" + today + "|" + globalLatest + "|" + roomStamp + "|"
-                + peerStamp + "|" + urgentStamp + "|" + rings;
+                + peerStamp + "|" + urgentStamp + "|" + threadStamp + "|" + rings;
         return new InboxStamp(token, directPeers == null ? List.of() : directPeers);
     }
 
@@ -441,7 +482,172 @@ public class ConversationService {
                     todayCount);
         }).toList();
         List<Room> rooms = db.rooms(me);
-        return new Inbox(rooms, people, calls.rings(me), globalLatest, db.pendingUrgent(me), Map.of(), Map.of());
+        List<cn.wayuwa.wao.dto.ChatBranchDtos.ThreadInboxItem> threads = buildInboxThreads(me, rooms, people);
+        return new Inbox(rooms, people, calls.rings(me), globalLatest, db.pendingUrgent(me),
+                Map.of(), Map.of(), Map.of(), Map.of(), threads);
+    }
+
+    private List<cn.wayuwa.wao.dto.ChatBranchDtos.ThreadInboxItem> buildInboxThreads(
+            String me, List<Room> rooms, List<Person> people) {
+        List<ThreadInboxRow> rows = db.inboxThreadRows(me);
+        if (rows == null || rows.isEmpty()) return List.of();
+
+        String myName = people.stream()
+                .filter(p -> p != null && me.equals(p.memberId()) && p.name() != null && !p.name().isBlank())
+                .map(p -> p.name().trim())
+                .findFirst()
+                .orElse("");
+
+        Map<String, String> directRoomTitleById = new HashMap<>();
+        if (rooms != null) {
+            for (Room room : rooms) {
+                if (room == null || !room.direct()) continue;
+                if (room.isSelfChat()) {
+                    directRoomTitleById.put(room.id(),
+                            room.title() != null && !room.title().isBlank() ? room.title() : "自己");
+                } else {
+                    String peerName = people.stream()
+                            .filter(p -> p != null && room.id().equals(p.roomId()) && !me.equals(p.memberId()))
+                            .map(Person::name)
+                            .filter(n -> n != null && !n.isBlank())
+                            .findFirst()
+                            .orElse(Objects.toString(room.title(), ""));
+                    directRoomTitleById.put(room.id(), peerName);
+                }
+            }
+        }
+
+        // 按 roomId 分组，批量查分支回复元信息与 @ 提及，避免 N+1
+        Map<String, List<ThreadInboxRow>> byRoom = new LinkedHashMap<>();
+        for (ThreadInboxRow row : rows) {
+            byRoom.computeIfAbsent(row.roomId(), ignored -> new ArrayList<>()).add(row);
+        }
+
+        Map<String, Map<Long, List<ThreadInboxReplyRow>>> repliesByRoomAndRoot = new HashMap<>();
+        Map<String, Set<Long>> activeAiByRoom = new HashMap<>();
+        Map<String, List<String>> botNamesByRoom = new HashMap<>();
+
+        for (var entry : byRoom.entrySet()) {
+            String roomId = entry.getKey();
+            List<ThreadInboxRow> roomRows = entry.getValue();
+            long minJoinedSeq = roomRows.stream().mapToLong(ThreadInboxRow::joinedSeq).min().orElse(0L);
+            List<Long> rootSeqs = roomRows.stream().map(ThreadInboxRow::rootSeq).distinct().toList();
+            List<ThreadInboxReplyRow> replies = Objects.requireNonNullElse(
+                    db.threadInboxRepliesForRoots(roomId, minJoinedSeq, rootSeqs), List.of());
+            Map<Long, List<ThreadInboxReplyRow>> perRoot = new HashMap<>();
+            boolean hasAi = roomRows.stream().anyMatch(r -> ChatAskAiService.BOT_ID.equals(r.rootBotId()));
+            for (ThreadInboxReplyRow reply : replies) {
+                perRoot.computeIfAbsent(reply.threadRootSeq(), ignored -> new ArrayList<>()).add(reply);
+                if (ChatAskAiService.BOT_ID.equals(reply.botId())) {
+                    hasAi = true;
+                }
+            }
+            repliesByRoomAndRoot.put(roomId, perRoot);
+            if (hasAi) {
+                List<Long> active = db.activeAiAskThreadRoots(roomId, rootSeqs);
+                activeAiByRoom.put(roomId, active == null ? Set.of() : new HashSet<>(active));
+            } else {
+                activeAiByRoom.put(roomId, Set.of());
+            }
+            boolean needsMentionScan = !myName.isBlank() && roomRows.stream().anyMatch(r ->
+                    !me.equals(r.rootSenderId()) && !r.repliedByMe()
+                            && !r.pinned() && !r.flagged() && !r.manualUnread());
+            if (needsMentionScan) {
+                List<Bot> roomBots = db.bots(roomId);
+                List<String> botNames = roomBots == null ? List.of() : roomBots.stream()
+                        .filter(b -> b != null && b.name() != null && !b.name().isBlank())
+                        .map(b -> b.name().trim())
+                        .toList();
+                botNamesByRoom.put(roomId, botNames);
+            }
+        }
+
+        List<cn.wayuwa.wao.dto.ChatBranchDtos.ThreadInboxItem> items = new ArrayList<>(rows.size());
+        for (ThreadInboxRow row : rows) {
+            String roomTitle = row.roomDirect() && (row.roomTitle() == null || row.roomTitle().isBlank())
+                    ? directRoomTitleById.getOrDefault(row.roomId(), "")
+                    : Objects.toString(row.roomTitle(), "");
+
+            List<ThreadInboxReplyRow> replies = repliesByRoomAndRoot
+                    .getOrDefault(row.roomId(), Map.of())
+                    .getOrDefault(row.rootSeq(), List.of());
+
+            boolean boundAi = ChatAskAiService.BOT_ID.equals(row.rootBotId());
+            String boundTwinName = null;
+            boolean generating = activeAiByRoom.getOrDefault(row.roomId(), Set.of()).contains(row.rootSeq());
+
+            if (row.rootBotId() != null && !ChatAskAiService.BOT_ID.equals(row.rootBotId())) {
+                Map<String, Object> rootMeta = parseMetaJson(row.rootMetaJson());
+                if ("orca_twin".equals(rootMeta.get("kind"))) {
+                    Object bName = rootMeta.get("botName");
+                    boundTwinName = bName instanceof String s && !s.isBlank()
+                            ? s.trim() : row.rootAuthor();
+                }
+            }
+
+            boolean mentionedMe = false;
+            boolean baseRelated = me.equals(row.rootSenderId())
+                    || row.repliedByMe()
+                    || row.pinned()
+                    || row.flagged()
+                    || row.manualUnread();
+            List<String> excludedBotNames = botNamesByRoom.getOrDefault(row.roomId(), List.of());
+
+            for (ThreadInboxReplyRow reply : replies) {
+                if (reply.seq() <= row.joinedSeq()) continue;
+                if (ChatAskAiService.BOT_ID.equals(reply.botId())) {
+                    boundAi = true;
+                }
+                Map<String, Object> meta = parseMetaJson(reply.metaJson());
+                if ("orca_twin".equals(meta.get("kind"))) {
+                    Object bName = meta.get("botName");
+                    if (bName instanceof String s && !s.isBlank()) {
+                        boundTwinName = s.trim();
+                    } else if (reply.botName() != null && !reply.botName().isBlank()) {
+                        boundTwinName = reply.botName().trim();
+                    }
+                    Object st = meta.get("state");
+                    if (st instanceof String s
+                            && ("queued".equals(s) || "offline_queued".equals(s) || "running".equals(s))) {
+                        generating = true;
+                    }
+                }
+                if (!baseRelated && !mentionedMe && !myName.isBlank()
+                        && reply.body() != null
+                        && (reply.body().contains("@") || reply.body().contains("＠"))
+                        && containsChatMention(reply.body(), myName, excludedBotNames)) {
+                    mentionedMe = true;
+                }
+            }
+
+            boolean relatedToMe = baseRelated || mentionedMe;
+            items.add(new cn.wayuwa.wao.dto.ChatBranchDtos.ThreadInboxItem(
+                    row.roomId(),
+                    roomTitle,
+                    row.roomDirect(),
+                    row.rootSeq(),
+                    Objects.toString(row.rootAuthor(), ""),
+                    Objects.toString(row.rootPreview(), ""),
+                    row.title(),
+                    row.lastSeq(),
+                    row.replyCount(),
+                    Objects.toString(row.latestPreview(), ""),
+                    Objects.toString(row.latestSenderName(), ""),
+                    row.updatedAt(),
+                    row.readSeq(),
+                    row.unread(),
+                    row.manualUnread(),
+                    row.pinned(),
+                    row.muted(),
+                    row.flagged(),
+                    row.completed(),
+                    row.archived(),
+                    relatedToMe,
+                    boundTwinName,
+                    boundAi,
+                    generating));
+        }
+        return items;
     }
 
     @Transactional
@@ -1038,7 +1244,7 @@ public class ConversationService {
         if (list.isEmpty()) return new Page(list, List.of(), List.of(), List.of(), List.of());
         List<Long> seqs = list.stream().map(Message::seq).toList();
         Map<Long, cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary> summaries =
-                buildThreadSummaries(room, a.joinedSeq(), list, false);
+                buildThreadSummaries(room, me, a.joinedSeq(), list, false);
         if (!summaries.isEmpty()) {
             list = list.stream()
                     .map(m -> {
@@ -1090,7 +1296,7 @@ public class ConversationService {
         Collections.reverse(fetched);
 
         cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary summary =
-                buildThreadSummaries(room, a.joinedSeq(), List.of(rootMessage), true).get(rootSeq);
+                buildThreadSummaries(room, me, a.joinedSeq(), List.of(rootMessage), true).get(rootSeq);
         Message rootWithSummary = summary != null && (summary.replyCount() > 0 || summary.generating())
                 ? rootMessage.withThreadSummary(summary)
                 : rootMessage;
@@ -1109,8 +1315,158 @@ public class ConversationService {
         List<cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto> asks = askService == null
                 ? List.of() : Objects.requireNonNullElse(askService.hydrateForPage(me, room, seqList), List.of());
 
+        String threadTitle = db.threadStateTitle(room, rootSeq);
+        ThreadParticipantState tp = db.threadParticipantState(room, rootSeq, me);
+        long latestSeq = summary == null ? 0L : summary.latestSeq();
+        boolean completed = tp != null && tp.completedSeq() != null && latestSeq > 0 && tp.completedSeq() >= latestSeq;
+        boolean archived = tp != null && tp.archived();
+        boolean pinned = tp != null && tp.pinned();
+        boolean muted = tp != null && tp.muted();
+        boolean flagged = tp != null && tp.flagged();
+
+        List<cn.wayuwa.wao.dto.ChatBranchDtos.ThreadParticipantReadDto> participants =
+                buildThreadParticipants(room, a, rootInfo, rootSeq);
+
         return new cn.wayuwa.wao.dto.ChatBranchDtos.ThreadPage(
-                rootWithSummary, originQuestion, fetched, hasMore, summary, reactions, attachments, convs, asks);
+                rootWithSummary, originQuestion, fetched, hasMore, summary,
+                reactions, attachments, convs, asks,
+                threadTitle, participants, completed, archived, pinned, muted, flagged);
+    }
+
+    private List<cn.wayuwa.wao.dto.ChatBranchDtos.ThreadParticipantReadDto> buildThreadParticipants(
+            String room, Access access, MessageBranchInfo rootInfo, long rootSeq) {
+        List<ThreadParticipantReadRow> allReads = Objects.requireNonNullElse(
+                db.threadParticipantReads(room, rootSeq), List.of());
+        if (allReads.isEmpty()) return List.of();
+        if (access.direct() && !access.selfChat()) {
+            return allReads.stream()
+                    .map(r -> new cn.wayuwa.wao.dto.ChatBranchDtos.ThreadParticipantReadDto(
+                            r.memberId(), r.name(), r.joinedSeq(), r.readSeq()))
+                    .toList();
+        }
+        Set<String> relevantIds = new HashSet<>();
+        if (rootInfo.senderId() != null && !rootInfo.senderId().isBlank() && !rootInfo.senderId().startsWith("bot:")) {
+            relevantIds.add(rootInfo.senderId());
+        }
+        List<ThreadReplyParticipantHint> hints = Objects.requireNonNullElse(
+                db.threadReplyParticipantHints(room, rootSeq, access.joinedSeq()), List.of());
+        boolean hasAnyAt = false;
+        for (ThreadReplyParticipantHint hint : hints) {
+            if (hint == null) continue;
+            if (hint.senderId() != null && !hint.senderId().isBlank() && !hint.senderId().startsWith("bot:")) {
+                relevantIds.add(hint.senderId());
+            }
+            if (hint.body() != null && (hint.body().contains("@") || hint.body().contains("＠"))) {
+                hasAnyAt = true;
+            }
+        }
+        if (hasAnyAt) {
+            List<MentionMember> mentionCandidates = allReads.stream()
+                    .map(r -> new MentionMember(r.memberId(), r.name()))
+                    .toList();
+            List<Bot> roomBots = db.bots(room);
+            List<String> botNames = roomBots == null ? List.of() : roomBots.stream()
+                    .filter(b -> b != null && b.name() != null && !b.name().isBlank())
+                    .map(b -> b.name().trim())
+                    .toList();
+            for (ThreadReplyParticipantHint hint : hints) {
+                if (hint == null || hint.body() == null
+                        || (!hint.body().contains("@") && !hint.body().contains("＠"))) continue;
+                for (MentionMember m : resolveMentionedMembers(hint.body(), null, mentionCandidates, botNames)) {
+                    relevantIds.add(m.memberId());
+                }
+            }
+        }
+        return allReads.stream()
+                .filter(r -> relevantIds.contains(r.memberId()))
+                .map(r -> new cn.wayuwa.wao.dto.ChatBranchDtos.ThreadParticipantReadDto(
+                        r.memberId(), r.name(), r.joinedSeq(), r.readSeq()))
+                .toList();
+    }
+
+    /** 推进当前成员在指定分支的独立已读游标并广播 {@code thread_read} SSE。 */
+    public void readThread(String me, String room, long rootSeq, long seq) {
+        Access a = access(me, room, true);
+        validateThreadRoot(room, a, rootSeq);
+        visible(a, seq);
+        db.upsertThreadRead(room, rootSeq, me, seq);
+        ThreadParticipantState tp = db.threadParticipantState(room, rootSeq, me);
+        long effectiveReadSeq = tp == null ? seq : Math.max(seq, tp.readSeq());
+        touchRoom(room);
+        events.publishEvent(new ConversationThreadReadEvent(
+                room, rootSeq, me, effectiveReadSeq, roomMutationVersion(room)));
+    }
+
+    /** 更新当前成员对指定分支的完成/归档/置顶/免打扰/标记/手动未读状态，并推送 {@code thread_organized} SSE 给本人多端。 */
+    public void organizeThread(
+            String me, String room, long rootSeq,
+            cn.wayuwa.wao.dto.ChatBranchDtos.ThreadOrganizationRequest input) {
+        Access a = access(me, room, true);
+        validateThreadRoot(room, a, rootSeq);
+        ThreadStateRow ts = db.threadState(room, rootSeq);
+        long threadLastSeq = ts != null && ts.lastSeq() > 0 ? ts.lastSeq() : rootSeq;
+        Boolean completed = input == null ? null : input.completed();
+        Boolean archived = input == null ? null : input.archived();
+        Boolean pinned = input == null ? null : input.pinned();
+        Boolean muted = input == null ? null : input.muted();
+        Boolean flagged = input == null ? null : input.flagged();
+        Boolean unread = input == null ? null : input.unread();
+
+        boolean shouldAdvanceRead = Boolean.TRUE.equals(completed)
+                || Boolean.TRUE.equals(archived)
+                || Boolean.FALSE.equals(unread);
+        long advanceReadSeq = shouldAdvanceRead ? threadLastSeq : a.joinedSeq();
+        Boolean effectiveManualUnread = (Boolean.TRUE.equals(completed) || Boolean.TRUE.equals(archived))
+                ? Boolean.FALSE : unread;
+        Long insertCompletedSeq = Boolean.TRUE.equals(completed) ? threadLastSeq : null;
+
+        db.upsertThreadOrganization(
+                room, rootSeq, me,
+                advanceReadSeq,
+                completed, threadLastSeq, insertCompletedSeq,
+                archived, pinned, muted, flagged, effectiveManualUnread);
+        touchRoom(room);
+
+        ThreadParticipantState tp = db.threadParticipantState(room, rootSeq, me);
+        boolean isCompleted = tp != null && tp.completedSeq() != null && tp.completedSeq() >= threadLastSeq;
+        boolean isArchived = tp != null && tp.archived();
+        boolean isPinned = tp != null && tp.pinned();
+        boolean isMuted = tp != null && tp.muted();
+        boolean isFlagged = tp != null && tp.flagged();
+        boolean isManualUnread = tp != null && tp.manualUnread();
+        long currentReadSeq = tp == null ? advanceReadSeq : tp.readSeq();
+        events.publishEvent(new ConversationThreadOrganizedEvent(
+                room, rootSeq, me,
+                isCompleted, isArchived, isPinned, isMuted, isFlagged, isManualUnread,
+                currentReadSeq, roomMutationVersion(room)));
+    }
+
+    /** 更新指定分支的可选自定义标题（去首尾空格，≤40 字，空串清空为 null），并推送 {@code thread_summary} SSE。 */
+    public void updateThreadMeta(
+            String me, String room, long rootSeq,
+            cn.wayuwa.wao.dto.ChatBranchDtos.ThreadMetaRequest input) {
+        Access a = access(me, room, true);
+        validateThreadRoot(room, a, rootSeq);
+        String raw = input == null ? null : input.title();
+        String cleaned = raw == null ? "" : raw.strip();
+        if (cleaned.length() > 40) {
+            throw new BadRequestException("分支标题不能超过 40 字");
+        }
+        String finalTitle = cleaned.isEmpty() ? null : cleaned;
+        db.upsertThreadTitle(room, rootSeq, finalTitle);
+        syncThreadState(room, rootSeq);
+        touchRoom(room);
+        events.publishEvent(new ConversationThreadChangedEvent(
+                room, rootSeq, null, "meta_updated", System.nanoTime()));
+    }
+
+    private void validateThreadRoot(String room, Access a, long rootSeq) {
+        visible(a, rootSeq);
+        MessageBranchInfo rootInfo = db.messageBranchInfo(room, rootSeq);
+        if (rootInfo == null) throw new NotFoundException("消息不可见");
+        if (rootInfo.threadRootSeq() != null) {
+            throw new BadRequestException("不支持二级子分支，请在当前分支内直接回复");
+        }
     }
 
     /** 供 SSE 事件流与内部查询计算单条根消息的分支摘要。 */
@@ -1131,6 +1487,11 @@ public class ConversationService {
 
     private Map<Long, cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary> buildThreadSummaries(
             String room, long joinedSeq, List<Message> roots, boolean includeEmpty) {
+        return buildThreadSummaries(room, null, joinedSeq, roots, includeEmpty);
+    }
+
+    private Map<Long, cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary> buildThreadSummaries(
+            String room, String me, long joinedSeq, List<Message> roots, boolean includeEmpty) {
         if (roots == null || roots.isEmpty()) return Map.of();
         List<Long> rootSeqs = roots.stream().map(Message::seq).distinct().toList();
         List<ThreadMetaRow> rows = Objects.requireNonNullElse(
@@ -1149,6 +1510,18 @@ public class ConversationService {
             List<Long> active = db.activeAiAskThreadRoots(room, rootSeqs);
             if (active != null && !active.isEmpty()) {
                 activeAiRoots = new HashSet<>(active);
+            }
+        }
+        Map<Long, ThreadParticipantState> tpByRoot = new HashMap<>();
+        if (me != null && !me.isBlank() && (!repliesByRoot.isEmpty() || includeEmpty)) {
+            List<Long> queryRoots = includeEmpty ? rootSeqs : new ArrayList<>(repliesByRoot.keySet());
+            if (!queryRoots.isEmpty()) {
+                List<ThreadParticipantState> tpRows = db.threadParticipantStatesForRoots(room, me, queryRoots);
+                if (tpRows != null) {
+                    for (ThreadParticipantState tp : tpRows) {
+                        if (tp != null) tpByRoot.put(tp.rootSeq(), tp);
+                    }
+                }
             }
         }
         Map<Long, cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary> result = new HashMap<>();
@@ -1175,7 +1548,11 @@ public class ConversationService {
             }
 
             java.time.LocalDateTime latestReplyAt = null;
+            long latestSeq = 0L;
             for (ThreadMetaRow reply : replies) {
+                if (reply.seq() > latestSeq) {
+                    latestSeq = reply.seq();
+                }
                 if (reply.createdAt() != null
                         && (latestReplyAt == null || reply.createdAt().isAfter(latestReplyAt))) {
                     latestReplyAt = reply.createdAt();
@@ -1214,6 +1591,23 @@ public class ConversationService {
                     names.add(author.trim());
                 }
             }
+
+            long unread = 0L;
+            boolean completed = false;
+            boolean archived = false;
+            if (me != null && !me.isBlank()) {
+                ThreadParticipantState tp = tpByRoot.get(root.seq());
+                long effectiveReadSeq = tp == null ? joinedSeq : tp.readSeq();
+                for (ThreadMetaRow reply : replies) {
+                    if (reply.seq() > effectiveReadSeq
+                            && (reply.senderId() == null || !me.equals(reply.senderId()))) {
+                        unread++;
+                    }
+                }
+                completed = tp != null && tp.completedSeq() != null && latestSeq > 0 && tp.completedSeq() >= latestSeq;
+                archived = tp != null && tp.archived();
+            }
+
             result.put(root.seq(), new cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary(
                     root.seq(),
                     replyCount,
@@ -1222,7 +1616,11 @@ public class ConversationService {
                     boundTwinBotId,
                     boundTwinName,
                     boundAi,
-                    generating));
+                    generating,
+                    latestSeq,
+                    unread,
+                    completed,
+                    archived));
         }
         return result;
     }
@@ -1381,15 +1779,26 @@ public class ConversationService {
             if (alsoSendToMain) {
                 long mainSyncSeq = seq + 1;
                 String mainSyncNonce = deriveMainSyncNonce(token);
-                db.insert(room, mainSyncSeq, me, mainSyncNonce, body, threadRootSeq, null, null);
+                db.insert(room, mainSyncSeq, me, mainSyncNonce, body, threadRootSeq,
+                        primary == null ? null : primary.name(), primary == null ? null : primary.type());
                 if (!safeRichBody.isEmpty()) {
                     db.setRichBody(room, mainSyncSeq, safeRichBody);
+                }
+                if (primary != null) {
+                    db.attach(room, mainSyncSeq, primary.bytes());
+                    for (int i = 1; i < files.size(); i++) {
+                        Upload extra = files.get(i);
+                        db.attachExtra(room, mainSyncSeq, i, extra.name(), extra.type(), extra.bytes());
+                    }
+                    db.setNextAttachmentIdx(room, mainSyncSeq, files.size());
                 }
                 advance(room, mainSyncSeq);
             } else {
                 db.advanceSeqOnly(room, seq);
                 touchRoom(room);
             }
+            syncThreadState(room, threadRootSeq);
+            db.upsertThreadRead(room, threadRootSeq, me, seq);
             events.publishEvent(new ConversationThreadChangedEvent(
                     room, threadRootSeq, seq, "created", System.nanoTime()));
             dispatchThreadMentionNotifications(me, room, threadRootSeq, seq, body, a.selfChat());
@@ -1708,6 +2117,7 @@ public class ConversationService {
         }
         Long branchRoot = db.messageThreadRootSeq(room, seq);
         if (branchRoot != null && branchRoot > 0) {
+            syncThreadState(room, branchRoot);
             events.publishEvent(new ConversationThreadChangedEvent(
                     room, branchRoot, seq, input.recall() ? "recalled" : "edited", System.nanoTime()));
         }
@@ -1752,11 +2162,15 @@ public class ConversationService {
         }
         List<Long> toDeleteSeqs = new ArrayList<>();
         List<Long> alreadyDeletedSeqs = new ArrayList<>();
+        Map<Long, Long> deletedThreadLatestSeqByRoot = new LinkedHashMap<>();
         for (DeleteCandidate candidate : candidates) {
             if (candidate.deleted()) {
                 alreadyDeletedSeqs.add(candidate.seq());
             } else {
                 toDeleteSeqs.add(candidate.seq());
+                if (candidate.threadRootSeq() != null && candidate.threadRootSeq() > 0) {
+                    deletedThreadLatestSeqByRoot.put(candidate.threadRootSeq(), candidate.seq());
+                }
             }
         }
         if (!toDeleteSeqs.isEmpty()) {
@@ -1765,6 +2179,11 @@ public class ConversationService {
                 for (Long seq : toDeleteSeqs) {
                     previewCache.invalidateByPrefix("chat:" + room + ":" + seq + ":");
                 }
+            }
+            for (var entry : deletedThreadLatestSeqByRoot.entrySet()) {
+                syncThreadState(room, entry.getKey());
+                events.publishEvent(new ConversationThreadChangedEvent(
+                        room, entry.getKey(), entry.getValue(), "deleted", System.nanoTime()));
             }
             touchRoom(room);
             events.publishEvent(new ConversationMessageUpdatedEvent(

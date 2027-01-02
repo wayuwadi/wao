@@ -230,6 +230,7 @@ public class ConversationController {
             Inbox inbox = raw.withPresence(activity, details).withTyping(typingByRoom);
             String etag = quotedHashEtag("inbox-v2-fallback:" + me + ":" + inbox.rooms() + ":" + inbox.people()
                     + ":" + inbox.calls() + ":" + inbox.latestClientVersion() + ":" + inbox.urgent()
+                    + ":" + inbox.threads()
                     + ":" + presenceSignature(activity, details) + typingSignature(typingByRoom));
             if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
                 ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
@@ -538,6 +539,36 @@ public class ConversationController {
             @RequestParam(required = false) Long before,
             @RequestParam(defaultValue = "50") int limit) {
         return ApiResponse.ok(service.threadMessages(actor(request), id, rootSeq, before, limit));
+    }
+
+    @PutMapping("/{id}/threads/{rootSeq}/read/{seq}")
+    public ApiResponse<Void> readThread(
+            HttpServletRequest request,
+            @PathVariable String id,
+            @PathVariable long rootSeq,
+            @PathVariable long seq) {
+        service.readThread(actor(request), id, rootSeq, seq);
+        return ApiResponse.ok(null);
+    }
+
+    @PatchMapping("/{id}/threads/{rootSeq}/organization")
+    public ApiResponse<Void> organizeThread(
+            HttpServletRequest request,
+            @PathVariable String id,
+            @PathVariable long rootSeq,
+            @RequestBody(required = false) cn.wayuwa.wao.dto.ChatBranchDtos.ThreadOrganizationRequest input) {
+        service.organizeThread(actor(request), id, rootSeq, input);
+        return ApiResponse.ok(null);
+    }
+
+    @PatchMapping("/{id}/threads/{rootSeq}/meta")
+    public ApiResponse<Void> updateThreadMeta(
+            HttpServletRequest request,
+            @PathVariable String id,
+            @PathVariable long rootSeq,
+            @RequestBody(required = false) cn.wayuwa.wao.dto.ChatBranchDtos.ThreadMetaRequest input) {
+        service.updateThreadMeta(actor(request), id, rootSeq, input);
+        return ApiResponse.ok(null);
     }
 
     @PostMapping("/{id}/messages")

@@ -284,21 +284,29 @@ public class ConversationEventStream {
         ChatAskAiService askService = chatAskAiServiceProvider == null
                 ? null : chatAskAiServiceProvider.getIfAvailable();
 
-        // messageBySeq 与 askService.hydrateForPage 按 (roomId, messageSeq) 只查一次。
+        // messageBySeq、attachments 与 askService.hydrateForPage 按 (roomId, messageSeq) 只查一次。
         ConversationMapper.Message sharedMessage = null;
         cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto sharedAiAsk = null;
+        List<ConversationMapper.AttachmentMeta> sharedAttachments = List.of();
         if (event.messageSeq() != null && event.messageSeq() > 0 && conversationMapper != null) {
             String probeMember = onlineRecipients.get(0);
             sharedMessage = conversationMapper.messageBySeq(event.roomId(), probeMember, event.messageSeq());
-            if (sharedMessage != null && askService != null
-                    && ("bot:" + ChatAskAiService.BOT_ID).equals(sharedMessage.senderId())) {
-                List<cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto> hydrated =
-                        askService.hydrateForPage(probeMember, event.roomId(), List.of(sharedMessage.seq()));
-                if (hydrated != null && !hydrated.isEmpty()) {
-                    sharedAiAsk = hydrated.get(0);
+            if (sharedMessage != null) {
+                List<ConversationMapper.AttachmentMeta> fetchedAttachments =
+                        conversationMapper.messageAttachments(event.roomId(), List.of(sharedMessage.seq()));
+                sharedAttachments = fetchedAttachments == null ? List.of() : fetchedAttachments;
+                if (askService != null
+                        && ("bot:" + ChatAskAiService.BOT_ID).equals(sharedMessage.senderId())) {
+                    List<cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto> hydrated =
+                            askService.hydrateForPage(probeMember, event.roomId(), List.of(sharedMessage.seq()));
+                    if (hydrated != null && !hydrated.isEmpty()) {
+                        sharedAiAsk = hydrated.get(0);
+                    }
                 }
             }
         }
+        String sharedTitle = conversationMapper == null
+                ? null : conversationMapper.threadStateTitle(event.roomId(), event.rootSeq());
 
         // computeThreadSummary 与序列化载荷按相同 joinedSeq 分组缓存复用。
         Map<Long, String> summaryPayloadByJoinedSeq = new HashMap<>();
@@ -319,8 +327,9 @@ public class ConversationEventStream {
                 boolean canCancel = recipientAiAsk != null && recipientAiAsk.canCancel();
                 String cacheKey = showNonce + ":" + canCancel;
                 ConversationMapper.Message msg = showNonce ? sharedMessage : stripNonce(sharedMessage);
+                List<ConversationMapper.AttachmentMeta> attachments = sharedAttachments;
                 String msgPayload = msgPayloadCache.computeIfAbsent(cacheKey,
-                        ignored -> encodeThreadMessagePayload(event, msg, recipientAiAsk));
+                        ignored -> encodeThreadMessagePayload(event, msg, recipientAiAsk, attachments));
                 for (SseEmitter emitter : group) {
                     dispatchSend(member, emitter, "thread_message", msgPayload);
                 }
@@ -329,11 +338,41 @@ public class ConversationEventStream {
             String summaryPayload = summaryPayloadByJoinedSeq.computeIfAbsent(joinedSeq, js -> {
                 cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary summary = convService == null
                         ? null : convService.computeThreadSummary(event.roomId(), js, event.rootSeq());
-                return encodeThreadSummaryPayload(event, summary);
+                return encodeThreadSummaryPayload(event, summary, sharedTitle);
             });
             for (SseEmitter emitter : group) {
                 dispatchSend(member, emitter, "thread_summary", summaryPayload);
             }
+        }
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onThreadRead(ConversationThreadReadEvent event) {
+        if (event == null || event.roomId() == null || event.rootSeq() <= 0 || clients.isEmpty()) return;
+        List<String> recipients = conversions == null
+                ? (conversationMapper == null
+                        ? List.of()
+                        : conversationMapper.roomActiveParticipantsForSeq(event.roomId(), event.rootSeq()))
+                : conversions.eligibleRecipients(event.roomId(), event.rootSeq());
+        if (recipients == null || recipients.isEmpty()) return;
+        String payload = encodeThreadReadPayload(event);
+        for (String member : recipients) {
+            Set<SseEmitter> group = clients.get(member);
+            if (group == null || group.isEmpty()) continue;
+            for (SseEmitter emitter : group) {
+                dispatchSend(member, emitter, "thread_read", payload);
+            }
+        }
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onThreadOrganized(ConversationThreadOrganizedEvent event) {
+        if (event == null || event.roomId() == null || event.memberId() == null || clients.isEmpty()) return;
+        Set<SseEmitter> group = clients.get(event.memberId());
+        if (group == null || group.isEmpty()) return;
+        String payload = encodeThreadOrganizedPayload(event);
+        for (SseEmitter emitter : group) {
+            dispatchSend(event.memberId(), emitter, "thread_organized", payload);
         }
     }
 
@@ -506,11 +545,13 @@ public class ConversationEventStream {
     private String encodeThreadMessagePayload(
             ConversationThreadChangedEvent event,
             ConversationMapper.Message message,
-            cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto aiAsk) {
+            cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto aiAsk,
+            List<ConversationMapper.AttachmentMeta> attachments) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("roomId", event.roomId());
         body.put("rootSeq", event.rootSeq());
         body.put("message", message);
+        body.put("attachments", attachments == null ? List.of() : attachments);
         if (aiAsk != null) {
             body.put("aiAsk", aiAsk);
         }
@@ -525,11 +566,49 @@ public class ConversationEventStream {
 
     private String encodeThreadSummaryPayload(
             ConversationThreadChangedEvent event,
-            cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary summary) {
+            cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary summary,
+            String title) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("roomId", event.roomId());
         body.put("rootSeq", event.rootSeq());
         body.put("threadSummary", summary);
+        if (title != null) {
+            body.put("title", title);
+        }
+        body.put("version", event.version());
+        try {
+            return json.writeValueAsString(body);
+        } catch (Exception ex) {
+            return "{\"roomId\":\"" + event.roomId() + "\",\"rootSeq\":" + event.rootSeq() + "}";
+        }
+    }
+
+    private String encodeThreadReadPayload(ConversationThreadReadEvent event) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("roomId", event.roomId());
+        body.put("rootSeq", event.rootSeq());
+        body.put("memberId", event.memberId());
+        body.put("readSeq", event.readSeq());
+        body.put("version", event.version());
+        try {
+            return json.writeValueAsString(body);
+        } catch (Exception ex) {
+            return "{\"roomId\":\"" + event.roomId() + "\",\"rootSeq\":" + event.rootSeq() + "}";
+        }
+    }
+
+    private String encodeThreadOrganizedPayload(ConversationThreadOrganizedEvent event) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("roomId", event.roomId());
+        body.put("rootSeq", event.rootSeq());
+        body.put("memberId", event.memberId());
+        body.put("completed", event.completed());
+        body.put("archived", event.archived());
+        body.put("pinned", event.pinned());
+        body.put("muted", event.muted());
+        body.put("flagged", event.flagged());
+        body.put("manualUnread", event.manualUnread());
+        body.put("readSeq", event.readSeq());
         body.put("version", event.version());
         try {
             return json.writeValueAsString(body);

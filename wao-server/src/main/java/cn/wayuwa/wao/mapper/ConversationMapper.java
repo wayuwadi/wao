@@ -484,7 +484,7 @@ public interface ConversationMapper {
                COALESCE(u.unread, 0) AS unread,
                u.first_unread_seq,
                u.latest_unread_seq,
-               p.flagged,p.label,p.manual_unread,COALESCE(p.completed_seq=r.last_seq,FALSE) AS completed,
+               p.flagged,p.label,p.manual_unread,COALESCE(p.completed_seq>=COALESCE(m.seq,p.joined_seq),FALSE) AS completed,
                r.description,r.avatar_text,r.avatar_color,r.avatar_outline,r.avatar_version,
                COALESCE(NULLIF(r.room_kind,''), CASE WHEN r.direct_key IS NOT NULL THEN 'direct' ELSE 'group' END) AS room_kind,
                (r.direct_key IS NOT NULL AND r.direct_key=#{selfDirectKey} AND NOT EXISTS (
@@ -1065,13 +1065,13 @@ public interface ConversationMapper {
         """)
     int change(String room, long seq, String me, int revision, String body, boolean recall);
 
-    @Delete("""
-        DELETE primary_file, extra_file FROM im_message m
-        LEFT JOIN im_attachment primary_file ON primary_file.room_id=m.room_id AND primary_file.seq=m.seq
-        LEFT JOIN im_message_attachment extra_file ON extra_file.room_id=m.room_id AND extra_file.seq=m.seq
-        WHERE m.room_id=#{room} AND m.seq=#{seq}
-        """)
-    void dropMessageAttachments(String room, long seq);
+    @Delete("DELETE FROM im_message_attachment WHERE room_id=#{room} AND seq=#{seq}")
+    void dropAllExtraAttachments(String room, long seq);
+
+    default void dropMessageAttachments(String room, long seq) {
+        dropPrimaryAttachment(room, seq);
+        dropAllExtraAttachments(room, seq);
+    }
 
     @Delete("DELETE FROM im_reaction WHERE room_id=#{room} AND seq=#{seq} AND (#{me} IS NULL OR member_id=#{me})")
     void clearReactions(String room, long seq, String me);
@@ -1565,11 +1565,21 @@ public interface ConversationMapper {
         """)
     int countActiveMessages(@Param("room") String room, @Param("seqs") java.util.Collection<Long> seqs);
 
-    record DeleteCandidate(long seq, boolean deleted) {}
+    record DeleteCandidate(long seq, boolean deleted, Long threadRootSeq) {
+        @AutomapConstructor
+        public DeleteCandidate(long seq, boolean deleted, Long threadRootSeq) {
+            this.seq = seq;
+            this.deleted = deleted;
+            this.threadRootSeq = threadRootSeq;
+        }
+        public DeleteCandidate(long seq, boolean deleted) {
+            this(seq, deleted, null);
+        }
+    }
 
     @Select("""
         <script>
-        SELECT seq, deleted FROM im_message
+        SELECT seq, deleted, thread_root_seq FROM im_message
         WHERE room_id = #{room} AND seq IN
         <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
         ORDER BY seq ASC
@@ -1595,4 +1605,364 @@ public interface ConversationMapper {
 
     @Select("SELECT EXISTS(SELECT 1 FROM im_message WHERE room_id = #{room} AND seq = #{seq} AND deleted)")
     boolean isMessageDeleted(@Param("room") String room, @Param("seq") long seq);
+
+    // ==================== chat-branch-v2: 分支收件箱、已读游标与完成/归档 ====================
+
+    record InboxThreadStamp(
+            long stateCount,
+            long sumLastSeq,
+            long sumReplyCount,
+            LocalDateTime maxStateUpdatedAt,
+            long titleLenSum,
+            long partCount,
+            long sumReadSeq,
+            long sumCompletedSeq,
+            long flagsSum,
+            LocalDateTime maxPartUpdatedAt) {}
+
+    @Select("""
+        SELECT COUNT(ts.root_seq) AS state_count,
+               COALESCE(SUM(ts.last_seq), 0) AS sum_last_seq,
+               COALESCE(SUM(ts.reply_count), 0) AS sum_reply_count,
+               MAX(ts.updated_at) AS max_state_updated_at,
+               COALESCE(SUM(CHAR_LENGTH(COALESCE(ts.title, '')) + CHAR_LENGTH(COALESCE(ts.last_preview, ''))), 0) AS title_len_sum,
+               COUNT(tp.member_id) AS part_count,
+               COALESCE(SUM(COALESCE(tp.read_seq, 0)), 0) AS sum_read_seq,
+               COALESCE(SUM(COALESCE(tp.completed_seq, 0)), 0) AS sum_completed_seq,
+               COALESCE(SUM(
+                   (CASE WHEN tp.archived THEN 1 ELSE 0 END)
+                 + (CASE WHEN tp.pinned THEN 2 ELSE 0 END)
+                 + (CASE WHEN tp.muted THEN 4 ELSE 0 END)
+                 + (CASE WHEN tp.flagged THEN 8 ELSE 0 END)
+                 + (CASE WHEN tp.manual_unread THEN 16 ELSE 0 END)
+               ), 0) AS flags_sum,
+               MAX(tp.updated_at) AS max_part_updated_at
+        FROM im_participant p
+        JOIN im_room r ON r.id=p.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
+        JOIN im_thread_state ts ON ts.room_id=p.room_id AND ts.root_seq>p.joined_seq
+        LEFT JOIN im_thread_participant tp
+          ON tp.room_id=ts.room_id AND tp.root_seq=ts.root_seq AND tp.member_id=p.member_id
+        WHERE p.member_id=#{me}
+        """)
+    InboxThreadStamp inboxThreadStamp(@Param("me") String me);
+
+    record ThreadStateAgg(
+            long lastSeq,
+            int replyCount,
+            String lastSenderId,
+            String lastPreview,
+            LocalDateTime updatedAt) {}
+
+    @Select("""
+        SELECT agg.last_seq,
+               agg.reply_count,
+               COALESCE(lm.sender_id, CASE WHEN lm.bot_id IS NOT NULL THEN CONCAT('bot:', lm.bot_id) ELSE NULL END) AS last_sender_id,
+               CASE
+                   WHEN lm.media_type LIKE 'image/%' THEN COALESCE(NULLIF(LEFT(lm.body, 160), ''), '[图片]')
+                   WHEN lm.file_name IS NOT NULL THEN COALESCE(NULLIF(LEFT(lm.body, 160), ''), LEFT(lm.file_name, 160))
+                   ELSE LEFT(COALESCE(lm.body, ''), 160)
+               END AS last_preview,
+               lm.created_at AS updated_at
+        FROM (
+            SELECT MAX(seq) AS last_seq, COUNT(*) AS reply_count
+            FROM im_message
+            WHERE room_id=#{room} AND thread_root_seq=#{rootSeq} AND NOT deleted AND NOT recalled
+        ) agg
+        JOIN im_message lm ON lm.room_id=#{room} AND lm.seq=agg.last_seq
+        """)
+    ThreadStateAgg computeThreadStateAgg(@Param("room") String room, @Param("rootSeq") long rootSeq);
+
+    @Insert("""
+        INSERT INTO im_thread_state(room_id, root_seq, title, last_seq, reply_count, last_sender_id, last_preview, updated_at)
+        VALUES(#{room}, #{rootSeq}, NULL, #{lastSeq}, #{replyCount}, #{lastSenderId}, #{lastPreview}, #{updatedAt})
+        ON DUPLICATE KEY UPDATE
+            last_seq=#{lastSeq},
+            reply_count=#{replyCount},
+            last_sender_id=#{lastSenderId},
+            last_preview=#{lastPreview},
+            updated_at=#{updatedAt}
+        """)
+    void upsertThreadState(
+            @Param("room") String room,
+            @Param("rootSeq") long rootSeq,
+            @Param("lastSeq") long lastSeq,
+            @Param("replyCount") int replyCount,
+            @Param("lastSenderId") String lastSenderId,
+            @Param("lastPreview") String lastPreview,
+            @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Update("""
+        UPDATE im_thread_state
+        SET last_seq=0, reply_count=0, last_sender_id=NULL, last_preview='', updated_at=NOW(6)
+        WHERE room_id=#{room} AND root_seq=#{rootSeq}
+        """)
+    void resetThreadStateEmpty(@Param("room") String room, @Param("rootSeq") long rootSeq);
+
+    @Insert("""
+        INSERT INTO im_thread_state(room_id, root_seq, title, last_seq, reply_count, last_sender_id, last_preview, updated_at)
+        VALUES(#{room}, #{rootSeq}, #{title}, 0, 0, NULL, '', NOW(6))
+        ON DUPLICATE KEY UPDATE title=#{title}, updated_at=NOW(6)
+        """)
+    void upsertThreadTitle(@Param("room") String room, @Param("rootSeq") long rootSeq, @Param("title") String title);
+
+    @Select("SELECT title FROM im_thread_state WHERE room_id=#{room} AND root_seq=#{rootSeq}")
+    String threadStateTitle(@Param("room") String room, @Param("rootSeq") long rootSeq);
+
+    record ThreadStateRow(
+            String roomId,
+            long rootSeq,
+            String title,
+            long lastSeq,
+            int replyCount,
+            String lastSenderId,
+            String lastPreview,
+            LocalDateTime updatedAt) {}
+
+    @Select("""
+        SELECT room_id, root_seq, title, last_seq, reply_count, last_sender_id, last_preview, updated_at
+        FROM im_thread_state
+        WHERE room_id=#{room} AND root_seq=#{rootSeq}
+        """)
+    ThreadStateRow threadState(@Param("room") String room, @Param("rootSeq") long rootSeq);
+
+    record ThreadParticipantState(
+            String roomId,
+            long rootSeq,
+            String memberId,
+            long readSeq,
+            Long completedSeq,
+            boolean archived,
+            boolean pinned,
+            boolean muted,
+            boolean flagged,
+            boolean manualUnread) {}
+
+    @Select("""
+        SELECT room_id, root_seq, member_id, read_seq, completed_seq, archived, pinned, muted, flagged, manual_unread
+        FROM im_thread_participant
+        WHERE room_id=#{room} AND root_seq=#{rootSeq} AND member_id=#{me}
+        """)
+    ThreadParticipantState threadParticipantState(
+            @Param("room") String room, @Param("rootSeq") long rootSeq, @Param("me") String me);
+
+    @Select("""
+        <script>
+        SELECT room_id, root_seq, member_id, read_seq, completed_seq, archived, pinned, muted, flagged, manual_unread
+        FROM im_thread_participant
+        WHERE room_id=#{room} AND member_id=#{me} AND root_seq IN
+        <foreach collection="rootSeqs" item="rootSeq" open="(" close=")" separator=",">#{rootSeq}</foreach>
+        </script>
+        """)
+    List<ThreadParticipantState> threadParticipantStatesForRoots(
+            @Param("room") String room, @Param("me") String me, @Param("rootSeqs") java.util.Collection<Long> rootSeqs);
+
+    @Insert("""
+        INSERT INTO im_thread_participant(
+            room_id, root_seq, member_id, read_seq, completed_seq, archived, pinned, muted, flagged, manual_unread, updated_at
+        )
+        VALUES(#{room}, #{rootSeq}, #{me}, #{seq}, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, NOW(6))
+        ON DUPLICATE KEY UPDATE
+            read_seq=GREATEST(read_seq, #{seq}),
+            manual_unread=FALSE,
+            updated_at=NOW(6)
+        """)
+    void upsertThreadRead(
+            @Param("room") String room, @Param("rootSeq") long rootSeq, @Param("me") String me, @Param("seq") long seq);
+
+    @Insert("""
+        INSERT INTO im_thread_participant(
+            room_id, root_seq, member_id, read_seq, completed_seq, archived, pinned, muted, flagged, manual_unread, updated_at
+        )
+        VALUES(
+            #{room}, #{rootSeq}, #{me},
+            #{readSeq},
+            #{insertCompletedSeq},
+            COALESCE(#{archived}, FALSE),
+            COALESCE(#{pinned}, FALSE),
+            COALESCE(#{muted}, FALSE),
+            COALESCE(#{flagged}, FALSE),
+            COALESCE(#{manualUnread}, FALSE),
+            NOW(6)
+        )
+        ON DUPLICATE KEY UPDATE
+            read_seq=GREATEST(read_seq, #{readSeq}),
+            completed_seq=CASE
+                WHEN #{completed} IS NULL THEN completed_seq
+                WHEN #{completed} THEN #{completedSeq}
+                ELSE NULL
+            END,
+            archived=COALESCE(#{archived}, archived),
+            pinned=COALESCE(#{pinned}, pinned),
+            muted=COALESCE(#{muted}, muted),
+            flagged=COALESCE(#{flagged}, flagged),
+            manual_unread=COALESCE(#{manualUnread}, manual_unread),
+            updated_at=NOW(6)
+        """)
+    void upsertThreadOrganization(
+            @Param("room") String room,
+            @Param("rootSeq") long rootSeq,
+            @Param("me") String me,
+            @Param("readSeq") long readSeq,
+            @Param("completed") Boolean completed,
+            @Param("completedSeq") long completedSeq,
+            @Param("insertCompletedSeq") Long insertCompletedSeq,
+            @Param("archived") Boolean archived,
+            @Param("pinned") Boolean pinned,
+            @Param("muted") Boolean muted,
+            @Param("flagged") Boolean flagged,
+            @Param("manualUnread") Boolean manualUnread);
+
+    record ThreadParticipantReadRow(
+            String memberId,
+            String name,
+            long joinedSeq,
+            long readSeq) {}
+
+    @Select("""
+        SELECT p.member_id,
+               COALESCE(m.name, p.member_id) AS name,
+               p.joined_seq,
+               COALESCE(tp.read_seq, p.joined_seq) AS read_seq
+        FROM im_participant p
+        JOIN member m ON m.id = p.member_id
+        LEFT JOIN im_thread_participant tp
+          ON tp.room_id = p.room_id AND tp.root_seq = #{rootSeq} AND tp.member_id = p.member_id
+        WHERE p.room_id = #{room}
+          AND p.joined_seq < #{rootSeq}
+        ORDER BY m.id
+        """)
+    List<ThreadParticipantReadRow> threadParticipantReads(@Param("room") String room, @Param("rootSeq") long rootSeq);
+
+    record ThreadReplyParticipantHint(String senderId, String body) {}
+
+    @Select("""
+        SELECT sender_id, body
+        FROM im_message
+        WHERE room_id = #{room}
+          AND thread_root_seq = #{rootSeq}
+          AND seq > #{joinedSeq}
+          AND NOT deleted
+          AND NOT recalled
+        ORDER BY seq ASC
+        """)
+    List<ThreadReplyParticipantHint> threadReplyParticipantHints(
+            @Param("room") String room, @Param("rootSeq") long rootSeq, @Param("joinedSeq") long joinedSeq);
+
+    record ThreadInboxRow(
+            String roomId,
+            String roomTitle,
+            boolean roomDirect,
+            long joinedSeq,
+            long rootSeq,
+            String rootSenderId,
+            String rootBotId,
+            String rootAuthor,
+            String rootPreview,
+            String rootMetaJson,
+            String title,
+            long lastSeq,
+            int replyCount,
+            String lastSenderId,
+            String latestSenderName,
+            String latestPreview,
+            LocalDateTime updatedAt,
+            long readSeq,
+            long unread,
+            boolean manualUnread,
+            boolean pinned,
+            boolean muted,
+            boolean flagged,
+            boolean completed,
+            boolean archived,
+            boolean repliedByMe) {}
+
+    @Select("""
+        SELECT ts.room_id,
+               r.title AS room_title,
+               (r.direct_key IS NOT NULL) AS room_direct,
+               p.joined_seq,
+               ts.root_seq,
+               root.sender_id AS root_sender_id,
+               root.bot_id AS root_bot_id,
+               COALESCE(root.bot_name, ra.name, '成员') AS root_author,
+               CASE
+                   WHEN root.media_type LIKE 'image/%' THEN COALESCE(NULLIF(LEFT(root.body, 120), ''), '[图片]')
+                   WHEN root.file_name IS NOT NULL THEN COALESCE(NULLIF(LEFT(root.body, 120), ''), LEFT(root.file_name, 120))
+                   ELSE LEFT(COALESCE(root.body, ''), 120)
+               END AS root_preview,
+               root.meta_json AS root_meta_json,
+               ts.title,
+               ts.last_seq,
+               ts.reply_count,
+               ts.last_sender_id,
+               COALESCE(lm.bot_name, lma.name, '成员') AS latest_sender_name,
+               ts.last_preview AS latest_preview,
+               ts.updated_at,
+               COALESCE(tp.read_seq, p.joined_seq) AS read_seq,
+               COALESCE((
+                   SELECT COUNT(*)
+                   FROM im_message um
+                   WHERE um.room_id = ts.room_id
+                     AND um.thread_root_seq = ts.root_seq
+                     AND um.seq > COALESCE(tp.read_seq, p.joined_seq)
+                     AND (um.sender_id IS NULL OR um.sender_id <> #{me})
+                     AND NOT um.recalled
+                     AND NOT um.deleted
+               ), 0) AS unread,
+               COALESCE(tp.manual_unread, FALSE) AS manual_unread,
+               COALESCE(tp.pinned, FALSE) AS pinned,
+               COALESCE(tp.muted, FALSE) AS muted,
+               COALESCE(tp.flagged, FALSE) AS flagged,
+               COALESCE(tp.completed_seq >= ts.last_seq, FALSE) AS completed,
+               COALESCE(tp.archived, FALSE) AS archived,
+               EXISTS(
+                   SELECT 1
+                   FROM im_message rm
+                   WHERE rm.room_id = ts.room_id
+                     AND rm.thread_root_seq = ts.root_seq
+                     AND rm.sender_id = #{me}
+                     AND rm.seq > p.joined_seq
+                     AND NOT rm.recalled
+                     AND NOT rm.deleted
+               ) AS replied_by_me
+        FROM im_participant p
+        JOIN im_room r ON r.id = p.room_id AND NOT r.dissolved AND r.room_kind <> 'topic'
+        JOIN im_thread_state ts ON ts.room_id = p.room_id AND ts.root_seq > p.joined_seq AND ts.reply_count >= 1
+        JOIN im_message root ON root.room_id = ts.room_id AND root.seq = ts.root_seq AND NOT root.deleted AND NOT root.recalled
+        LEFT JOIN member ra ON ra.id = root.sender_id
+        LEFT JOIN im_message lm ON lm.room_id = ts.room_id AND lm.seq = ts.last_seq
+        LEFT JOIN member lma ON lma.id = lm.sender_id
+        LEFT JOIN im_thread_participant tp
+          ON tp.room_id = ts.room_id AND tp.root_seq = ts.root_seq AND tp.member_id = p.member_id
+        WHERE p.member_id = #{me}
+        ORDER BY COALESCE(tp.pinned, FALSE) DESC, ts.updated_at DESC, ts.room_id ASC, ts.root_seq DESC
+        """)
+    List<ThreadInboxRow> inboxThreadRows(@Param("me") String me);
+
+    record ThreadInboxReplyRow(
+            long seq,
+            long threadRootSeq,
+            String senderId,
+            String botId,
+            String botName,
+            String body,
+            String metaJson) {}
+
+    @Select("""
+        <script>
+        SELECT seq, thread_root_seq, sender_id, bot_id, bot_name, body, meta_json
+        FROM im_message
+        WHERE room_id = #{room}
+          AND seq &gt; #{joinedSeq}
+          AND NOT deleted
+          AND NOT recalled
+          AND thread_root_seq IN
+          <foreach collection="rootSeqs" item="rootSeq" open="(" close=")" separator=",">#{rootSeq}</foreach>
+        ORDER BY seq ASC
+        </script>
+        """)
+    List<ThreadInboxReplyRow> threadInboxRepliesForRoots(
+            @Param("room") String room,
+            @Param("joinedSeq") long joinedSeq,
+            @Param("rootSeqs") java.util.Collection<Long> rootSeqs);
 }

@@ -176,10 +176,11 @@ class ChatBranchThreadIntegrationTest {
                 )
                 """);
 
-        // 执行真实 V257 与 V263 Flyway 脚本（im_message 已包含 V262 软删除列）
+        // 执行真实 V257、V263 与 V268 Flyway 脚本（im_message 已包含 V262 软删除列）
         for (String path : List.of(
                 "db/migration/V257__group_orca_twin.sql",
-                "db/migration/V263__im_message_branch_thread.sql")) {
+                "db/migration/V263__im_message_branch_thread.sql",
+                "db/migration/V268__im_thread_inbox_and_read_state.sql")) {
             String sql = new ClassPathResource(path).getContentAsString(StandardCharsets.UTF_8);
             for (String stmt : sql.split(";")) {
                 String trimmed = stmt.replaceAll("(?m)^--.*$", "").trim();
