@@ -2336,6 +2336,7 @@
   .im .im-send-status .ri-loader-4-line { display: inline-block; animation: im-spin 1s linear infinite; }
 }
 .im-receipt-members { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); width: min(280px,70vw); overflow-wrap: anywhere; }
+.im-receipt-members.is-compact { width: min(240px, 70vw); max-width: 240px; }
 .im-receipt-members section { max-height: 220px; overflow: auto; padding: 4px 10px; }
 .im-receipt-members section + section { border-left: 1px solid var(--wao-line); }
 .im-receipt-members section div { margin-top: 8px; }
@@ -3276,13 +3277,20 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
 
 .im-branch-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--wao-space-1);
   flex: none;
   padding: 10px var(--wao-space-2);
   border-bottom: 1px solid var(--wao-line);
   background: var(--wao-branch-drawer-bg);
+}
+.im-branch-head-main {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .im-branch-title-group {
   display: inline-flex;
@@ -3295,18 +3303,114 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
   font-size: var(--wao-font-section);
   flex: none;
 }
+.im button.im-branch-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 4px;
+  margin: -2px 0 -2px -4px;
+  border: 0;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text);
+  text-align: start;
+  cursor: pointer;
+}
+.im button.im-branch-title-btn:hover {
+  background: var(--wao-bg-hover);
+}
 .im-branch-title {
   font-size: var(--wao-font-body);
   font-weight: var(--wao-weight-heading);
   color: var(--wao-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.im-branch-title-edit-icon {
+  flex: none;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  opacity: 0.7;
+}
+.im button.im-branch-title-btn:hover .im-branch-title-edit-icon {
+  opacity: 1;
+  color: var(--wao-primary-text);
+}
+.im-branch-title-form {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.im-branch-title-input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--wao-primary);
+  border-radius: var(--wao-radius-control-inner);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  box-sizing: border-box;
+}
+.im-branch-room-sub {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-inline-start: 22px;
+}
+.im-branch-title-error {
+  margin: 2px 0 0 22px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-danger-strong);
 }
 .im-branch-count {
+  flex: none;
   padding: 1px 7px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-branch-pill-bg);
   color: var(--wao-branch-pill-text);
   font-size: var(--wao-font-caption);
   font-weight: 500;
+}
+.im-branch-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.im button.im-branch-head-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.im button.im-branch-head-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.im button.im-branch-head-btn.is-completed {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+.im button.im-branch-head-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 .im button.im-branch-close {
   flex: none;
@@ -3556,8 +3660,50 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
   color: var(--wao-text-3);
   font-variant-numeric: tabular-nums;
 }
+.im-branch-bubble-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.im-branch-msg.is-own .im-branch-bubble-row {
+  justify-content: flex-end;
+}
+.im-branch-bubble-row .im-receipt {
+  position: static;
+  right: auto;
+  bottom: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.im-branch-bubble-row .im-receipt:hover {
+  background: var(--wao-bg-hover);
+}
+.im-branch-bubble-row .im-receipt:not([data-status="未读"]) {
+  color: var(--wao-primary-text);
+}
+.im-receipt-label {
+  font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
+}
 .im-branch-bubble {
   max-width: 92%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   padding: 9px 12px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
@@ -3572,6 +3718,84 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
   border-color: transparent;
   background: var(--wao-branch-me-bg);
   color: var(--wao-branch-me-text);
+}
+.im-branch-text-body {
+  min-width: 0;
+}
+.im-branch-text-body .im-body,
+.im-branch-text-body .im-formatted {
+  margin: 0;
+}
+.im-branch-text-body .im-formatted > p:first-child {
+  margin-top: 0;
+}
+.im-branch-text-body .im-formatted > p:last-child {
+  margin-bottom: 0;
+}
+.im-branch-inline-text {
+  display: inline;
+}
+.im-branch-media-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.im-branch-media-grid .im-image-open {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  overflow: hidden;
+  background: var(--wao-bg-sub);
+  cursor: zoom-in;
+}
+.im-branch-media-grid .im-image-open img {
+  display: block;
+  max-width: min(220px, 100%);
+  max-height: 180px;
+  object-fit: cover;
+  border-radius: var(--wao-radius-control);
+}
+.im-branch-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.im button.im-branch-quote-ref {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-left: 2px solid var(--wao-primary);
+  border-radius: var(--wao-radius-control-inner);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  text-align: start;
+  cursor: pointer;
+}
+.im button.im-branch-quote-ref:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+}
+.im button.im-branch-quote-ref:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+.im-branch-quote-author {
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text-2);
+}
+.im-branch-quote-text {
+  width: 100%;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 分支抽屉内同款精致淡青 ✨分身 / ✨AI 卡片（绝不降级为普通灰气泡） */
@@ -3597,6 +3821,123 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
   padding: 10px 12px 14px;
   border-top: 1px solid var(--wao-line);
   background: var(--wao-branch-drawer-bg);
+}
+.im-branch-composer.is-dragging {
+  outline: 2px dashed var(--wao-primary);
+  outline-offset: -4px;
+  background: var(--wao-primary-soft);
+}
+.im-branch-quote-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 8px;
+  border-left: 2px solid var(--wao-primary);
+  border-radius: var(--wao-radius-control-inner);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+}
+.im-branch-quote-bar-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.im button.im-branch-quote-bar-close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--wao-text-2);
+  cursor: pointer;
+}
+.im button.im-branch-quote-bar-close:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.im-branch-draft-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.im-branch-draft-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-size: var(--wao-font-caption);
+}
+.im-branch-draft-file-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.im-branch-draft-file-size {
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+}
+.im button.im-branch-draft-file-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--wao-text-2);
+  cursor: pointer;
+}
+.im button.im-branch-draft-file-remove:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.im-branch-tools-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.im button.im-branch-tool-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-section);
+  cursor: pointer;
+}
+.im button.im-branch-tool-btn:hover:not(:disabled),
+.im button.im-branch-tool-btn.is-active {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.im button.im-branch-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.im-branch-file-input {
+  display: none;
 }
 .im-branch-mention-picker {
   position: absolute;
@@ -3723,7 +4064,7 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
 .im button.im-branch-send-btn {
   flex: none;
   min-width: 64px;
-  min-height: 40px;
+  min-height: 32px;
   padding: 0 14px;
   border: 1px solid var(--wao-primary);
   border-radius: var(--wao-radius-control);
