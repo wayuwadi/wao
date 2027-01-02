@@ -201,6 +201,8 @@ class ConversationMessageDeleteIntegrationTest {
         jdbc.execute("CREATE TABLE im_member_client (member_id VARCHAR(32) PRIMARY KEY, client_version VARCHAR(64), client_platform VARCHAR(16), updated_at TIMESTAMP)");
         jdbc.execute("CREATE TABLE im_call_peer (room_id VARCHAR(32) NOT NULL, member_id VARCHAR(32) NOT NULL, endpoint VARCHAR(64) NOT NULL, video BOOLEAN NOT NULL DEFAULT FALSE, expires_at TIMESTAMP NOT NULL)");
         jdbc.execute("CREATE TABLE im_iphone_push (session_pk CHAR(36) PRIMARY KEY, token_hash CHAR(64) NOT NULL, ciphertext VARBINARY(256) NOT NULL, nonce VARBINARY(32) NOT NULL, binding CHAR(32) NOT NULL, topic VARCHAR(128) NOT NULL, environment VARCHAR(16) NOT NULL)");
+        jdbc.execute("CREATE TABLE im_thread_state (room_id VARCHAR(32) NOT NULL, root_seq BIGINT NOT NULL, title VARCHAR(80) NULL, last_seq BIGINT NOT NULL DEFAULT 0, reply_count INT NOT NULL DEFAULT 0, last_sender_id VARCHAR(64) NULL, last_preview VARCHAR(160) NOT NULL DEFAULT '', updated_at TIMESTAMP NOT NULL, PRIMARY KEY (room_id, root_seq))");
+        jdbc.execute("CREATE TABLE im_thread_participant (room_id VARCHAR(32) NOT NULL, root_seq BIGINT NOT NULL, member_id VARCHAR(32) NOT NULL, read_seq BIGINT NOT NULL DEFAULT 0, completed_seq BIGINT NULL, archived BOOLEAN NOT NULL DEFAULT FALSE, pinned BOOLEAN NOT NULL DEFAULT FALSE, muted BOOLEAN NOT NULL DEFAULT FALSE, flagged BOOLEAN NOT NULL DEFAULT FALSE, manual_unread BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMP NOT NULL, PRIMARY KEY (room_id, root_seq, member_id))");
 
         jdbc.update("""
                 INSERT INTO member(id,name,initial,color,role) VALUES

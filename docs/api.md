@@ -145,8 +145,31 @@ WAO 全部「问 AI」入口（聊天右键一键问 AI、全局 WAO AI 弹窗�
 - **`POST /api/conversations/{id}/messages/{seq}/ask-ai`**：`AskAiRequest` 同步支持可选 `threadRootSeq` 与 `includeRecentContext?: boolean`（缺省 `false`，仅主聊生效且硬夹紧 `≤5` 条）；若目标消息本身处于分支内亦自动继承其 `threadRootSeq`，`ChatAskAiService` 严格仅装载本分支上下文，回答落入同一 `thread_root_seq`。
 - **数字分身 100% 纯净分支上下文隔离**：`GroupOrcaTwinService` 在触发消息满足 `thread_root_seq != null` 时严禁调用 `selectRecentGroupContext`，严格按顺序仅装载 `[原提问 Q（若根为分身/AI 首答卡）] + [根消息 R] + [本分支内按 seq 升序近期消息（≤20 条）]`，并仅在同分支内继承 `previousChatId`，回答与状态演化均落入同一 `thread_root_seq`。
 - **SSE 增量事件（复用 `GET /api/conversations/events`）**：
-  - `thread_message`：`{ roomId, rootSeq, message, aiAsk?, action, version }` — 仅实时刷新打开的对应分支抽屉/页面，绝不写入主聊流；
-  - `thread_summary`：`{ roomId, rootSeq, threadSummary, version }` — 实时更新主聊中该根消息正下方的摘要胶囊计数、参与人与 `generating` 呼吸态。
+  - `thread_message`：`{ roomId, rootSeq, message, attachments?, aiAsk?, action, version }` — 仅实时刷新打开的对应分支抽屉/页面，绝不写入主聊流；
+  - `thread_summary`：`{ roomId, rootSeq, threadSummary, title?, version }` — 实时更新主聊中该根消息正下方的摘要胶囊计数、参与人、标题与 `generating` 呼吸态；
+  - `thread_read`：`{ roomId, rootSeq, memberId, readSeq, version }` — 广播分支独立已读游标推进；
+  - `thread_organized`：`{ roomId, rootSeq, memberId, completed, archived, pinned, muted, flagged, manualUnread, readSeq, version }` — 仅推送给操作人本人多端连接。
+
+## 聊天「分支回复」收件箱、已读与完成归档扩展（`chat-branch-v2`）
+
+在 `chat-branch-v1` 基础上 100% 向后兼容增量演进（Flyway `V268__im_thread_inbox_and_read_state.sql` 新增 `im_thread_state` 与 `im_thread_participant`，0 改 `im_room`，**严禁**往 `Inbox.rooms` 写入伪造分支房间，确保旧版 `wao-ios` `Room.isGroup` 0 破坏）。迁移时幂等回填存量分支快照，并将现有可见成员的 `im_thread_participant.read_seq` 初始化为 `thread.last_seq`，上线瞬间 0 历史未读红点，新回复准确产生未读。未新增工作区令牌、MCP 或 CLI 权限。
+
+- **`GET /api/conversations` 增量字段 `Inbox.threads: ThreadInboxItem[]`**：
+  - 返回全部当前成员可见且 `replyCount >= 1` 的活跃分支（按 `pinned DESC, updatedAt DESC, roomId ASC, rootSeq DESC` 排序），并纳入 `inboxStamp()` 保持强 ETag / 304 精准命中。
+  - 每条 `ThreadInboxItem` 字段：
+    `{ roomId, roomTitle, roomDirect, rootSeq, rootAuthor, rootPreview, title?, lastSeq, replyCount, latestPreview, latestSenderName, updatedAt, readSeq, unread, manualUnread, pinned, muted, flagged, completed, archived, relatedToMe, boundTwinName?, boundAi, generating }`。
+  - `relatedToMe` 为 `true` 当且仅当本人为根消息作者、在该分支回复过、在该分支被 `@` 提及，或存在显式 `im_thread_participant` 的置顶/标记/手动未读；前端主列表默认过滤 `roomDirect || relatedToMe`，「分支」分组可切看全部群分支。
+  - 「完成」与「归档」分两档：`completed` 基于 `completed_seq >= last_seq`，收到新回复 `last_seq > completed_seq` 时自动重开（`completed = false`）；`archived` 为彻底静音收纳，收到新回复仍保持 `archived = true`，仅显式恢复后退出归档。
+- **`GET /api/conversations/{id}/threads/{rootSeq}/messages` 增量字段**：
+  - `ThreadPage` 新增可选字段：`title?: string | null`、`participants: ThreadParticipantReadDto[]`（`{ memberId, name, joinedSeq, readSeq }`，群聊仅计分支回复参与者 + 根消息作者 + 分支内被 `@` 真人成员，私聊含双方真人成员，严格排除 Bot/数字分身）、`completed`、`archived`、`pinned`、`muted`、`flagged`。
+  - `ThreadSummary` 新增可选字段：`latestSeq`、`unread`、`completed`、`archived`。
+- **`PUT /api/conversations/{id}/threads/{rootSeq}/read/{seq}`**：单调递增更新当前成员在该分支的 `read_seq = GREATEST(read_seq, seq)`，清除 `manual_unread = FALSE`，并广播 SSE `thread_read`。
+- **`PATCH /api/conversations/{id}/threads/{rootSeq}/organization`**：请求体 `{ completed?, archived?, pinned?, muted?, flagged?, unread? }`；标记 `completed = true` 或 `archived = true` 时同步推进 `read_seq = thread.last_seq` 并清 `manual_unread = FALSE`，推送 SSE `thread_organized` 给操作人本人连接。
+- **`PATCH /api/conversations/{id}/threads/{rootSeq}/meta`**：请求体 `{ title }`（去首尾空格，`<= 40` 字，空串清空为 `null`；超长返回 HTTP `400`），推送 SSE `thread_summary`。
+- **同批修复 3 处既有缺陷**：
+  1. `alsoSendToMain = true` 附带图片/文件发送时，同步复制主附件与扩展附件到主聊 `mainSyncSeq`，主聊不丢图；
+  2. SSE `thread_message` 补齐 `attachments` 列表；编辑、撤回或软删除分支消息时同步刷新 `im_thread_state` 并补发 `thread_message` / `thread_summary` 实时增减计数；
+  3. 父会话 `completed` 改为对比主聊最新非分支可见消息序号（`thread_root_seq IS NULL AND NOT deleted`），避免分支 `advanceSeqOnly()` 误重开已完成父会话。
 
 ## 聊天「正在输入中」实时状态（`typing-v1`）
 
