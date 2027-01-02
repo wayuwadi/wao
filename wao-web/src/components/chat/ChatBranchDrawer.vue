@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import * as im from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
+import { toast } from '@/composables/toast'
 import { useChatMediaDraft } from '@/composables/useChatMediaDraft'
 import { chatEmojiPack, prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 import { chatImageType } from '@/utils/chatImage'
@@ -682,15 +683,53 @@ async function saveTitle() {
 
 async function toggleThreadCompleted() {
   if (organizingCompleted.value) return
-  const nextCompleted = !threadCompleted.value
+  const prevCompleted = threadCompleted.value
+  const prevArchived = threadArchived.value
+  const isDone = prevCompleted || prevArchived
+  const nextCompleted = !isDone
+  const roomId = props.roomId
+  const rootSeq = props.rootSeq
   organizingCompleted.value = true
   try {
-    await store.organizeThread(props.roomId, props.rootSeq, {
+    await store.organizeThread(roomId, rootSeq, {
       completed: nextCompleted,
       ...(nextCompleted ? {} : { archived: false }),
     })
     threadCompleted.value = nextCompleted
     if (!nextCompleted) threadArchived.value = false
+    if (nextCompleted) {
+      toast('分支已标记完成', 'ri-check-line', {
+        key: `branch-org:${roomId}:${rootSeq}`,
+        duration: 4000,
+        action: {
+          label: '撤销',
+          run: async () => {
+            await store.organizeThread(roomId, rootSeq, { completed: false })
+            if (props.roomId === roomId && props.rootSeq === rootSeq) {
+              threadCompleted.value = false
+            }
+          },
+        },
+      })
+    } else {
+      toast('已恢复分支', 'ri-arrow-go-back-line', {
+        key: `branch-org:${roomId}:${rootSeq}`,
+        duration: 4000,
+        action: {
+          label: '撤销',
+          run: async () => {
+            await store.organizeThread(roomId, rootSeq, {
+              completed: prevCompleted,
+              archived: prevArchived,
+            })
+            if (props.roomId === roomId && props.rootSeq === rootSeq) {
+              threadCompleted.value = prevCompleted
+              threadArchived.value = prevArchived
+            }
+          },
+        },
+      })
+    }
   } catch (err) {
     sendError.value = err instanceof Error ? err.message : '更新分支状态失败，请重试'
   } finally {
@@ -1232,6 +1271,18 @@ watch(
     if (hint.memberId !== props.me) return
     threadCompleted.value = hint.completed
     threadArchived.value = hint.archived
+  },
+)
+
+watch(
+  () => store.threads.find((t) => t.roomId === props.roomId && t.rootSeq === props.rootSeq),
+  (item) => {
+    if (!item) return
+    threadCompleted.value = item.completed
+    threadArchived.value = item.archived
+    if (!editingTitle.value && item.title !== undefined) {
+      threadTitle.value = item.title ?? null
+    }
   },
 )
 

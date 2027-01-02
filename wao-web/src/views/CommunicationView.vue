@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { avatarMonogram } from '@/utils/avatarMonogram'
 import { plainPreview } from '@/utils/plainPreview'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useConversations, initialRoom } from '@/stores/conversations'
 import { useDirectMedia } from '@/stores/directMedia'
+import { toast } from '@/composables/toast'
 import PresenceBadge from '@/components/chat/PresenceBadge.vue'
 import TypingIndicatorDots from '@/components/chat/TypingIndicatorDots.vue'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
@@ -21,6 +22,7 @@ import {
   ensureSelfRoom,
   type Participant,
   type Room,
+  type ThreadInboxItem,
 } from '@/api/conversations'
 import { contacts as fetchMembers } from '@/api/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
@@ -86,10 +88,20 @@ const groupMode = ref(false), searchingList = ref(false)
 const groupsOpen = ref(false), tagsOpen = ref(true)
 const shortcuts = [
   ['全部', '消息', actionIconArtwork('chat-inbox', 'filter-messages')],
+  ['分支', '分支', { icon: 'ri-git-branch-line' }],
   ['未读', '未读', actionIconArtwork('chat-unread', 'filter-unread')],
   ['标记', '标记', actionIconArtwork('flag', 'filter-flagged')],
   ['@我', '@我', actionIconArtwork('mention', 'filter-mention')],
 ] as const
+const branchScope = ref<'related' | 'all'>('related')
+const completedFoldOpen = ref(false)
+const activeBranch = ref<{ roomId: string; rootSeq: number } | null>(null)
+const branchDraftTick = ref(0)
+const renamingThread = ref<ThreadInboxItem | null>(null)
+const renameTitle = ref('')
+const renameSaving = ref(false)
+const renameError = ref('')
+const renameInputRef = ref<HTMLInputElement>()
 const categories = [
   ['单聊', '单聊', actionIconArtwork('person', 'filter-person')],
   ['群聊', '群组', actionIconArtwork('group', 'filter-group')],
@@ -112,21 +124,37 @@ const target = ref('')
 const current = computed(() => target.value ? undefined : store.state.rooms.find((r) => r.id === active.value))
 const canFoldInbox = computed(() => !detached.value && !!current.value && !creating.value)
 const inboxFolded = computed(() => folded.value && canFoldInbox.value && !list.value)
-const otherUnreadCount = computed(() =>
-  store.visibleRooms.reduce((sum, r) => {
+const otherUnreadCount = computed(() => {
+  const roomCount = store.visibleRooms.reduce((sum, r) => {
     if (r.id === current.value?.id || r.completed || r.muted) return sum
     return sum + (r.unread > 0 ? r.unread : r.manualUnread ? 1 : 0)
-  }, 0),
-)
+  }, 0)
+  const threadCount = store.threads.reduce((sum, t) => {
+    if (t.completed || t.archived || t.muted) return sum
+    if (activeBranch.value && activeBranch.value.roomId === t.roomId && activeBranch.value.rootSeq === t.rootSeq) {
+      return sum
+    }
+    return sum + (t.unread > 0 ? t.unread : t.manualUnread ? 1 : 0)
+  }, 0)
+  return roomCount + threadCount
+})
 const otherMutedUnread = computed(() =>
   otherUnreadCount.value === 0 &&
-  store.visibleRooms.some(
+  (store.visibleRooms.some(
     (r) =>
       r.id !== current.value?.id &&
       !r.completed &&
       r.muted &&
       (r.unread > 0 || !!r.manualUnread),
-  ),
+  ) ||
+    store.threads.some(
+      (t) =>
+        !(activeBranch.value && activeBranch.value.roomId === t.roomId && activeBranch.value.rootSeq === t.rootSeq) &&
+        !t.completed &&
+        !t.archived &&
+        t.muted &&
+        (t.unread > 0 || !!t.manualUnread),
+    )),
 )
 function parsePositiveQuerySeq(raw: unknown): number | undefined {
   if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw)) return undefined
@@ -316,8 +344,107 @@ async function openSelfChat() {
     if (key === generation) openingSelf.value = false
   }
 }
-const shown = computed(() =>
-  store.visibleRooms.filter((r) => {
+type InboxEntry =
+  | { kind: 'room'; key: string; pinned: boolean; updatedAt: string; room: Room }
+  | { kind: 'thread'; key: string; pinned: boolean; updatedAt: string; thread: ThreadInboxItem }
+
+const roomById = computed(() => {
+  const map = new Map<string, Room>()
+  for (const r of store.visibleRooms) map.set(r.id, r)
+  return map
+})
+
+function formatInboxTime(iso?: string): string {
+  if (!iso) return ''
+  const ts = Date.parse(iso)
+  if (Number.isFinite(ts)) {
+    const d = new Date(ts)
+    const hh = d.getHours() < 10 ? '0' + d.getHours() : String(d.getHours())
+    const mm = d.getMinutes() < 10 ? '0' + d.getMinutes() : String(d.getMinutes())
+    return `${hh}:${mm}`
+  }
+  return iso.slice(11, 16)
+}
+
+function parseSortableTime(iso?: string): number {
+  if (!iso) return 0
+  const ts = Date.parse(iso)
+  return Number.isFinite(ts) ? ts : 0
+}
+
+function sortInboxEntries(entries: InboxEntry[]): InboxEntry[] {
+  return entries.slice().sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+    const diff = parseSortableTime(b.updatedAt) - parseSortableTime(a.updatedAt)
+    if (diff !== 0) return diff
+    return (b.updatedAt || '').localeCompare(a.updatedAt || '')
+  })
+}
+
+function parentRoomForThread(t: ThreadInboxItem): Room | undefined {
+  return roomById.value.get(t.roomId)
+}
+
+function threadRoomTitle(t: ThreadInboxItem): string {
+  const parent = parentRoomForThread(t)
+  if (parent) return name(parent)
+  return t.roomTitle || '会话'
+}
+
+function threadDisplayTitle(t: ThreadInboxItem): string {
+  const custom = t.title?.trim()
+  if (custom) return custom
+  const rootText = plainPreview(t.rootPreview)
+  return rootText || '分支讨论'
+}
+
+function threadDraftText(t: ThreadInboxItem): string {
+  void branchDraftTick.value
+  if (!me.value || typeof localStorage === 'undefined') return ''
+  try {
+    return (localStorage.getItem(`wao.im.branchDraft.${me.value}.${t.roomId}.${t.rootSeq}`) ?? '').trim()
+  } catch {
+    return ''
+  }
+}
+
+function threadSubtitleText(t: ThreadInboxItem): string {
+  const roomLabel = threadRoomTitle(t)
+  const preview = plainPreview(t.latestPreview) || '暂无新回复'
+  const sender = t.latestSenderName?.trim()
+  return sender ? `${roomLabel} · ${sender}: ${preview}` : `${roomLabel} · ${preview}`
+}
+
+function isThreadSelected(t: ThreadInboxItem): boolean {
+  return activeBranch.value?.roomId === t.roomId && activeBranch.value?.rootSeq === t.rootSeq
+}
+
+function threadMatchesDefaultInbox(t: ThreadInboxItem): boolean {
+  if (t.roomDirect) return t.replyCount >= 1
+  return Boolean(t.relatedToMe || t.pinned || t.flagged || t.manualUnread)
+}
+
+function threadMatchesQuery(t: ThreadInboxItem, q: string): boolean {
+  if (!q) return true
+  return [
+    t.title,
+    t.rootPreview,
+    t.latestPreview,
+    t.roomTitle,
+    threadRoomTitle(t),
+    t.latestSenderName,
+    t.rootAuthor,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+    .includes(q)
+}
+
+const shown = computed(() => {
+  if (filter.value === '分支') return [] as Room[]
+  const q = query.value.trim().toLowerCase()
+  return store.visibleRooms.filter((r) => {
     const matchesCompletion = filter.value === '已完成' ? r.completed : !r.completed
     if (!matchesCompletion) return false
     const matchesGroup = remoteGroups.has(filter.value)
@@ -334,11 +461,91 @@ const shown = computed(() =>
                 ? !r.direct
                 : true
     if (!matchesGroup) return false
+    if (!q) return true
     return [name(r), r.preview, r.label, ...people(r.id).map((p) => p.name)]
       .join(' ')
       .toLowerCase()
-      .includes(query.value.trim().toLowerCase())
-  }),
+      .includes(q)
+  })
+})
+
+const shownThreads = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (remoteGroups.has(filter.value) || filter.value.startsWith('tag:')) return [] as ThreadInboxItem[]
+  return store.threads.filter((t) => {
+    const isDone = Boolean(t.completed || t.archived)
+    if (filter.value === '已完成') {
+      return isDone && threadMatchesQuery(t, q)
+    }
+    if (isDone) return false
+    if (filter.value === '分支') {
+      const visibleInBranchTab =
+        branchScope.value === 'all'
+          ? t.replyCount >= 1 || t.pinned || t.flagged || t.manualUnread
+          : threadMatchesDefaultInbox(t)
+      return visibleInBranchTab && threadMatchesQuery(t, q)
+    }
+    if (!threadMatchesDefaultInbox(t)) return false
+    const matchesGroup =
+      filter.value === '未读'
+        ? t.unread > 0 || t.manualUnread
+        : filter.value === '标记'
+          ? t.flagged
+          : filter.value === '单聊'
+            ? t.roomDirect
+            : filter.value === '群聊'
+              ? !t.roomDirect
+              : true
+    return matchesGroup && threadMatchesQuery(t, q)
+  })
+})
+
+const shownEntries = computed<InboxEntry[]>(() => {
+  const roomEntries: InboxEntry[] = shown.value.map((room) => ({
+    kind: 'room',
+    key: `room:${room.id}`,
+    pinned: Boolean(room.pinned),
+    updatedAt: room.updatedAt || '',
+    room,
+  }))
+  const threadEntries: InboxEntry[] = shownThreads.value.map((thread) => ({
+    kind: 'thread',
+    key: `thread:${thread.roomId}:${thread.rootSeq}`,
+    pinned: Boolean(thread.pinned),
+    updatedAt: thread.updatedAt || '',
+    thread,
+  }))
+  return sortInboxEntries([...roomEntries, ...threadEntries])
+})
+
+const completedEntries = computed<InboxEntry[]>(() => {
+  const roomEntries: InboxEntry[] = store.visibleRooms
+    .filter((r) => r.completed)
+    .map((room) => ({
+      kind: 'room',
+      key: `done-room:${room.id}`,
+      pinned: Boolean(room.pinned),
+      updatedAt: room.updatedAt || '',
+      room,
+    }))
+  const threadEntries: InboxEntry[] = store.threads
+    .filter((t) => t.completed || t.archived)
+    .map((thread) => ({
+      kind: 'thread',
+      key: `done-thread:${thread.roomId}:${thread.rootSeq}`,
+      pinned: Boolean(thread.pinned),
+      updatedAt: thread.updatedAt || '',
+      thread,
+    }))
+  return sortInboxEntries([...roomEntries, ...threadEntries])
+})
+
+const showCompletedFold = computed(
+  () =>
+    completedEntries.value.length > 0 &&
+    filter.value !== '已完成' &&
+    !query.value.trim() &&
+    !findingRooms.value,
 )
 async function updateRoom(fn: () => Promise<void>) {
   try { await fn(); await store.refresh() }
@@ -361,7 +568,9 @@ async function selectFilter(value: string) {
       problem.value = String(e)
     } finally { if (request === filterRequest) findingRooms.value = false }
   }
-  if (!shown.value.some(r => r.id === active.value)) active.value = shown.value[0]?.id || ''
+  if (value !== '分支' && !shown.value.some(r => r.id === active.value)) {
+    active.value = shown.value[0]?.id || ''
+  }
 }
 function openGroupOptions(event: MouseEvent) {
   const items: ContextAction[] = [
@@ -413,6 +622,192 @@ async function saveTag() {
   try { await organizeRoom(tagRoom.value.id,{label:tag.value}); tagRoom.value=undefined; await store.refresh() }
   catch (e) { problem.value=String(e) }
 }
+function startRenameThread(t: ThreadInboxItem) {
+  tagRoom.value = undefined
+  renamingThread.value = t
+  renameTitle.value = t.title ?? ''
+  renameError.value = ''
+  void nextTick(() => {
+    renameInputRef.value?.focus()
+    renameInputRef.value?.select()
+  })
+}
+function cancelRenameThread() {
+  renamingThread.value = null
+  renameTitle.value = ''
+  renameError.value = ''
+}
+async function submitRenameThread() {
+  if (!renamingThread.value || renameSaving.value) return
+  const targetThread = renamingThread.value
+  const trimmed = renameTitle.value.trim()
+  if (trimmed.length > 40) {
+    renameError.value = '分支标题不能超过 40 字'
+    return
+  }
+  renameSaving.value = true
+  renameError.value = ''
+  try {
+    await store.updateThreadMeta(targetThread.roomId, targetThread.rootSeq, trimmed ? trimmed : null)
+    cancelRenameThread()
+  } catch (e) {
+    renameError.value = e instanceof Error ? e.message : '重命名分支失败'
+  } finally {
+    renameSaving.value = false
+  }
+}
+async function runThreadOrganize(
+  t: ThreadInboxItem,
+  patch: Parameters<typeof store.organizeThread>[2],
+) {
+  try {
+    await store.organizeThread(t.roomId, t.rootSeq, patch)
+  } catch (e) {
+    problem.value = e instanceof Error ? e.message : String(e)
+  }
+}
+async function toggleThreadCompleteWithUndo(t: ThreadInboxItem) {
+  const nextCompleted = !t.completed
+  try {
+    await store.organizeThread(t.roomId, t.rootSeq, {
+      completed: nextCompleted,
+      ...(nextCompleted ? {} : { archived: false }),
+    })
+    if (nextCompleted) {
+      const roomId = t.roomId
+      const rootSeq = t.rootSeq
+      toast('分支已标记完成', 'ri-check-line', {
+        key: `branch-org:${roomId}:${rootSeq}`,
+        duration: 4000,
+        action: {
+          label: '撤销',
+          run: () => store.organizeThread(roomId, rootSeq, { completed: false }),
+        },
+      })
+    }
+  } catch (e) {
+    problem.value = e instanceof Error ? e.message : String(e)
+  }
+}
+async function toggleThreadArchiveWithUndo(t: ThreadInboxItem) {
+  const nextArchived = !t.archived
+  try {
+    await store.organizeThread(t.roomId, t.rootSeq, { archived: nextArchived })
+    if (nextArchived) {
+      const roomId = t.roomId
+      const rootSeq = t.rootSeq
+      toast('分支已归档', 'ri-inbox-archive-line', {
+        key: `branch-org:${roomId}:${rootSeq}`,
+        duration: 4000,
+        action: {
+          label: '撤销',
+          run: () => store.organizeThread(roomId, rootSeq, { archived: false }),
+        },
+      })
+    }
+  } catch (e) {
+    problem.value = e instanceof Error ? e.message : String(e)
+  }
+}
+function openThreadItem(t: ThreadInboxItem) {
+  activeBranch.value = { roomId: t.roomId, rootSeq: t.rootSeq }
+  focusedRouteMessage.value = null
+  focusedRouteBranch.value = { roomId: t.roomId, rootSeq: t.rootSeq }
+  const sameRoom = active.value === t.roomId
+  active.value = t.roomId
+  target.value = ''
+  list.value = false
+  creating.value = false
+  problem.value = ''
+  preference('last', t.roomId)
+  if (sameRoom) {
+    threadView.value?.reopenBranch(t.rootSeq)
+  }
+}
+function locateThreadRootInMain(t: ThreadInboxItem) {
+  activeBranch.value = null
+  focusedRouteBranch.value = null
+  focusedRouteMessage.value = { roomId: t.roomId, seq: t.rootSeq }
+  const sameRoom = active.value === t.roomId
+  active.value = t.roomId
+  target.value = ''
+  list.value = false
+  creating.value = false
+  problem.value = ''
+  preference('last', t.roomId)
+  if (sameRoom) {
+    threadView.value?.closeBranch()
+    threadView.value?.reopenMessage(t.rootSeq)
+  }
+}
+function onRoomBranchChange(rootSeq: number | null) {
+  if (rootSeq === null) {
+    activeBranch.value = null
+    branchDraftTick.value++
+  } else if (current.value) {
+    activeBranch.value = { roomId: current.value.id, rootSeq }
+  }
+}
+function threadMenu(event: MouseEvent | KeyboardEvent, t: ThreadInboxItem) {
+  const isUnread = t.unread > 0 || t.manualUnread
+  const items: ContextAction[] = [
+    {
+      id: 'pin',
+      label: t.pinned ? '取消置顶' : '置顶',
+      icon: 'ri-skip-up-line',
+      run: () => runThreadOrganize(t, { pinned: !t.pinned }),
+    },
+    {
+      id: 'unread',
+      label: isUnread ? '标为已读' : '标为未读',
+      icon: 'ri-chat-unread-line',
+      run: () =>
+        isUnread
+          ? store.markThreadRead(t.roomId, t.rootSeq, Math.max(t.lastSeq, t.rootSeq)).catch((e) => {
+              problem.value = e instanceof Error ? e.message : String(e)
+            })
+          : runThreadOrganize(t, { unread: true }),
+    },
+    {
+      id: 'flag',
+      label: t.flagged ? '取消标记' : '标记',
+      icon: 'ri-flag-line',
+      run: () => runThreadOrganize(t, { flagged: !t.flagged }),
+    },
+    {
+      id: 'mute',
+      label: t.muted ? '取消免打扰' : '消息免打扰',
+      icon: 'ri-notification-off-line',
+      run: () => runThreadOrganize(t, { muted: !t.muted }),
+    },
+    {
+      id: 'rename',
+      label: '重命名分支',
+      icon: 'ri-edit-line',
+      run: () => startRenameThread(t),
+    },
+    {
+      id: 'done',
+      label: t.completed ? '恢复分支' : '完成分支',
+      icon: t.completed ? 'ri-arrow-go-back-line' : 'ri-check-line',
+      run: () => toggleThreadCompleteWithUndo(t),
+    },
+    {
+      id: 'archive',
+      label: t.archived ? '取消归档' : '归档',
+      icon: 'ri-inbox-archive-line',
+      run: () => toggleThreadArchiveWithUndo(t),
+    },
+    {
+      id: 'locate-root',
+      label: '定位到主聊原消息',
+      icon: 'ri-corner-up-left-line',
+      separatorBefore: true,
+      run: () => locateThreadRootInMain(t),
+    },
+  ]
+  void menu.value?.openAt(event, threadDisplayTitle(t), items)
+}
 function preference(key: string, value?: string) {
   if (!me.value) return null
   try {
@@ -429,6 +824,8 @@ function open(id: string, locateMessage = false, options?: { fromRoute?: boolean
   if (!locateMessage) {
     focusedRouteMessage.value = null
     focusedRouteBranch.value = null
+    activeBranch.value = null
+    existingThread?.closeBranch()
   }
   if (existingThread && !locateMessage && !options?.fromRoute && !list.value && !creating.value) {
     existingThread.openLatest()
@@ -490,6 +887,7 @@ const stopRepeatOpen = router.afterEach((to, _from, failure) => {
 })
 function restore() {
   if (target.value) { openTarget(target.value); return }
+  if (filter.value === '分支') return
   if (!store.ready || (current.value && !!current.value.completed === (filter.value === '已完成'))) return
   const first = initialRoom(shown.value, preference('last'))
   active.value = first?.id || ''
@@ -532,7 +930,13 @@ watch(
     groupsOpen.value = preference('groupsOpen') === 'true'
     findingRooms.value = false
     filter.value = '全部'
+    branchScope.value = 'related'
+    completedFoldOpen.value = false
+    activeBranch.value = null
     tagRoom.value = undefined
+    renamingThread.value = null
+    renameTitle.value = ''
+    renameError.value = ''
     menu.value?.close()
     autoAttempted = false
     active.value = ''
@@ -647,9 +1051,14 @@ function nativeOpen(event?: Event) {
   if (room) void router.push({ name:'communication-window', query:{room, message} })
   else if (active.value) open(active.value)
 }
+function refreshBranchDrafts() {
+  branchDraftTick.value++
+}
 onMounted(() => {
   window.addEventListener('wao-open-room', nativeOpen)
   window.addEventListener('wao-chat-jump-latest', handleShortcutJumpLatest)
+  window.addEventListener('storage', refreshBranchDrafts)
+  window.addEventListener('focus', refreshBranchDrafts)
   nativeOpen()
   if (window.waoPendingChatJumpLatest) handleShortcutJumpLatest()
   poll.start()
@@ -661,6 +1070,8 @@ watch(() => current.value?.id, (roomId) => {
 onBeforeUnmount(() => {
   window.removeEventListener('wao-open-room',nativeOpen)
   window.removeEventListener('wao-chat-jump-latest', handleShortcutJumpLatest)
+  window.removeEventListener('storage', refreshBranchDrafts)
+  window.removeEventListener('focus', refreshBranchDrafts)
   stopRepeatOpen()
   generation++
   poll.stop()
@@ -749,27 +1160,86 @@ onBeforeUnmount(() => {
       </template>
       <template v-else>
         <form v-if="tagRoom" class="im-row" @submit.prevent="saveTag"><input v-model="tag" class="im-field im-grow" maxlength="40" aria-label="会话标签" placeholder="标签名称" /><button>保存</button><button type="button" @click="tagRoom=undefined">取消</button></form>
+        <form
+          v-if="renamingThread"
+          class="im-thread-rename-form"
+          data-testid="thread-rename-form"
+          @submit.prevent="submitRenameThread"
+          @keydown.esc.prevent.stop="cancelRenameThread"
+        >
+          <div class="im-row">
+            <input
+              ref="renameInputRef"
+              v-model="renameTitle"
+              class="im-field im-grow"
+              maxlength="40"
+              aria-label="重命名分支"
+              placeholder="分支标题（≤40 字，留空恢复自动摘要）"
+              data-testid="thread-rename-input"
+              :disabled="renameSaving"
+            />
+            <button type="submit" class="im-thread-rename-btn" :disabled="renameSaving">保存</button>
+            <button type="button" class="im-thread-rename-btn" :disabled="renameSaving" @click="cancelRenameThread">取消</button>
+          </div>
+          <p v-if="renameError" class="im-thread-rename-error" role="alert">{{ renameError }}</p>
+        </form>
+        <div
+          v-if="filter === '分支'"
+          class="im-branch-scope-bar"
+          role="tablist"
+          aria-label="分支筛选范围"
+          data-testid="branch-scope-switcher"
+        >
+          <button
+            type="button"
+            role="tab"
+            class="im-branch-scope-tab"
+            :aria-selected="branchScope === 'related'"
+            :class="{ 'is-active': branchScope === 'related' }"
+            data-testid="branch-scope-related"
+            @click="branchScope = 'related'"
+          >与我相关</button>
+          <button
+            type="button"
+            role="tab"
+            class="im-branch-scope-tab"
+            :aria-selected="branchScope === 'all'"
+            :class="{ 'is-active': branchScope === 'all' }"
+            data-testid="branch-scope-all"
+            @click="branchScope = 'all'"
+          >全部群分支</button>
+        </div>
         <input v-if="searchingList"
           v-model="query"
           type="search"
           class="im-field"
-          placeholder="搜索会话、成员或最新消息"
+          placeholder="搜索会话、分支、成员或最新消息"
           aria-label="搜索会话"
         />
         <p v-if="problem" role="alert">{{ problem }}</p>
         <div class="im-scroll im-grow im-inbox-list">
           <div v-if="findingRooms || (!store.ready && !store.error)" aria-busy="true"></div>
-          <div v-else-if="store.ready && !shown.length && !showVirtualSelfEntry" class="im-inbox-empty">
-            <p class="im-caption">
-              {{ store.state.rooms.length ? '没有匹配的会话' : '暂无会话' }}
-            </p>
-            <WaoButton
-              v-if="!store.state.rooms.length"
-              class="im-inbox-empty-cta"
-              variant="primary"
-              @click="start()"
-              >发起会话</WaoButton
-            >
+          <div
+            v-else-if="store.ready && !shownEntries.length && !showVirtualSelfEntry"
+            class="im-inbox-empty"
+            :data-testid="filter === '分支' ? 'branch-filter-empty' : 'inbox-empty'"
+          >
+            <template v-if="filter === '分支' && !query.trim()">
+              <p class="im-branch-empty-title">暂无进行中的分支讨论</p>
+              <p class="im-branch-empty-hint">在任意消息上点「分支回复」即可展开专项讨论</p>
+            </template>
+            <template v-else>
+              <p class="im-caption">
+                {{ store.state.rooms.length || store.threads.length ? '没有匹配的会话或分支' : '暂无会话' }}
+              </p>
+              <WaoButton
+                v-if="!store.state.rooms.length && !store.threads.length"
+                class="im-inbox-empty-cta"
+                variant="primary"
+                @click="start()"
+                >发起会话</WaoButton
+              >
+            </template>
           </div>
           <button
             v-if="showVirtualSelfEntry"
@@ -794,124 +1264,294 @@ onBeforeUnmount(() => {
               </span>
             </span>
           </button>
-          <button
-            v-for="r in shown"
-            :key="r.id"
-            class="im-contact im-row"
-            :class="{ 'im-contact-self': isSelfRoom(r) }"
-            :aria-label="isSelfRoom(r) ? `${name(r)}（我）` : undefined"
-            :aria-pressed="r.id === active"
-            @contextmenu.prevent="roomMenu($event,r)" @keydown.shift.f10.prevent="roomMenu($event,r)" @keydown.context-menu.prevent="roomMenu($event,r)"
-            @click="open(r.id)"
-          >
-            <GroupAvatar v-if="!r.direct" :room="r" /><span v-else class="im-avatar">
-              <ChatAvatarImage :src="directAvatar(r)">{{ avatarMonogram(name(r)) }}</ChatAvatarImage>
-              <PresenceBadge v-if="!isSelfRoom(r)" dot :state="store.presenceFor(directPeer(r)?.memberId)" />
-            </span>
-            <span class="im-grow im-contact-body">
-              <span class="im-contact-head">
-                <b class="im-clip im-row-title"
-                  ><span class="im-clip">{{ name(r) }}</span>
-                  <span v-if="isSelfRoom(r)" class="im-self-badge">我</span>
-                  <i v-if="r.flagged" class="ri-flag-line" />
-                  <small v-if="r.label">{{ r.label }}</small></b
-                ><span
-                  v-if="roomLiveCallBadge(r)"
-                  class="im-call-live-pill"
-                  :data-call-mode="roomLiveCallBadge(r)!.mode"
-                  data-testid="room-list-call-badge"
-                >
-                  <svg
-                    v-if="roomLiveCallBadge(r)!.mode === 'screen'"
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
+          <template v-for="entry in shownEntries" :key="entry.key">
+            <button
+              v-if="entry.kind === 'room'"
+              class="im-contact im-row"
+              :class="{ 'im-contact-self': isSelfRoom(entry.room) }"
+              :aria-label="isSelfRoom(entry.room) ? `${name(entry.room)}（我）` : undefined"
+              :aria-pressed="entry.room.id === active && !activeBranch"
+              :data-room-id="entry.room.id"
+              @contextmenu.prevent="roomMenu($event, entry.room)"
+              @keydown.shift.f10.prevent="roomMenu($event, entry.room)"
+              @keydown.context-menu.prevent="roomMenu($event, entry.room)"
+              @click="open(entry.room.id)"
+            >
+              <GroupAvatar v-if="!entry.room.direct" :room="entry.room" /><span v-else class="im-avatar">
+                <ChatAvatarImage :src="directAvatar(entry.room)">{{ avatarMonogram(name(entry.room)) }}</ChatAvatarImage>
+                <PresenceBadge v-if="!isSelfRoom(entry.room)" dot :state="store.presenceFor(directPeer(entry.room)?.memberId)" />
+              </span>
+              <span class="im-grow im-contact-body">
+                <span class="im-contact-head">
+                  <b class="im-clip im-row-title"
+                    ><span class="im-clip">{{ name(entry.room) }}</span>
+                    <span v-if="isSelfRoom(entry.room)" class="im-self-badge">我</span>
+                    <i v-if="entry.room.flagged" class="ri-flag-line" />
+                    <small v-if="entry.room.label">{{ entry.room.label }}</small></b
+                  ><span
+                    v-if="roomLiveCallBadge(entry.room)"
+                    class="im-call-live-pill"
+                    :data-call-mode="roomLiveCallBadge(entry.room)!.mode"
+                    data-testid="room-list-call-badge"
                   >
-                    <rect x="3" y="4.5" width="18" height="12.5" rx="2" />
-                    <path d="M8.5 20h7M12 17v3" />
-                  </svg>
-                  <svg
-                    v-else-if="roomLiveCallBadge(r)!.mode === 'video'"
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <rect x="3.5" y="6.5" width="12.5" height="11" rx="2.2" />
-                    <path d="M16 10l4.5-2.5v9L16 14" />
-                  </svg>
-                  <svg
-                    v-else
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M6.5 4.5h3l1.3 3.4-1.8 1.4a11 11 0 0 0 5.7 5.7l1.4-1.8 3.4 1.3v3a1.7 1.7 0 0 1-1.8 1.7A14.5 14.5 0 0 1 4.8 6.3 1.7 1.7 0 0 1 6.5 4.5z"
-                    />
-                  </svg>
-                  <span>{{ roomLiveCallBadge(r)!.label }}</span>
+                    <svg
+                      v-if="roomLiveCallBadge(entry.room)!.mode === 'screen'"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect x="3" y="4.5" width="18" height="12.5" rx="2" />
+                      <path d="M8.5 20h7M12 17v3" />
+                    </svg>
+                    <svg
+                      v-else-if="roomLiveCallBadge(entry.room)!.mode === 'video'"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect x="3.5" y="6.5" width="12.5" height="11" rx="2.2" />
+                      <path d="M16 10l4.5-2.5v9L16 14" />
+                    </svg>
+                    <svg
+                      v-else
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M6.5 4.5h3l1.3 3.4-1.8 1.4a11 11 0 0 0 5.7 5.7l1.4-1.8 3.4 1.3v3a1.7 1.7 0 0 1-1.8 1.7A14.5 14.5 0 0 1 4.8 6.3 1.7 1.7 0 0 1 6.5 4.5z"
+                      />
+                    </svg>
+                    <span>{{ roomLiveCallBadge(entry.room)!.label }}</span>
+                  </span>
+                  <small v-else class="im-time">{{ formatInboxTime(entry.room.updatedAt) }}</small>
                 </span>
-                <small v-else class="im-time">{{ r.updatedAt.slice(11, 16) }}</small>
+                <span class="im-contact-foot">
+                  <small
+                    v-if="roomTypingText(entry.room)"
+                    class="im-clip im-preview im-preview-typing"
+                    :title="roomTypingText(entry.room)"
+                    data-testid="room-list-typing"
+                  >
+                    <TypingIndicatorDots size="xs" class="im-preview-typing-dots" />
+                    <span class="im-preview-typing-text">{{ roomTypingText(entry.room) }}</span>
+                  </small>
+                  <small v-else class="im-clip im-preview">{{ plainPreview(store.roomPreview(entry.room)) || (isSelfRoom(entry.room) ? '起草消息、记灵感或 @ 我的分身' : '开始聊天吧') }}</small>
+                  <span v-if="entry.room.pinned || entry.room.muted || entry.room.unread || entry.room.manualUnread" class="im-status"
+                    ><i
+                      v-if="entry.room.pinned"
+                      class="im-flag im-flag-pin ri-pushpin-line"
+                      role="img"
+                      aria-label="已置顶"
+                      title="已置顶"
+                    /><i
+                      v-if="entry.room.muted"
+                      class="im-flag im-flag-mute ri-notification-off-line"
+                      role="img"
+                      aria-label="消息免打扰"
+                      title="消息免打扰"
+                    /><strong
+                      v-if="entry.room.unread"
+                      class="im-badge"
+                      :class="{ 'im-badge-muted': entry.room.muted }"
+                      :aria-label="entry.room.unread + ' 条未读'"
+                      >{{ entry.room.unread }}</strong
+                    ><strong
+                      v-else-if="entry.room.manualUnread"
+                      class="im-badge im-badge-dot"
+                      :class="{ 'im-badge-muted': entry.room.muted }"
+                      role="img"
+                      aria-label="标记为未读"
+                    ></strong
+                  ></span>
+                </span>
               </span>
-              <span class="im-contact-foot">
-                <small
-                  v-if="roomTypingText(r)"
-                  class="im-clip im-preview im-preview-typing"
-                  :title="roomTypingText(r)"
-                  data-testid="room-list-typing"
+            </button>
+            <button
+              v-else
+              class="im-contact im-contact-thread im-row"
+              :aria-pressed="isThreadSelected(entry.thread)"
+              :data-thread-key="`${entry.thread.roomId}:${entry.thread.rootSeq}`"
+              data-testid="inbox-thread-item"
+              @contextmenu.prevent="threadMenu($event, entry.thread)"
+              @keydown.shift.f10.prevent="threadMenu($event, entry.thread)"
+              @keydown.context-menu.prevent="threadMenu($event, entry.thread)"
+              @click="openThreadItem(entry.thread)"
+            >
+              <span class="im-avatar-wrap">
+                <GroupAvatar
+                  v-if="parentRoomForThread(entry.thread) && !parentRoomForThread(entry.thread)!.direct"
+                  :room="parentRoomForThread(entry.thread)!"
+                />
+                <span v-else class="im-avatar">
+                  <ChatAvatarImage
+                    :src="parentRoomForThread(entry.thread) ? directAvatar(parentRoomForThread(entry.thread)!) : undefined"
+                  >{{ avatarMonogram(threadRoomTitle(entry.thread)) }}</ChatAvatarImage>
+                </span>
+                <span class="im-branch-avatar-badge" aria-hidden="true">
+                  <i class="ri-git-branch-line" />
+                </span>
+              </span>
+              <span class="im-grow im-contact-body">
+                <span class="im-contact-head">
+                  <b class="im-clip im-row-title"
+                    ><span class="im-clip">{{ threadDisplayTitle(entry.thread) }}</span>
+                    <span
+                      v-if="entry.thread.archived"
+                      class="im-thread-archived-tag"
+                      data-testid="thread-archived-tag"
+                    >已归档</span></b
+                  >
+                  <small class="im-time">{{ formatInboxTime(entry.thread.updatedAt) }}</small>
+                </span>
+                <span class="im-contact-foot">
+                  <small v-if="threadDraftText(entry.thread)" class="im-clip im-preview">
+                    <span class="im-preview-draft-tag">[草稿]</span> {{ threadDraftText(entry.thread) }}
+                  </small>
+                  <small v-else class="im-clip im-preview">{{ threadSubtitleText(entry.thread) }}</small>
+                  <span
+                    v-if="entry.thread.pinned || entry.thread.flagged || entry.thread.muted || entry.thread.unread || entry.thread.manualUnread"
+                    class="im-status"
+                  >
+                    <i
+                      v-if="entry.thread.pinned"
+                      class="im-flag im-flag-pin ri-pushpin-line"
+                      role="img"
+                      aria-label="已置顶"
+                      title="已置顶"
+                    />
+                    <i
+                      v-if="entry.thread.flagged"
+                      class="im-flag im-flag-marked ri-flag-line"
+                      role="img"
+                      aria-label="已标记"
+                      title="已标记"
+                    />
+                    <i
+                      v-if="entry.thread.muted"
+                      class="im-flag im-flag-mute ri-notification-off-line"
+                      role="img"
+                      aria-label="消息免打扰"
+                      title="消息免打扰"
+                    />
+                    <strong
+                      v-if="entry.thread.unread"
+                      class="im-badge"
+                      :class="{ 'im-badge-muted': entry.thread.muted }"
+                      :aria-label="entry.thread.unread + ' 条未读'"
+                      >{{ entry.thread.unread }}</strong
+                    >
+                    <strong
+                      v-else-if="entry.thread.manualUnread"
+                      class="im-badge im-badge-dot"
+                      :class="{ 'im-badge-muted': entry.thread.muted }"
+                      role="img"
+                      aria-label="标记为未读"
+                    />
+                  </span>
+                </span>
+              </span>
+            </button>
+          </template>
+          <div v-if="showCompletedFold" class="im-completed-fold" data-testid="inbox-completed-fold">
+            <button
+              type="button"
+              class="im-completed-fold-toggle"
+              :aria-expanded="completedFoldOpen"
+              data-testid="inbox-completed-fold-toggle"
+              @click="completedFoldOpen = !completedFoldOpen"
+            >
+              <span>已完成（{{ completedEntries.length }}）</span>
+              <span class="im-completed-fold-caret" aria-hidden="true">{{ completedFoldOpen ? '▾' : '▸' }}</span>
+            </button>
+            <div v-if="completedFoldOpen" class="im-completed-fold-list" data-testid="inbox-completed-fold-list">
+              <template v-for="entry in completedEntries" :key="entry.key">
+                <button
+                  v-if="entry.kind === 'room'"
+                  class="im-contact im-contact-done im-row"
+                  :aria-pressed="entry.room.id === active && !activeBranch"
+                  :data-room-id="entry.room.id"
+                  @contextmenu.prevent="roomMenu($event, entry.room)"
+                  @keydown.shift.f10.prevent="roomMenu($event, entry.room)"
+                  @keydown.context-menu.prevent="roomMenu($event, entry.room)"
+                  @click="open(entry.room.id)"
                 >
-                  <TypingIndicatorDots size="xs" class="im-preview-typing-dots" />
-                  <span class="im-preview-typing-text">{{ roomTypingText(r) }}</span>
-                </small>
-                <small v-else class="im-clip im-preview">{{ plainPreview(store.roomPreview(r)) || (isSelfRoom(r) ? '起草消息、记灵感或 @ 我的分身' : '开始聊天吧') }}</small>
-                <span v-if="r.pinned || r.muted || r.unread || r.manualUnread" class="im-status"
-                  ><i
-                    v-if="r.pinned"
-                    class="im-flag im-flag-pin ri-pushpin-line"
-                    role="img"
-                    aria-label="已置顶"
-                    title="已置顶"
-                  /><i
-                    v-if="r.muted"
-                    class="im-flag im-flag-mute ri-notification-off-line"
-                    role="img"
-                    aria-label="消息免打扰"
-                    title="消息免打扰"
-                  /><strong
-                    v-if="r.unread"
-                    class="im-badge"
-                    :class="{ 'im-badge-muted': r.muted }"
-                    :aria-label="r.unread + ' 条未读'"
-                    >{{ r.unread }}</strong
-                  ><strong
-                    v-else-if="r.manualUnread"
-                    class="im-badge im-badge-dot"
-                    :class="{ 'im-badge-muted': r.muted }"
-                    role="img"
-                    aria-label="标记为未读"
-                  ></strong
-                ></span>
-              </span>
-            </span>
-          </button>
+                  <GroupAvatar v-if="!entry.room.direct" :room="entry.room" /><span v-else class="im-avatar">
+                    <ChatAvatarImage :src="directAvatar(entry.room)">{{ avatarMonogram(name(entry.room)) }}</ChatAvatarImage>
+                  </span>
+                  <span class="im-grow im-contact-body">
+                    <span class="im-contact-head">
+                      <b class="im-clip im-row-title"><span class="im-clip">{{ name(entry.room) }}</span></b>
+                      <small class="im-time">{{ formatInboxTime(entry.room.updatedAt) }}</small>
+                    </span>
+                    <span class="im-contact-foot">
+                      <small class="im-clip im-preview">{{ plainPreview(store.roomPreview(entry.room)) || '已完成会话' }}</small>
+                    </span>
+                  </span>
+                </button>
+                <button
+                  v-else
+                  class="im-contact im-contact-thread im-contact-done im-row"
+                  :aria-pressed="isThreadSelected(entry.thread)"
+                  :data-thread-key="`${entry.thread.roomId}:${entry.thread.rootSeq}`"
+                  data-testid="inbox-completed-thread-item"
+                  @contextmenu.prevent="threadMenu($event, entry.thread)"
+                  @keydown.shift.f10.prevent="threadMenu($event, entry.thread)"
+                  @keydown.context-menu.prevent="threadMenu($event, entry.thread)"
+                  @click="openThreadItem(entry.thread)"
+                >
+                  <span class="im-avatar-wrap">
+                    <GroupAvatar
+                      v-if="parentRoomForThread(entry.thread) && !parentRoomForThread(entry.thread)!.direct"
+                      :room="parentRoomForThread(entry.thread)!"
+                    />
+                    <span v-else class="im-avatar">
+                      <ChatAvatarImage
+                        :src="parentRoomForThread(entry.thread) ? directAvatar(parentRoomForThread(entry.thread)!) : undefined"
+                      >{{ avatarMonogram(threadRoomTitle(entry.thread)) }}</ChatAvatarImage>
+                    </span>
+                    <span class="im-branch-avatar-badge" aria-hidden="true">
+                      <i class="ri-git-branch-line" />
+                    </span>
+                  </span>
+                  <span class="im-grow im-contact-body">
+                    <span class="im-contact-head">
+                      <b class="im-clip im-row-title"
+                        ><span class="im-clip">{{ threadDisplayTitle(entry.thread) }}</span>
+                        <span
+                          v-if="entry.thread.archived"
+                          class="im-thread-archived-tag"
+                          data-testid="thread-archived-tag"
+                        >已归档</span></b
+                      >
+                      <small class="im-time">{{ formatInboxTime(entry.thread.updatedAt) }}</small>
+                    </span>
+                    <span class="im-contact-foot">
+                      <small class="im-clip im-preview">{{ threadSubtitleText(entry.thread) }}</small>
+                    </span>
+                  </span>
+                </button>
+              </template>
+            </div>
+          </div>
           <div class="im-drag-spacer" data-tauri-drag-region aria-hidden="true" />
         </div>
 
@@ -938,6 +1578,7 @@ onBeforeUnmount(() => {
       @expand-sidebar="onThreadExpandSidebar"
       @located-message="onLocatedMessage"
       @located-branch="onLocatedBranch"
+      @branch-change="onRoomBranchChange"
       @group="startGroupFromCurrent"
     />
     <div v-else class="im-blank">

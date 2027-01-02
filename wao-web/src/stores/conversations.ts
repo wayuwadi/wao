@@ -713,7 +713,17 @@ export const useConversations = defineStore('conversations', () => {
         })
       : state.value.rooms,
   )
-  const unread = computed(() => visibleRooms.value.reduce((n, r) => n + (r.muted ? 0 : r.unread || Number(!!r.manualUnread)), 0))
+  const unread = computed(() => {
+    const roomUnread = visibleRooms.value.reduce(
+      (n, r) => n + (r.muted || r.completed ? 0 : r.unread || Number(!!r.manualUnread)),
+      0,
+    )
+    const threadUnread = (state.value.threads ?? []).reduce(
+      (n, t) => n + (t.muted || t.completed || t.archived ? 0 : t.unread || Number(!!t.manualUnread)),
+      0,
+    )
+    return roomUnread + threadUnread
+  })
   const unreadTarget = computed(() => unreadRoomTarget(latestUnreadRoom(visibleRooms.value)))
 
   function clearAvatars() {
